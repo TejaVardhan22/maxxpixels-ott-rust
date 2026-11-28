@@ -203,16 +203,6 @@ export const MovieFormPage: React.FC = () => {
         ? raw.data
         : raw;
 
-      // DEBUG: log the actual API response structure
-      console.log('[MovieForm] API response raw keys:', Object.keys(raw || {}));
-      console.log('[MovieForm] Normalized rec keys:', Object.keys(rec || {}));
-      console.log('[MovieForm] rec.categories:', JSON.stringify(rec?.categories));
-      console.log('[MovieForm] rec.genres:', JSON.stringify(rec?.genres));
-      console.log('[MovieForm] rec.cast:', JSON.stringify(rec?.cast));
-      console.log('[MovieForm] rec.producer:', JSON.stringify(rec?.producer));
-      console.log('[MovieForm] rec.content:', JSON.stringify(rec?.content));
-      console.log('[MovieForm] rec.movie:', JSON.stringify(rec?.movie));
-
       if (!rec || (!rec.id && !rec.title)) {
         message.error("Movie data not found");
         return;
