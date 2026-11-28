@@ -376,7 +376,7 @@ export const MovieFormPage: React.FC = () => {
         genres: safeGenres,
         originalLanguage: mappedLang || "Telugu",
         cast: safeCast,
-        producer: prodName,
+        producer: prodName ? [prodName] : [],
         releaseDate: formattedRelDate,
         durationTime: durStr,
         maturityRating: normRating,

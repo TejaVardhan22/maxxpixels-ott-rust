@@ -238,8 +238,20 @@ func (s *Service) AdminCreateMovie(ctx context.Context, payload map[string]any) 
 		if catNames := strSliceVal(payload, "categories", "category"); len(catNames) > 0 {
 			tx.Exec("DELETE FROM content_categories WHERE content_id = ?", c.ID)
 			for _, catName := range catNames {
+				catName = strings.TrimSpace(catName)
+				if catName == "" {
+					continue
+				}
 				var cat models.Category
-				if tx.Where("LOWER(name) = LOWER(?)", catName).First(&cat).Error == nil {
+				if tx.Where("LOWER(name) = LOWER(?)", catName).First(&cat).Error != nil {
+					active := true
+					cat = models.Category{Name: catName, Slug: slugify(catName), IsActive: &active}
+					if err := tx.Create(&cat).Error; err != nil {
+						// May have been created concurrently; try to fetch again
+						_ = tx.Where("LOWER(name) = LOWER(?)", catName).First(&cat).Error
+					}
+				}
+				if cat.ID > 0 {
 					tx.Exec("INSERT INTO content_categories (content_id, category_id) VALUES (?, ?) ON CONFLICT DO NOTHING", c.ID, cat.ID)
 				}
 			}
@@ -249,8 +261,19 @@ func (s *Service) AdminCreateMovie(ctx context.Context, payload map[string]any) 
 		if genreNames := strSliceVal(payload, "genres", "genre"); len(genreNames) > 0 {
 			tx.Exec("DELETE FROM content_genres WHERE content_id = ?", c.ID)
 			for _, genreName := range genreNames {
+				genreName = strings.TrimSpace(genreName)
+				if genreName == "" {
+					continue
+				}
 				var genre models.Genre
-				if tx.Where("LOWER(name) = LOWER(?)", genreName).First(&genre).Error == nil {
+				if tx.Where("LOWER(name) = LOWER(?)", genreName).First(&genre).Error != nil {
+					active := true
+					genre = models.Genre{Name: genreName, Slug: slugify(genreName), IsActive: &active}
+					if err := tx.Create(&genre).Error; err != nil {
+						_ = tx.Where("LOWER(name) = LOWER(?)", genreName).First(&genre).Error
+					}
+				}
+				if genre.ID > 0 {
 					tx.Exec("INSERT INTO content_genres (content_id, genre_id) VALUES (?, ?) ON CONFLICT DO NOTHING", c.ID, genre.ID)
 				}
 			}
@@ -264,7 +287,13 @@ func (s *Service) AdminCreateMovie(ctx context.Context, payload map[string]any) 
 		}
 
 		// --- Save producer / production house (Movie.production_house) ---
-		if prod := strVal(payload, "producer", "productionHouse", "production_house"); prod != "" {
+		prod := strVal(payload, "producer", "productionHouse", "production_house")
+		if prod == "" {
+			if prods := strSliceVal(payload, "producer", "productionHouse", "production_house"); len(prods) > 0 {
+				prod = prods[0]
+			}
+		}
+		if prod != "" {
 			tx.Model(&mv).Updates(map[string]any{"production_house": &prod})
 		}
 
@@ -367,37 +396,79 @@ func (s *Service) AdminUpdateMovie(ctx context.Context, id int64, payload map[st
 		}
 
 		// --- Save categories (content_categories join table) ---
-		if catNames := strSliceVal(payload, "categories", "category"); len(catNames) > 0 {
+		if hasKey(payload, "categories", "category") {
 			tx.Exec("DELETE FROM content_categories WHERE content_id = ?", id)
-			for _, catName := range catNames {
-				var cat models.Category
-				if tx.Where("LOWER(name) = LOWER(?)", catName).First(&cat).Error == nil {
-					tx.Exec("INSERT INTO content_categories (content_id, category_id) VALUES (?, ?) ON CONFLICT DO NOTHING", id, cat.ID)
+			if catNames := strSliceVal(payload, "categories", "category"); len(catNames) > 0 {
+				for _, catName := range catNames {
+					catName = strings.TrimSpace(catName)
+					if catName == "" {
+						continue
+					}
+					var cat models.Category
+					if tx.Where("LOWER(name) = LOWER(?)", catName).First(&cat).Error != nil {
+						active := true
+						cat = models.Category{Name: catName, Slug: slugify(catName), IsActive: &active}
+						if err := tx.Create(&cat).Error; err != nil {
+							_ = tx.Where("LOWER(name) = LOWER(?)", catName).First(&cat).Error
+						}
+					}
+					if cat.ID > 0 {
+						tx.Exec("INSERT INTO content_categories (content_id, category_id) VALUES (?, ?) ON CONFLICT DO NOTHING", id, cat.ID)
+					}
 				}
 			}
 		}
 
 		// --- Save genres (content_genres join table) ---
-		if genreNames := strSliceVal(payload, "genres", "genre"); len(genreNames) > 0 {
+		if hasKey(payload, "genres", "genre") {
 			tx.Exec("DELETE FROM content_genres WHERE content_id = ?", id)
-			for _, genreName := range genreNames {
-				var genre models.Genre
-				if tx.Where("LOWER(name) = LOWER(?)", genreName).First(&genre).Error == nil {
-					tx.Exec("INSERT INTO content_genres (content_id, genre_id) VALUES (?, ?) ON CONFLICT DO NOTHING", id, genre.ID)
+			if genreNames := strSliceVal(payload, "genres", "genre"); len(genreNames) > 0 {
+				for _, genreName := range genreNames {
+					genreName = strings.TrimSpace(genreName)
+					if genreName == "" {
+						continue
+					}
+					var genre models.Genre
+					if tx.Where("LOWER(name) = LOWER(?)", genreName).First(&genre).Error != nil {
+						active := true
+						genre = models.Genre{Name: genreName, Slug: slugify(genreName), IsActive: &active}
+						if err := tx.Create(&genre).Error; err != nil {
+							_ = tx.Where("LOWER(name) = LOWER(?)", genreName).First(&genre).Error
+						}
+					}
+					if genre.ID > 0 {
+						tx.Exec("INSERT INTO content_genres (content_id, genre_id) VALUES (?, ?) ON CONFLICT DO NOTHING", id, genre.ID)
+					}
 				}
 			}
 		}
 
 		// --- Save cast (Content.cast_json column) ---
-		if castVal := strSliceVal(payload, "cast", "cast_members"); len(castVal) > 0 {
-			castJSON, _ := json.Marshal(castVal)
-			castStr := string(castJSON)
-			tx.Model(&models.Content{}).Where("id = ?", id).Updates(map[string]any{"cast_json": &castStr})
+		if hasKey(payload, "cast", "cast_members") {
+			castVal := strSliceVal(payload, "cast", "cast_members")
+			if len(castVal) > 0 {
+				castJSON, _ := json.Marshal(castVal)
+				castStr := string(castJSON)
+				tx.Model(&models.Content{}).Where("id = ?", id).Updates(map[string]any{"cast_json": &castStr})
+			} else {
+				empty := "[]"
+				tx.Model(&models.Content{}).Where("id = ?", id).Updates(map[string]any{"cast_json": &empty})
+			}
 		}
 
 		// --- Save producer / production house (Movie.production_house) ---
-		if prod := strVal(payload, "producer", "productionHouse", "production_house"); prod != "" {
-			tx.Model(&models.Movie{}).Where("content_id = ? OR id = ?", id, id).Updates(map[string]any{"production_house": &prod})
+		if hasKey(payload, "producer", "productionHouse", "production_house") {
+			prod := strVal(payload, "producer", "productionHouse", "production_house")
+			if prod == "" {
+				if prods := strSliceVal(payload, "producer", "productionHouse", "production_house"); len(prods) > 0 {
+					prod = prods[0]
+				}
+			}
+			if prod != "" {
+				tx.Model(&models.Movie{}).Where("content_id = ? OR id = ?", id, id).Updates(map[string]any{"production_house": &prod})
+			} else {
+				tx.Model(&models.Movie{}).Where("content_id = ? OR id = ?", id, id).Updates(map[string]any{"production_house": nil})
+			}
 		}
 
 		return nil
