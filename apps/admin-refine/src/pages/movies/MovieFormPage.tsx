@@ -89,6 +89,17 @@ function formatDurationSummary(raw: string): string {
   return `${h ? `${h}h ` : ""}${m}m${s ? ` ${s}s` : ""} (${Math.round(secs / 60)} mins)`;
 }
 
+// Ensure values exist in a string[] list, adding any missing ones
+function ensureInList(list: string[], ...values: (string | undefined)[]): string[] {
+  let result = list;
+  for (const v of values) {
+    if (v && !result.includes(v)) {
+      result = [...result, v];
+    }
+  }
+  return result;
+}
+
 export const MovieFormPage: React.FC = () => {
   const { id } = useParams<{ id?: string }>();
   const isEdit = Boolean(id);
@@ -185,28 +196,70 @@ export const MovieFormPage: React.FC = () => {
     setLoading(true);
     try {
       const rec = await apiGet<any>(`/admin/movies/${id}`);
+
+      // Normalize categories - handle both array and single value, and objects
+      const rawCat = rec.categories ?? rec.category ?? null;
+      const safeCategory: string[] = Array.isArray(rawCat)
+        ? rawCat.map((c: any) => (typeof c === "string" ? c.trim() : c?.name || c?.slug || "").trim()).filter(Boolean)
+        : rawCat
+        ? [String(rawCat).trim()].filter(Boolean)
+        : [];
+
+      // Normalize genres
+      const rawGenres = rec.genres ?? null;
+      const safeGenres: string[] = Array.isArray(rawGenres)
+        ? rawGenres.map((g: any) => (typeof g === "string" ? g.trim() : g?.name || g?.slug || "").trim()).filter(Boolean)
+        : rawGenres
+        ? [String(rawGenres).trim()].filter(Boolean)
+        : [];
+
+      // Normalize producer
+      const prodName = (rec.producer || rec.productionHouse || rec.production_house || rec.producerName || (rec.producer as any)?.companyName || (rec.producer as any)?.name || "").trim();
+
+      // Normalize language
+      let mappedLang = (rec.originalLanguage || rec.language || rec.languageName || "Telugu").toString();
+      const existingLang = languages.find(l => l.toLowerCase() === mappedLang.toLowerCase());
+      if (!existingLang && mappedLang) {
+        // Will be added to languages list below
+      }
+
       const secs = rec.durationSeconds || (rec.durationMinutes ? rec.durationMinutes * 60 : 0);
       const durStr = secs
         ? [Math.floor(secs / 3600), Math.floor((secs % 3600) / 60), secs % 60]
             .map((n) => String(n).padStart(2, "0"))
             .join(":")
         : "";
+
+      const streamUrl = rec.masterPlaylistUrl || rec.streamUrl || rec.hlsUrl || rec.videoUrl || rec.video4kUrl || rec.video1080Url || rec.video720Url || "";
+
+      const relDate = rec.releaseDate
+        ? String(rec.releaseDate).slice(0, 10)
+        : rec.releaseYear
+        ? `${rec.releaseYear}-01-01`
+        : "";
+
+      const normRating = rec.maturityRating || rec.ageRating || "UA_13+";
+
+      // Ensure dropdown lists contain the movie's values so Selects can display them
+      setCategories(prev => ensureInList(prev, ...safeCategory));
+      setGenres(prev => ensureInList(prev, ...safeGenres));
+      setProducers(prev => ensureInList(prev, prodName));
+      if (mappedLang && !languages.find(l => l.toLowerCase() === mappedLang.toLowerCase())) {
+        setLanguages(prev => [...prev, mappedLang]);
+      }
+
       form.setFieldsValue({
-        title: rec.title,
+        title: rec.title || "",
         contentType: rec.contentType || undefined,
-        category: Array.isArray(rec.categories) ? rec.categories : rec.category ? [rec.category] : [],
-        genres: Array.isArray(rec.genres) ? rec.genres : [],
-        originalLanguage: rec.originalLanguage || rec.language || "Telugu",
+        category: safeCategory,
+        genres: safeGenres,
+        originalLanguage: mappedLang || "Telugu",
         cast: Array.isArray(rec.cast) ? rec.cast : [],
-        producer: rec.producer || rec.productionHouse || "",
-        releaseDate: rec.releaseDate
-          ? String(rec.releaseDate).slice(0, 10)
-          : rec.releaseYear
-          ? `${rec.releaseYear}-01-01`
-          : "",
+        producer: prodName,
+        releaseDate: relDate,
         durationTime: durStr,
-        maturityRating: rec.maturityRating || "UA_13+",
-        masterPlaylistUrl: rec.masterPlaylistUrl || rec.streamUrl || rec.hlsUrl || rec.videoUrl || "",
+        maturityRating: normRating,
+        masterPlaylistUrl: streamUrl,
         trailerType: rec.trailerType || "Server Video",
         trailerUrl: rec.trailerUrl || "",
         subtitles: Array.isArray(rec.subtitles) && rec.subtitles.length ? rec.subtitles : [{ languageName: "English", fileUrl: "" }],
@@ -230,6 +283,32 @@ export const MovieFormPage: React.FC = () => {
         scheduledPublishAt: rec.scheduledPublishAt ? String(rec.scheduledPublishAt).slice(0, 16) : "",
         expiresAt: rec.expiresAt ? String(rec.expiresAt).slice(0, 16) : "",
       });
+
+      // Reload saved subtitles & multi-language audio tracks
+      const rawSubs = Array.isArray(rec.subtitles)
+        ? rec.subtitles
+        : (() => { try { return JSON.parse(rec.subtitlesJson || "[]"); } catch { return []; } })();
+      if (Array.isArray(rawSubs) && rawSubs.length > 0) {
+        form.setFieldsValue({
+          subtitles: rawSubs.map((s: any) => ({
+            languageName: s.label || s.languageName || s.language || "English",
+            fileUrl: s.fileUrl || s.src || s.url || "",
+          })),
+        });
+      }
+
+      const rawAudio = Array.isArray(rec.audioTracks)
+        ? rec.audioTracks
+        : (() => { try { return JSON.parse(rec.audioTracksJson || "[]"); } catch { return []; } })();
+      if (Array.isArray(rawAudio) && rawAudio.length > 0) {
+        form.setFieldsValue({
+          audioTracks: rawAudio.map((a: any) => ({
+            languageName: a.label || a.languageName || a.language || "Hindi",
+            url: a.url || a.streamUrl || "",
+          })),
+        });
+      }
+
     } catch (e: any) {
       message.error(e.message || "Failed to load movie");
     } finally {
@@ -238,24 +317,28 @@ export const MovieFormPage: React.FC = () => {
   };
 
   useEffect(() => {
-    loadMasterData();
-    if (isEdit) {
-      loadMovie();
-    } else {
-      form.setFieldsValue({
-        originalLanguage: "Telugu",
-        maturityRating: "UA_13+",
-        trailerType: "Server Video",
-        monetization: "SVOD",
-        rentPrice: 99,
-        validityHours: 48,
-        drmSystem: "NONE",
-        geoRestrictions: ["GLOBAL"],
-        status: "PUBLISHED",
-        subtitles: [{ languageName: "English", fileUrl: "" }],
-        audioTracks: [],
-      });
-    }
+    // Load master data FIRST, then load movie data so dropdowns are populated
+    // before form values are set (fixes blank category/genre/producer on edit)
+    (async () => {
+      await loadMasterData();
+      if (isEdit) {
+        await loadMovie();
+      } else {
+        form.setFieldsValue({
+          originalLanguage: "Telugu",
+          maturityRating: "UA_13+",
+          trailerType: "Server Video",
+          monetization: "SVOD",
+          rentPrice: 99,
+          validityHours: 48,
+          drmSystem: "NONE",
+          geoRestrictions: ["GLOBAL"],
+          status: "PUBLISHED",
+          subtitles: [{ languageName: "English", fileUrl: "" }],
+          audioTracks: [],
+        });
+      }
+    })();
   }, [id]);
 
   const scrollToSection = (secId: string, step: number) => {
@@ -292,7 +375,7 @@ export const MovieFormPage: React.FC = () => {
       await apiPost(endpointMap[quickAdd.kind], payload);
       message.success(`Added "${quickAdd.value.trim()}"`);
       setQuickAdd({ open: false, value: "", code: "" });
-      loadMasterData();
+      await loadMasterData();
     } catch (e: any) {
       message.error(e.message || "Failed to add item");
     }
@@ -317,7 +400,7 @@ export const MovieFormPage: React.FC = () => {
       setNewCastBio("");
       setNewCastPhoto("");
       setShowAddCast(false);
-      loadMasterData();
+      await loadMasterData();
     } catch (e: any) {
       message.error(e.message || "Failed to save cast person");
     }
@@ -718,7 +801,7 @@ export const MovieFormPage: React.FC = () => {
             </Col>
             <Col xs={24} md={12}>
               <Form.Item name="producer" label="Producer / Production House">
-                <Select allowClear showSearch options={producers.map((p) => ({ value: p, label: p }))} placeholder="Select producer" />
+                <Select mode="tags" allowClear showSearch options={producers.map((p) => ({ value: p, label: p }))} placeholder="Select producer" />
               </Form.Item>
             </Col>
           </Row>
