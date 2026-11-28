@@ -196,8 +196,14 @@ export const MovieFormPage: React.FC = () => {
     setLoading(true);
     try {
       const raw = await apiGet<any>(`/admin/movies/${id}`);
-      // Handle nested API responses: { data: { data: {...} } } or { data: {...} } or {...}
+      console.log('[MovieForm] API raw response:', JSON.stringify(raw, null, 2).slice(0, 2000));
+      // Handle nested API responses: apiGet already unwraps one 'data' level.
+      // The Go handler returns { success: true, data: { movie fields } }
+      // apiGet unwraps to { movie fields } directly.
       const rec = raw?.data ?? raw;
+      console.log('[MovieForm] Normalized rec keys:', Object.keys(rec || {}));
+      console.log('[MovieForm] rec.title:', rec?.title, 'rec.id:', rec?.id, 'rec.contentType:', rec?.contentType);
+      console.log('[MovieForm] rec.categories:', rec?.categories, 'rec.genres:', rec?.genres, 'rec.producer:', rec?.producer);
 
       if (!rec || (!rec.id && !rec.title)) {
         message.error("Movie data not found");
