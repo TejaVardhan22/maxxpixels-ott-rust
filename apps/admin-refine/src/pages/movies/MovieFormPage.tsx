@@ -196,22 +196,39 @@ export const MovieFormPage: React.FC = () => {
     setLoading(true);
     try {
       const raw = await apiGet<any>(`/admin/movies/${id}`);
-      console.log('[MovieForm] API raw response:', JSON.stringify(raw, null, 2).slice(0, 2000));
-      // Handle nested API responses: apiGet already unwraps one 'data' level.
-      // The Go handler returns { success: true, data: { movie fields } }
-      // apiGet unwraps to { movie fields } directly.
-      const rec = raw?.data ?? raw;
-      console.log('[MovieForm] Normalized rec keys:', Object.keys(rec || {}));
-      console.log('[MovieForm] rec.title:', rec?.title, 'rec.id:', rec?.id, 'rec.contentType:', rec?.contentType);
-      console.log('[MovieForm] rec.categories:', rec?.categories, 'rec.genres:', rec?.genres, 'rec.producer:', rec?.producer);
+      // apiGet already unwraps one 'data' level from the API response.
+      // The Go handler returns { success: true, data: { movie fields } }.
+      // After unwrap, rec is the flat movie object with all fields.
+      const rec = raw && typeof raw === 'object' && raw.data !== undefined && !raw.id && !raw.title
+        ? raw.data
+        : raw;
 
       if (!rec || (!rec.id && !rec.title)) {
         message.error("Movie data not found");
         return;
       }
 
+      // Helper to extract a field from multiple possible locations
+      // (top-level, content sub-object, movie sub-object)
+      const getField = (...keys: string[]): any => {
+        for (const key of keys) {
+          if (rec && rec[key] !== undefined && rec[key] !== null && rec[key] !== "") {
+            return rec[key];
+          }
+          if (rec?.content?.[key] !== undefined && rec.content[key] !== null && rec.content[key] !== "") {
+            return rec.content[key];
+          }
+          if (rec?.movie?.[key] !== undefined && rec.movie[key] !== null && rec.movie[key] !== "") {
+            return rec.movie[key];
+          }
+        }
+        return undefined;
+      };
       // Normalize content type with multiple fallback field names
-      const rawContentType = rec.contentType || rec.type || (rec as any).mainType || (rec as any).main_type || "";
+      const rawContentType = getField(
+        "contentType", "type", "mainType", "main_type",
+        "content_type", "contentType"
+      );
       const normContentType = String(rawContentType)
         .trim()
         .toUpperCase()
@@ -221,7 +238,10 @@ export const MovieFormPage: React.FC = () => {
       }
 
       // Normalize categories - handle both array and single value, and objects
-      const rawCat = rec.categories ?? rec.category ?? (rec as any).category_list ?? null;
+      const rawCat = getField(
+        "categories", "category", "category_list",
+        "categoryList", "cats"
+      );
       const safeCategory: string[] = Array.isArray(rawCat)
         ? rawCat.map((c: any) => (typeof c === "string" ? c.trim() : c?.name || c?.slug || c?.title || "").trim()).filter(Boolean)
         : rawCat
@@ -229,7 +249,7 @@ export const MovieFormPage: React.FC = () => {
         : [];
 
       // Normalize genres
-      const rawGenres = rec.genres ?? (rec as any).genre_list ?? null;
+      const rawGenres = getField("genres", "genre_list", "genreList", "genre") ?? [];
       const safeGenres: string[] = Array.isArray(rawGenres)
         ? rawGenres.map((g: any) => (typeof g === "string" ? g.trim() : g?.name || g?.slug || "").trim()).filter(Boolean)
         : rawGenres
@@ -237,60 +257,73 @@ export const MovieFormPage: React.FC = () => {
         : [];
 
       // Normalize producer with multiple fallback field names
-      const prodName = (
-        rec.producer ||
-        rec.productionHouse ||
-        rec.production_house ||
-        rec.producerName ||
-        rec.producer_name ||
-        (rec.producer as any)?.companyName ||
-        (rec.producer as any)?.name ||
-        ""
+      const prodName = String(
+        getField(
+          "producer", "productionHouse", "production_house",
+          "producerName", "producer_name",
+          "companyName", "name", "studioName"
+        ) || ""
       ).trim();
 
       // Normalize language with multiple fallback field names
-      let mappedLang = (
-        rec.originalLanguage ||
-        rec.language ||
-        rec.languageName ||
-        rec.original_language_code ||
-        rec.original_language ||
-        "Telugu"
-      ).toString();
+      let mappedLang = String(
+        getField(
+          "originalLanguage", "language", "languageName",
+          "original_language_code", "original_language",
+          "language_code", "lang"
+        ) || "Telugu"
+      );
       if (!languages.find((l) => l.toLowerCase() === mappedLang.toLowerCase()) && mappedLang) {
         setLanguages((prev) => [...prev, mappedLang]);
       }
 
-      const secs = rec.durationSeconds || (rec.durationMinutes ? rec.durationMinutes * 60 : 0);
+      const secs = Number(getField("durationSeconds", "duration_seconds") || 0)
+        || Number(getField("durationMinutes", "duration_minutes") || 0) * 60;
       const durStr = secs
         ? [Math.floor(secs / 3600), Math.floor((secs % 3600) / 60), secs % 60]
             .map((n) => String(n).padStart(2, "0"))
             .join(":")
         : "";
 
-      const streamUrl =
-        rec.masterPlaylistUrl ||
-        rec.streamUrl ||
-        rec.hlsUrl ||
-        rec.videoUrl ||
-        rec.video_asset_id ||
-        rec.videoAssetId ||
-        rec.video4kUrl ||
-        rec.video1080Url ||
-        rec.video720Url ||
-        "";
+      const streamUrl = String(
+        getField(
+          "masterPlaylistUrl", "master_playlist_url",
+          "streamUrl", "stream_url",
+          "hlsUrl", "hls_url",
+          "videoUrl", "video_url",
+          "video_asset_id", "videoAssetId",
+          "video4kUrl", "video_4k_url",
+          "video1080Url", "video_1080_url",
+          "video720Url", "video_720_url"
+        ) || ""
+      );
 
-      const relDate = rec.releaseDate
-        ? String(rec.releaseDate).slice(0, 10)
-        : rec.release_date
-        ? String(rec.release_date).slice(0, 10)
-        : rec.releaseYear
-        ? `${rec.releaseYear}-01-01`
-        : rec.createdAt
-        ? String(rec.createdAt).slice(0, 10)
-        : "";
+      const relDate = String(
+        getField("releaseDate", "release_date", "releaseDate", "release_year") || ""
+      );
+      let formattedRelDate = "";
+      if (relDate) {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(relDate)) {
+          formattedRelDate = relDate;
+        } else if (/^\d{4}$/.test(relDate)) {
+          formattedRelDate = relDate + "-01-01";
+        } else if (relDate.includes("T")) {
+          formattedRelDate = relDate.split("T")[0];
+        } else {
+          const dt = new Date(relDate);
+          if (!isNaN(dt.getTime())) {
+            formattedRelDate = dt.toISOString().split("T")[0];
+          }
+        }
+      }
 
-      const normRating = rec.maturityRating || rec.ageRating || rec.maturity_rating || "UA_13+";
+      const normRating = String(
+        getField(
+          "maturityRating", "maturity_rating",
+          "ageRating", "age_rating",
+          "rating"
+        ) || "UA_13+"
+      );
 
       // Ensure dropdown lists contain the movie's values so Selects can display them
       setCategories((prev) => ensureInList(prev, ...safeCategory));
@@ -298,40 +331,45 @@ export const MovieFormPage: React.FC = () => {
       setProducers((prev) => ensureInList(prev, prodName));
 
       form.setFieldsValue({
-        title: rec.title || "",
+        title: String(getField("title") || ""),
         contentType: normContentType || undefined,
         category: safeCategory,
         genres: safeGenres,
         originalLanguage: mappedLang || "Telugu",
-        cast: Array.isArray(rec.cast) ? rec.cast : [],
+        cast: Array.isArray(getField("cast")) ? getField("cast") : [],
         producer: prodName,
-        releaseDate: relDate,
+        releaseDate: formattedRelDate,
         durationTime: durStr,
         maturityRating: normRating,
         masterPlaylistUrl: streamUrl,
-        trailerType: rec.trailerType || "Server Video",
-        trailerUrl: rec.trailerUrl || "",
-        subtitles: Array.isArray(rec.subtitles) && rec.subtitles.length ? rec.subtitles : [{ languageName: "English", fileUrl: "" }],
-        audioTracks: Array.isArray(rec.audioTracks) ? rec.audioTracks : [],
-        description: rec.description || rec.synopsis || "",
-        posterUrl: rec.posterUrl || rec.thumbnailUrl || "",
-        bannerUrl: rec.bannerUrl || rec.landscapeUrl || rec.backdropUrl || "",
-        logoImageUrl: rec.logoImageUrl || "",
-        contentWarnings: Array.isArray(rec.contentWarnings) ? rec.contentWarnings : [],
-        qualityBadges: Array.isArray(rec.qualityBadges) ? rec.qualityBadges : [],
-        monetization: rec.monetization || rec.accessType || "SVOD",
-        rentPrice: rec.rentPrice ?? 99,
-        validityHours: rec.validityHours ?? 48,
-        drmSystem: rec.drmSystem || "NONE",
-        geoRestrictions: Array.isArray(rec.geoRestrictions) ? rec.geoRestrictions : ["GLOBAL"],
-        skipIntroStart: rec.skipIntroStart || "",
-        skipIntroEnd: rec.skipIntroEnd || "",
-        skipOutroStart: rec.skipOutroStart || "",
-        seoKeywords: rec.seoKeywords || "",
-        status: rec.status || "PUBLISHED",
-        scheduledPublishAt: rec.scheduledPublishAt ? String(rec.scheduledPublishAt).slice(0, 16) : "",
-        expiresAt: rec.expiresAt ? String(rec.expiresAt).slice(0, 16) : "",
+        trailerType: String(getField("trailerType", "trailer_type") || "Server Video"),
+        trailerUrl: String(getField("trailerUrl", "trailer_url") || ""),
+        subtitles: Array.isArray(getField("subtitles")) && getField("subtitles").length > 0
+          ? getField("subtitles")
+          : [{ languageName: "English", fileUrl: "" }],
+        audioTracks: Array.isArray(getField("audioTracks")) ? getField("audioTracks") : [],
+        description: String(getField("description", "synopsis") || ""),
+        posterUrl: String(getField("posterUrl", "poster_url", "thumbnailUrl") || ""),
+        bannerUrl: String(getField("bannerUrl", "banner_url", "landscapeUrl", "backdropUrl") || ""),
+        logoImageUrl: String(getField("logoImageUrl", "logo_url") || ""),
+        contentWarnings: Array.isArray(getField("contentWarnings")) ? getField("contentWarnings") : [],
+        qualityBadges: Array.isArray(getField("qualityBadges")) ? getField("qualityBadges") : [],
+        monetization: String(getField("monetization", "accessType") || "SVOD"),
+        rentPrice: Number(getField("rentPrice", "rent_price") || 99),
+        validityHours: Number(getField("validityHours", "validity_hours") || 48),
+        drmSystem: String(getField("drmSystem", "drm_system") || "NONE"),
+        geoRestrictions: Array.isArray(getField("geoRestrictions", "geo_restrictions"))
+          ? getField("geoRestrictions")
+          : ["GLOBAL"],
+        skipIntroStart: String(getField("skipIntroStart", "skip_intro_start") || ""),
+        skipIntroEnd: String(getField("skipIntroEnd", "skip_intro_end") || ""),
+        skipOutroStart: String(getField("skipOutroStart", "skip_outro_start") || ""),
+        seoKeywords: String(getField("seoKeywords", "seo_keywords") || ""),
+        status: String(getField("status") || "PUBLISHED"),
+        scheduledPublishAt: String(getField("scheduledPublishAt", "scheduled_publish_at") || "").slice(0, 16),
+        expiresAt: String(getField("expiresAt", "expires_at") || "").slice(0, 16),
       });
+
 
       // Reload saved subtitles & multi-language audio tracks
       const rawSubs = Array.isArray(rec.subtitles)
