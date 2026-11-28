@@ -195,32 +195,64 @@ export const MovieFormPage: React.FC = () => {
     if (!id) return;
     setLoading(true);
     try {
-      const rec = await apiGet<any>(`/admin/movies/${id}`);
+      const raw = await apiGet<any>(`/admin/movies/${id}`);
+      // Handle nested API responses: { data: { data: {...} } } or { data: {...} } or {...}
+      const rec = raw?.data ?? raw;
+
+      if (!rec || (!rec.id && !rec.title)) {
+        message.error("Movie data not found");
+        return;
+      }
+
+      // Normalize content type with multiple fallback field names
+      const rawContentType = rec.contentType || rec.type || (rec as any).mainType || (rec as any).main_type || "";
+      const normContentType = String(rawContentType)
+        .trim()
+        .toUpperCase()
+        .replace(/[\s-]+/g, "_");
+      if (normContentType && !mainTypes.some((t) => t.value === normContentType)) {
+        setMainTypes((prev) => [...prev, { label: normContentType, value: normContentType }]);
+      }
 
       // Normalize categories - handle both array and single value, and objects
-      const rawCat = rec.categories ?? rec.category ?? null;
+      const rawCat = rec.categories ?? rec.category ?? (rec as any).category_list ?? null;
       const safeCategory: string[] = Array.isArray(rawCat)
-        ? rawCat.map((c: any) => (typeof c === "string" ? c.trim() : c?.name || c?.slug || "").trim()).filter(Boolean)
+        ? rawCat.map((c: any) => (typeof c === "string" ? c.trim() : c?.name || c?.slug || c?.title || "").trim()).filter(Boolean)
         : rawCat
         ? [String(rawCat).trim()].filter(Boolean)
         : [];
 
       // Normalize genres
-      const rawGenres = rec.genres ?? null;
+      const rawGenres = rec.genres ?? (rec as any).genre_list ?? null;
       const safeGenres: string[] = Array.isArray(rawGenres)
         ? rawGenres.map((g: any) => (typeof g === "string" ? g.trim() : g?.name || g?.slug || "").trim()).filter(Boolean)
         : rawGenres
         ? [String(rawGenres).trim()].filter(Boolean)
         : [];
 
-      // Normalize producer
-      const prodName = (rec.producer || rec.productionHouse || rec.production_house || rec.producerName || (rec.producer as any)?.companyName || (rec.producer as any)?.name || "").trim();
+      // Normalize producer with multiple fallback field names
+      const prodName = (
+        rec.producer ||
+        rec.productionHouse ||
+        rec.production_house ||
+        rec.producerName ||
+        rec.producer_name ||
+        (rec.producer as any)?.companyName ||
+        (rec.producer as any)?.name ||
+        ""
+      ).trim();
 
-      // Normalize language
-      let mappedLang = (rec.originalLanguage || rec.language || rec.languageName || "Telugu").toString();
-      const existingLang = languages.find(l => l.toLowerCase() === mappedLang.toLowerCase());
-      if (!existingLang && mappedLang) {
-        // Will be added to languages list below
+      // Normalize language with multiple fallback field names
+      let mappedLang = (
+        rec.originalLanguage ||
+        rec.language ||
+        rec.languageName ||
+        rec.original_language_code ||
+        rec.original_language ||
+        "Telugu"
+      ).toString();
+      if (!languages.find((l) => l.toLowerCase() === mappedLang.toLowerCase()) && mappedLang) {
+        setLanguages((prev) => [...prev, mappedLang]);
       }
 
       const secs = rec.durationSeconds || (rec.durationMinutes ? rec.durationMinutes * 60 : 0);
@@ -230,27 +262,38 @@ export const MovieFormPage: React.FC = () => {
             .join(":")
         : "";
 
-      const streamUrl = rec.masterPlaylistUrl || rec.streamUrl || rec.hlsUrl || rec.videoUrl || rec.video4kUrl || rec.video1080Url || rec.video720Url || "";
+      const streamUrl =
+        rec.masterPlaylistUrl ||
+        rec.streamUrl ||
+        rec.hlsUrl ||
+        rec.videoUrl ||
+        rec.video_asset_id ||
+        rec.videoAssetId ||
+        rec.video4kUrl ||
+        rec.video1080Url ||
+        rec.video720Url ||
+        "";
 
       const relDate = rec.releaseDate
         ? String(rec.releaseDate).slice(0, 10)
+        : rec.release_date
+        ? String(rec.release_date).slice(0, 10)
         : rec.releaseYear
         ? `${rec.releaseYear}-01-01`
+        : rec.createdAt
+        ? String(rec.createdAt).slice(0, 10)
         : "";
 
-      const normRating = rec.maturityRating || rec.ageRating || "UA_13+";
+      const normRating = rec.maturityRating || rec.ageRating || rec.maturity_rating || "UA_13+";
 
       // Ensure dropdown lists contain the movie's values so Selects can display them
-      setCategories(prev => ensureInList(prev, ...safeCategory));
-      setGenres(prev => ensureInList(prev, ...safeGenres));
-      setProducers(prev => ensureInList(prev, prodName));
-      if (mappedLang && !languages.find(l => l.toLowerCase() === mappedLang.toLowerCase())) {
-        setLanguages(prev => [...prev, mappedLang]);
-      }
+      setCategories((prev) => ensureInList(prev, ...safeCategory));
+      setGenres((prev) => ensureInList(prev, ...safeGenres));
+      setProducers((prev) => ensureInList(prev, prodName));
 
       form.setFieldsValue({
         title: rec.title || "",
-        contentType: rec.contentType || undefined,
+        contentType: normContentType || undefined,
         category: safeCategory,
         genres: safeGenres,
         originalLanguage: mappedLang || "Telugu",
