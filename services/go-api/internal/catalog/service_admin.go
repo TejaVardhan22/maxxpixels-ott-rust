@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -229,7 +230,45 @@ func (s *Service) AdminCreateMovie(ctx context.Context, payload map[string]any) 
 			BunnyVideoGuid:  ptrStr(guid),
 			DurationSeconds: c.DurationSeconds,
 		}
-		return tx.Create(&mv).Error
+		if err := tx.Create(&mv).Error; err != nil {
+			return err
+		}
+
+		// --- Save categories (content_categories join table) ---
+		if catNames := strSliceVal(payload, "categories", "category"); len(catNames) > 0 {
+			tx.Exec("DELETE FROM content_categories WHERE content_id = ?", c.ID)
+			for _, catName := range catNames {
+				var cat models.Category
+				if tx.Where("LOWER(name) = LOWER(?)", catName).First(&cat).Error == nil {
+					tx.Exec("INSERT INTO content_categories (content_id, category_id) VALUES (?, ?) ON CONFLICT DO NOTHING", c.ID, cat.ID)
+				}
+			}
+		}
+
+		// --- Save genres (content_genres join table) ---
+		if genreNames := strSliceVal(payload, "genres", "genre"); len(genreNames) > 0 {
+			tx.Exec("DELETE FROM content_genres WHERE content_id = ?", c.ID)
+			for _, genreName := range genreNames {
+				var genre models.Genre
+				if tx.Where("LOWER(name) = LOWER(?)", genreName).First(&genre).Error == nil {
+					tx.Exec("INSERT INTO content_genres (content_id, genre_id) VALUES (?, ?) ON CONFLICT DO NOTHING", c.ID, genre.ID)
+				}
+			}
+		}
+
+		// --- Save cast (Content.cast_json column) ---
+		if castVal := strSliceVal(payload, "cast", "cast_members"); len(castVal) > 0 {
+			castJSON, _ := json.Marshal(castVal)
+			castStr := string(castJSON)
+			tx.Model(&c).Updates(map[string]any{"cast_json": &castStr})
+		}
+
+		// --- Save producer / production house (Movie.production_house) ---
+		if prod := strVal(payload, "producer", "productionHouse", "production_house"); prod != "" {
+			tx.Model(&mv).Updates(map[string]any{"production_house": &prod})
+		}
+
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -294,6 +333,8 @@ func (s *Service) AdminUpdateMovie(ctx context.Context, id int64, payload map[st
 		if err := tx.Model(&models.Content{}).Where("id = ?", id).Updates(upd).Error; err != nil {
 			return err
 		}
+
+		// --- Handle HLS/GUID for Movie (update or create) ---
 		hls := strVal(payload, "hlsUrl", "hls_url", "streamUrl", "stream_url", "videoUrl", "video_url")
 		guid := strVal(payload, "bunnyVideoGuid", "bunny_video_guid", "bunnyVideoId")
 		if hls != "" || guid != "" {
@@ -308,17 +349,57 @@ func (s *Service) AdminUpdateMovie(ctx context.Context, id int64, payload map[st
 				if guid != "" {
 					mvUpd["bunny_video_guid"] = guid
 				}
-				return tx.Model(&mv).Updates(mvUpd).Error
+				if err := tx.Model(&mv).Updates(mvUpd).Error; err != nil {
+					return err
+				}
+			} else {
+				if err := tx.Create(&models.Movie{
+					ID:             id,
+					ContentId:      &id,
+					HlsUrl:         ptrStr(hls),
+					StreamUrl:      ptrStr(hls),
+					VideoUrl:       ptrStr(hls),
+					BunnyVideoGuid: ptrStr(guid),
+				}).Error; err != nil {
+					return err
+				}
 			}
-			return tx.Create(&models.Movie{
-				ID:             id,
-				ContentId:      &id,
-				HlsUrl:         ptrStr(hls),
-				StreamUrl:      ptrStr(hls),
-				VideoUrl:       ptrStr(hls),
-				BunnyVideoGuid: ptrStr(guid),
-			}).Error
 		}
+
+		// --- Save categories (content_categories join table) ---
+		if catNames := strSliceVal(payload, "categories", "category"); len(catNames) > 0 {
+			tx.Exec("DELETE FROM content_categories WHERE content_id = ?", id)
+			for _, catName := range catNames {
+				var cat models.Category
+				if tx.Where("LOWER(name) = LOWER(?)", catName).First(&cat).Error == nil {
+					tx.Exec("INSERT INTO content_categories (content_id, category_id) VALUES (?, ?) ON CONFLICT DO NOTHING", id, cat.ID)
+				}
+			}
+		}
+
+		// --- Save genres (content_genres join table) ---
+		if genreNames := strSliceVal(payload, "genres", "genre"); len(genreNames) > 0 {
+			tx.Exec("DELETE FROM content_genres WHERE content_id = ?", id)
+			for _, genreName := range genreNames {
+				var genre models.Genre
+				if tx.Where("LOWER(name) = LOWER(?)", genreName).First(&genre).Error == nil {
+					tx.Exec("INSERT INTO content_genres (content_id, genre_id) VALUES (?, ?) ON CONFLICT DO NOTHING", id, genre.ID)
+				}
+			}
+		}
+
+		// --- Save cast (Content.cast_json column) ---
+		if castVal := strSliceVal(payload, "cast", "cast_members"); len(castVal) > 0 {
+			castJSON, _ := json.Marshal(castVal)
+			castStr := string(castJSON)
+			tx.Model(&models.Content{}).Where("id = ?", id).Updates(map[string]any{"cast_json": &castStr})
+		}
+
+		// --- Save producer / production house (Movie.production_house) ---
+		if prod := strVal(payload, "producer", "productionHouse", "production_house"); prod != "" {
+			tx.Model(&models.Movie{}).Where("content_id = ? OR id = ?", id, id).Updates(map[string]any{"production_house": &prod})
+		}
+
 		return nil
 	})
 	if err != nil {
@@ -1194,4 +1275,37 @@ func ptrStr(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+func strSliceVal(m map[string]any, keys ...string) []string {
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != nil {
+			switch arr := v.(type) {
+			case []any:
+				result := make([]string, 0, len(arr))
+				for _, item := range arr {
+					if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+						result = append(result, strings.TrimSpace(s))
+					}
+				}
+				if len(result) > 0 {
+					return result
+				}
+			case string:
+				if s := strings.TrimSpace(arr); s != "" {
+					parts := strings.Split(s, ",")
+					result := make([]string, 0, len(parts))
+					for _, p := range parts {
+						if t := strings.TrimSpace(p); t != "" {
+							result = append(result, t)
+						}
+					}
+					if len(result) > 0 {
+						return result
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
