@@ -203,6 +203,16 @@ export const MovieFormPage: React.FC = () => {
         ? raw.data
         : raw;
 
+      // DEBUG: log the actual API response structure
+      console.log('[MovieForm] API response raw keys:', Object.keys(raw || {}));
+      console.log('[MovieForm] Normalized rec keys:', Object.keys(rec || {}));
+      console.log('[MovieForm] rec.categories:', JSON.stringify(rec?.categories));
+      console.log('[MovieForm] rec.genres:', JSON.stringify(rec?.genres));
+      console.log('[MovieForm] rec.cast:', JSON.stringify(rec?.cast));
+      console.log('[MovieForm] rec.producer:', JSON.stringify(rec?.producer));
+      console.log('[MovieForm] rec.content:', JSON.stringify(rec?.content));
+      console.log('[MovieForm] rec.movie:', JSON.stringify(rec?.movie));
+
       if (!rec || (!rec.id && !rec.title)) {
         message.error("Movie data not found");
         return;
@@ -239,31 +249,51 @@ export const MovieFormPage: React.FC = () => {
 
       // Normalize categories - handle both array and single value, and objects
       const rawCat = getField(
-        "categories", "category", "category_list",
-        "categoryList", "cats"
+        "categories", "category", "category_list", "categoryList",
+        "cats", "categoryIds", "category_ids", "subType", "sub_type"
       );
-      const safeCategory: string[] = Array.isArray(rawCat)
-        ? rawCat.map((c: any) => (typeof c === "string" ? c.trim() : c?.name || c?.slug || c?.title || "").trim()).filter(Boolean)
-        : rawCat
-        ? [String(rawCat).trim()].filter(Boolean)
-        : [];
+      let safeCategory: string[] = [];
+      if (Array.isArray(rawCat)) {
+        safeCategory = rawCat.map((c: any) => (typeof c === "string" ? c.trim() : c?.name || c?.slug || c?.title || "").trim()).filter(Boolean);
+      } else if (rawCat) {
+        const s = String(rawCat).trim();
+        if (s) {
+          // Split on comma if it's a comma-separated string
+          safeCategory = s.includes(",")
+            ? s.split(",").map((x) => x.trim()).filter(Boolean)
+            : [s];
+        }
+      }
 
       // Normalize genres
-      const rawGenres = getField("genres", "genre_list", "genreList", "genre") ?? [];
-      const safeGenres: string[] = Array.isArray(rawGenres)
-        ? rawGenres.map((g: any) => (typeof g === "string" ? g.trim() : g?.name || g?.slug || "").trim()).filter(Boolean)
-        : rawGenres
-        ? [String(rawGenres).trim()].filter(Boolean)
-        : [];
+      const rawGenres = getField("genres", "genre_list", "genreList", "genre", "genreIds", "genre_ids") ?? [];
+      let safeGenres: string[] = [];
+      if (Array.isArray(rawGenres)) {
+        safeGenres = rawGenres.map((g: any) => (typeof g === "string" ? g.trim() : g?.name || g?.slug || "").trim()).filter(Boolean);
+      } else if (rawGenres) {
+        const s = String(rawGenres).trim();
+        if (s) {
+          safeGenres = s.includes(",")
+            ? s.split(",").map((x) => x.trim()).filter(Boolean)
+            : [s];
+        }
+      }
 
-      // Normalize producer with multiple fallback field names
-      const prodName = String(
-        getField(
-          "producer", "productionHouse", "production_house",
-          "producerName", "producer_name",
-          "companyName", "name", "studioName"
-        ) || ""
-      ).trim();
+      // Normalize producer with multiple fallback field names (handle object or string)
+      const rawProd = getField(
+        "producer", "productionHouse", "production_house",
+        "producerName", "producer_name",
+        "companyName", "name", "studioName"
+      );
+      let prodName = "";
+      if (rawProd && typeof rawProd === "object") {
+        prodName = String(
+          rawProd.studioName || rawProd.companyName || rawProd.producerName ||
+          rawProd.producer_name || rawProd.name || rawProd.title || ""
+        ).trim();
+      } else {
+        prodName = String(rawProd || "").trim();
+      }
 
       // Normalize language with multiple fallback field names
       let mappedLang = String(
@@ -329,6 +359,25 @@ export const MovieFormPage: React.FC = () => {
       setCategories((prev) => ensureInList(prev, ...safeCategory));
       setGenres((prev) => ensureInList(prev, ...safeGenres));
       setProducers((prev) => ensureInList(prev, prodName));
+      // Add movie's cast members to castList so they display in the Select
+      setCastList((prev) => {
+        const names = safeCast.map((c) => ({ name: c }));
+        return [...prev, ...names.filter((n) => !prev.some((p: any) => (p.name || p) === n.name))];
+      });
+
+      // Normalize cast - extract names from objects or use strings directly
+      const rawCast = getField("cast", "cast_members", "castList", "actors", "castMembers") ?? [];
+      const safeCast: string[] = Array.isArray(rawCast)
+        ? rawCast.map((c: any) => {
+            if (typeof c === "string") return c.trim();
+            if (c && typeof c === "object") {
+              return c?.name || c?.actor_name || c?.full_name || c?.title || c?.character || "";
+            }
+            return String(c).trim();
+          }).filter(Boolean)
+        : rawCast
+        ? [String(rawCast).trim()].filter(Boolean)
+        : [];
 
       form.setFieldsValue({
         title: String(getField("title") || ""),
@@ -336,7 +385,7 @@ export const MovieFormPage: React.FC = () => {
         category: safeCategory,
         genres: safeGenres,
         originalLanguage: mappedLang || "Telugu",
-        cast: Array.isArray(getField("cast")) ? getField("cast") : [],
+        cast: safeCast,
         producer: prodName,
         releaseDate: formattedRelDate,
         durationTime: durStr,
