@@ -297,6 +297,46 @@ func (s *Service) AdminCreateMovie(ctx context.Context, payload map[string]any) 
 			tx.Model(&mv).Updates(map[string]any{"production_house": &prod})
 		}
 
+		// --- Save producer email ---
+		if hasKey(payload, "producerEmail", "producer_email") {
+			prodEmail := strVal(payload, "producerEmail", "producer_email")
+			if prodEmail != "" {
+				tx.Model(&c).Updates(map[string]any{"producer_email": &prodEmail})
+			}
+		}
+
+		// --- Save producer contact phone ---
+		if hasKey(payload, "producerContactPhone", "producer_contact_phone") {
+			prodPhone := strVal(payload, "producerContactPhone", "producer_contact_phone")
+			if prodPhone != "" {
+				tx.Model(&c).Updates(map[string]any{"producer_contact_phone": &prodPhone})
+			}
+		}
+
+		// --- Save production name ---
+		if hasKey(payload, "productionName", "production_name") {
+			prodName := strVal(payload, "productionName", "production_name")
+			if prodName != "" {
+				tx.Model(&c).Updates(map[string]any{"production_name": &prodName})
+			}
+		}
+
+		// --- Save agreement URL ---
+		if hasKey(payload, "agreementUrl", "agreement_url") {
+			agreeUrl := strVal(payload, "agreementUrl", "agreement_url")
+			if agreeUrl != "" {
+				tx.Model(&c).Updates(map[string]any{"agreement_url": &agreeUrl})
+			}
+		}
+
+		// --- Save agreement status ---
+		if hasKey(payload, "agreementStatus", "agreement_status") {
+			agreeStatus := strVal(payload, "agreementStatus", "agreement_status")
+			if agreeStatus != "" {
+				tx.Model(&c).Updates(map[string]any{"agreement_status": &agreeStatus})
+			}
+		}
+
 		return nil
 	})
 	if err != nil {
