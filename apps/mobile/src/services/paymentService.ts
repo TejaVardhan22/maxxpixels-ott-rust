@@ -21,8 +21,17 @@ export class PaymentService {
 
   public static async getPlans(): Promise<SubscriptionPlan[]> {
     const result = await ApiClient.getApi('plans', { userToken: AuthService.authToken || undefined });
-    if (!Array.isArray(result)) throw new Error('Unable to load subscription plans.');
-    return result.map((p: any) => parseSubscriptionPlan(p));
+    const rows = Array.isArray(result)
+      ? result
+      : Array.isArray((result as any)?.plans)
+      ? (result as any).plans
+      : Array.isArray((result as any)?.data)
+      ? (result as any).data
+      : Array.isArray((result as any)?.result)
+      ? (result as any).result
+      : null;
+    if (!rows) throw new Error('Unable to load subscription plans.');
+    return rows.map((p: any) => parseSubscriptionPlan(p));
   }
 
   public static async getCurrentSubscription(): Promise<{
@@ -40,9 +49,14 @@ export class PaymentService {
     try {
       const raw = await ApiClient.getApi('payments/my-subscription', { userToken: AuthService.authToken || undefined });
       const result = Array.isArray(raw) ? raw[0] : (raw?.data || raw?.result || raw || {});
-      const isBuy = Number(result?.is_buy ?? result?.isBuy ?? (result?.isSubscribed || result?.is_subscribed ? 1 : 0)) === 1 ? 1 : 0;
-      const pkgId = Number(result?.package_id ?? result?.planId ?? result?.plan_id ?? 0);
-      const pkgName = String(result?.package_name ?? result?.packageName ?? result?.planName ?? result?.plan?.name ?? (isBuy === 1 ? 'VIP Membership' : 'Free'));
+      const statusUpper = String(result?.status ?? result?.subscription?.status ?? '').toUpperCase();
+      const statusActive = ['ACTIVE', 'TRIALING', 'AUTHENTICATED'].includes(statusUpper);
+      const isBuy =
+        Number(result?.is_buy ?? result?.isBuy ?? (result?.isSubscribed || result?.is_subscribed || statusActive ? 1 : 0)) === 1
+          ? 1
+          : 0;
+      const pkgId = Number(result?.package_id ?? result?.planId ?? result?.plan_id ?? result?.subscription?.planId ?? 0);
+      const pkgName = String(result?.package_name ?? result?.packageName ?? result?.planName ?? result?.plan_name ?? result?.plan?.name ?? (isBuy === 1 ? 'VIP Membership' : 'Free'));
       const expDate = String(result?.expire_date ?? result?.expiryDate ?? result?.end_date ?? result?.endDate ?? '');
       return {
         is_buy: isBuy,
