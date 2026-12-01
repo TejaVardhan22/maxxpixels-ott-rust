@@ -2838,7 +2838,10 @@ func adminMoviesItemHandler(c *wire.Container) http.HandlerFunc {
 				var newID int64
 				if v, ok := body["id"]; ok { newID = toInt64(v) }
 				if newID == 0 { c.DB.WithContext(ctx).Table("contents").Select("id").Where("title=? AND created_at=?", body["title"], body["created_at"]).Order("id DESC").Limit(1).Scan(&newID) }
-				if newID > 0 { syncContentTaxonomies(c, ctx, newID, rawBody) }
+				if newID > 0 {
+					syncContentTaxonomies(c, ctx, newID, rawBody)
+					syncMoviesTableRow(c, ctx, newID, rawBody)
+				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(201)
 				json.NewEncoder(w).Encode(body)
@@ -2857,6 +2860,68 @@ func adminMoviesItemHandler(c *wire.Container) http.HandlerFunc {
 				http.Error(w, "not found", 404); return
 			}
 			out := normalizeContentRow(row)
+			// Enrich from joined movies table (hls_url, stream_url, video_url, bunny_video_guid, production_house)
+			var mvRow map[string]interface{}
+			if err := c.DB.WithContext(ctx).Table("movies").Where("id = ? OR content_id = ?", id, id).Take(&mvRow).Error; err == nil && mvRow != nil {
+				mv := normalizeContentRow(mvRow)
+				pickStr := func(m map[string]interface{}, keys ...string) string {
+					for _, k := range keys {
+						if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+							return strings.TrimSpace(v)
+						}
+					}
+					return ""
+				}
+				guid := pickStr(mv, "bunnyVideoGuid", "bunny_video_guid", "videoAssetId", "video_asset_id")
+				if guid == "" {
+					guid = pickStr(out, "bunnyVideoGuid", "bunny_video_guid", "videoAssetId", "video_asset_id")
+				}
+				hls := pickStr(mv, "hlsUrl", "hls_url", "streamUrl", "stream_url", "videoUrl", "video_url", "masterPlaylistUrl", "master_playlist_url")
+				if hls == "" {
+					hls = pickStr(out, "masterPlaylistUrl", "master_playlist_url", "hlsUrl", "hls_url", "streamUrl", "stream_url", "videoUrl", "video_url")
+				}
+				if hls == "" && guid != "" {
+					if cdn := strings.TrimRight(strings.TrimSpace(os.Getenv("BUNNY_STREAM_CDN_HOSTNAME")), "/"); cdn != "" {
+						hls = fmt.Sprintf("https://%s/%s/playlist.m3u8", cdn, guid)
+					}
+				}
+				if hls != "" {
+					out["masterPlaylistUrl"] = hls
+					out["hlsUrl"] = hls
+					out["streamUrl"] = hls
+					out["videoUrl"] = hls
+				}
+				if guid != "" {
+					out["bunnyVideoGuid"] = guid
+					out["videoAssetId"] = guid
+				}
+				if ph := pickStr(mv, "productionHouse", "production_house"); ph != "" {
+					out["productionHouse"] = ph
+					if out["producer"] == nil || out["producer"] == "" {
+						out["producer"] = ph
+					}
+					if out["productionName"] == nil || out["productionName"] == "" {
+						out["productionName"] = ph
+					}
+				}
+				if out["durationSeconds"] == nil && mv["durationSeconds"] != nil {
+					out["durationSeconds"] = mv["durationSeconds"]
+				}
+				if out["durationMinutes"] == nil && mv["durationMinutes"] != nil {
+					out["durationMinutes"] = mv["durationMinutes"]
+				}
+			}
+			// Sync 16:9 banner aliases
+			for _, bk := range []string{"bannerImageUrl", "landscapeImageUrl", "backdropUrl", "bannerUrl"} {
+				if v, ok := out[bk].(string); ok && strings.TrimSpace(v) != "" {
+					out["bannerUrl"] = v
+					out["bannerImageUrl"] = v
+					out["landscapeUrl"] = v
+					out["landscapeImageUrl"] = v
+					out["backdropUrl"] = v
+					break
+				}
+			}
 			// enrich categories/genres/cast for admin form
 			var catRows []map[string]interface{}
 			c.DB.WithContext(ctx).Table("content_categories cc").Select("COALESCE(c.name, cc.category_id::text) as name, cc.category_id as id").Joins("LEFT JOIN categories c ON c.id=cc.category_id").Where("cc.content_id = ?", id).Scan(&catRows)
@@ -2866,16 +2931,32 @@ func adminMoviesItemHandler(c *wire.Container) http.HandlerFunc {
 			c.DB.WithContext(ctx).Table("content_genres cg").Select("COALESCE(g.name, cg.genre_id::text) as name, cg.genre_id as id").Joins("LEFT JOIN genres g ON g.id=cg.genre_id").Where("cg.content_id = ?", id).Scan(&genRows)
 			gens := make([]string,0,len(genRows)); for _,gr := range genRows { if n,ok := gr["name"].(string); ok && n!="" { gens = append(gens,n) } }
 			out["genres"] = gens
-			// enrich producer
+			// enrich producer from producer_profiles or contents.production_name
 			if pid := toInt64(out["producerId"]); pid > 0 {
 				var pr map[string]interface{}
 				if err := c.DB.WithContext(ctx).Table("producer_profiles").Where("id=?", pid).Take(&pr).Error; err == nil {
 					pn := normalizeContentRow(pr)
-					pname := fmt.Sprintf("%v", firstNonNil(pn["companyName"], pn["contactPerson"], pn["name"]))
+					pname := fmt.Sprintf("%v", firstNonNil(pn["companyName"], pn["productionName"], pn["contactPerson"], pn["name"]))
 					if pname == "<nil>" { pname = "" }
-					if pname != "" { out["producer"] = pname; out["producerName"] = pname; out["productionName"] = pname }
+					if pname != "" {
+						out["producer"] = pname
+						out["producerName"] = pname
+						out["productionName"] = pname
+						out["productionHouse"] = pname
+					}
 					if v, ok := pn["email"].(string); ok && v != "" { out["producerEmail"] = v }
 					if v, ok := pn["phone"].(string); ok && v != "" { out["producerContactPhone"] = v }
+				}
+			}
+			if p, _ := out["producer"].(string); strings.TrimSpace(p) == "" {
+				for _, pk := range []string{"productionHouse", "productionName", "producerName"} {
+					if v, ok := out[pk].(string); ok && strings.TrimSpace(v) != "" {
+						out["producer"] = v
+						out["producerName"] = v
+						out["productionHouse"] = v
+						out["productionName"] = v
+						break
+					}
 				}
 			}
 			// parse JSON fields
@@ -2901,6 +2982,7 @@ func adminMoviesItemHandler(c *wire.Container) http.HandlerFunc {
 				http.Error(w, err.Error(), 500); return
 			}
 			syncContentTaxonomies(c, ctx, id, rawBody)
+			syncMoviesTableRow(c, ctx, id, rawBody)
 			// notify producer if content published
 			if st, _ := body["status"].(string); strings.ToUpper(st) == "PUBLISHED" {
 				var info struct{ Title string; ProducerID int64 }
@@ -2936,6 +3018,45 @@ func adminMoviesItemHandler(c *wire.Container) http.HandlerFunc {
 		default:
 			http.Error(w, "method not allowed", 405)
 		}
+	}
+}
+
+func syncMoviesTableRow(c *wire.Container, ctx context.Context, contentID int64, raw map[string]interface{}) {
+	pickStr := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := raw[k].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	hls := pickStr("masterPlaylistUrl", "master_playlist_url", "hlsUrl", "hls_url", "streamUrl", "stream_url", "videoUrl", "video_url")
+	guid := pickStr("bunnyVideoGuid", "bunny_video_guid", "videoAssetId", "video_asset_id", "bunnyVideoId")
+	prod := pickStr("producer", "productionHouse", "production_house", "productionName", "production_name")
+	if hls == "" && guid == "" && prod == "" {
+		return
+	}
+	upd := map[string]interface{}{}
+	if hls != "" {
+		upd["hls_url"] = hls
+		upd["stream_url"] = hls
+		upd["video_url"] = hls
+	}
+	if guid != "" {
+		upd["bunny_video_guid"] = guid
+		upd["video_asset_id"] = guid
+	}
+	if prod != "" {
+		upd["production_house"] = prod
+	}
+	var count int64
+	c.DB.WithContext(ctx).Table("movies").Where("id = ? OR content_id = ?", contentID, contentID).Count(&count)
+	if count > 0 {
+		_ = c.DB.WithContext(ctx).Table("movies").Where("id = ? OR content_id = ?", contentID, contentID).Updates(upd).Error
+	} else {
+		upd["id"] = contentID
+		upd["content_id"] = contentID
+		_ = c.DB.WithContext(ctx).Table("movies").Create(upd).Error
 	}
 }
 
