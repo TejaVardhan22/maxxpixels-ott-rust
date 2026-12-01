@@ -3179,6 +3179,36 @@ func syncContentTaxonomies(c *wire.Container, ctx context.Context, contentID int
 		}
 	}
 }
+func ensureContentSlug(c *wire.Container, ctx context.Context, body map[string]interface{}) {
+	slug, _ := body["slug"].(string)
+	slug = strings.TrimSpace(slug)
+	if slug == "" {
+		title, _ := body["title"].(string)
+		title = strings.ToLower(strings.TrimSpace(title))
+		var b strings.Builder
+		prevDash := false
+		for _, ch := range title {
+			if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+				b.WriteRune(ch)
+				prevDash = false
+			} else if !prevDash && b.Len() > 0 {
+				b.WriteByte('-')
+				prevDash = true
+			}
+		}
+		slug = strings.Trim(b.String(), "-")
+		if slug == "" {
+			slug = fmt.Sprintf("content-%d", time.Now().Unix())
+		}
+	}
+	var cnt int64
+	c.DB.WithContext(ctx).Table("contents").Where("slug = ?", slug).Count(&cnt)
+	if cnt > 0 {
+		slug = fmt.Sprintf("%s-%d", slug, time.Now().Unix()%100000)
+	}
+	body["slug"] = slug
+}
+
 func adminMoviesItemHandler(c *wire.Container) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
@@ -3194,6 +3224,7 @@ func adminMoviesItemHandler(c *wire.Container) http.HandlerFunc {
 				for k,v := range body { rawBody[k]=v }
 				body = normalizeContentWriteBody(body)
 				resolveProducerOnContent(c, body)
+				ensureContentSlug(c, ctx, body)
 				if _, ok := body["created_at"]; !ok { body["created_at"] = time.Now().UTC() }
 				body["updated_at"] = time.Now().UTC()
 				body = filterToTableColumns(c, "contents", body)
@@ -3341,6 +3372,9 @@ func adminMoviesItemHandler(c *wire.Container) http.HandlerFunc {
 			for k,v := range body { rawBody[k]=v }
 			body = normalizeContentWriteBody(body)
 			resolveProducerOnContent(c, body)
+			if s, ok := body["slug"].(string); !ok || strings.TrimSpace(s) == "" {
+				delete(body, "slug")
+			}
 			body["updated_at"] = time.Now().UTC()
 			body = filterToTableColumns(c, "contents", body)
 			if len(body) > 0 {
@@ -4029,6 +4063,7 @@ func adminSeriesRouter(c *wire.Container) http.HandlerFunc {
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil { http.Error(w, "invalid json", 400); return }
 				delete(body, "id")
 				body = normalizeContentWriteBody(body)
+				ensureContentSlug(c, ctx, body)
 				body["content_type"] = "SERIES"
 				body["type"] = "SERIES"
 				if _, ok := body["status"]; !ok { body["status"] = "PUBLISHED" }
