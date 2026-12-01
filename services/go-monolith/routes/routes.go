@@ -1135,8 +1135,22 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	}
 	languagesHandler = func(w http.ResponseWriter, r *http.Request) {
 		rows := make([]map[string]interface{}, 0)
-		c.DB.WithContext(r.Context()).Table("languages").Order("id ASC").Find(&rows)
-		for i := range rows { rows[i] = normalizeContentRow(rows[i]) }
+		q := c.DB.WithContext(r.Context()).Table("languages")
+		cols := getTableColumns(c, "languages")
+		if cols["id"] {
+			q = q.Order("id ASC")
+		} else if cols["name"] {
+			q = q.Order("name ASC")
+		} else if cols["code"] {
+			q = q.Order("code ASC")
+		}
+		q.Find(&rows)
+		for i := range rows {
+			rows[i] = normalizeContentRow(rows[i])
+			if rows[i]["id"] == nil && rows[i]["code"] != nil {
+				rows[i]["id"] = rows[i]["code"]
+			}
+		}
 		w.Header().Set("Content-Type","application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{"languages": rows, "data": rows, "items": rows})
 	}
@@ -2850,31 +2864,76 @@ func adminDevicesHandler(c *wire.Container) http.HandlerFunc {
 	}
 }
 
+func normalizeTaxonomyBody(c *wire.Container, table string, body map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(body))
+	for k, v := range body {
+		sk := camelToSnake(k)
+		out[sk] = v
+	}
+	if table == "languages" {
+		if v, ok := out["code"].(string); ok {
+			out["code"] = strings.ToLower(strings.TrimSpace(v))
+		}
+		if _, hasCode := out["code"]; !hasCode {
+			if v, ok := out["id"].(string); ok && strings.TrimSpace(v) != "" {
+				out["code"] = strings.ToLower(strings.TrimSpace(v))
+			}
+		}
+	}
+	return filterToTableColumns(c, table, out)
+}
+
 func adminTaxonomyHandler(c *wire.Container, table string) http.HandlerFunc {
 	allowed := map[string]bool{"categories": true, "genres": true, "languages": true, "content_types": true}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !allowed[table] { http.Error(w, "not found", 404); return }
 		ctx := r.Context()
+		cols := getTableColumns(c, table)
 		switch r.Method {
 		case http.MethodGet:
 			rows := make([]map[string]interface{}, 0)
-			if err := c.DB.WithContext(ctx).Table(table).Order("id ASC").Find(&rows).Error; err != nil {
+			q := c.DB.WithContext(ctx).Table(table)
+			if cols["id"] {
+				q = q.Order("id ASC")
+			} else if cols["name"] {
+				q = q.Order("name ASC")
+			} else if cols["code"] {
+				q = q.Order("code ASC")
+			}
+			if err := q.Find(&rows).Error; err != nil {
 				http.Error(w, err.Error(), 500); return
+			}
+			for i := range rows {
+				rows[i] = normalizeContentRow(rows[i])
+				if rows[i]["id"] == nil && rows[i]["code"] != nil {
+					rows[i]["id"] = rows[i]["code"]
+				}
 			}
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(rows)
 		case http.MethodPost:
 			var body map[string]interface{}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil { http.Error(w, "invalid json", 400); return }
-			delete(body, "id")
-			body["created_at"] = time.Now().UTC()
-			body["updated_at"] = time.Now().UTC()
-			if err := c.DB.WithContext(ctx).Table(table).Create(&body).Error; err != nil {
+			if cols["id"] {
+				delete(body, "id")
+			}
+			now := time.Now().UTC()
+			body["created_at"] = now
+			body["updated_at"] = now
+			clean := normalizeTaxonomyBody(c, table, body)
+			if len(clean) == 0 {
+				http.Error(w, "empty payload", 400); return
+			}
+			if err := c.DB.WithContext(ctx).Table(table).Create(&clean).Error; err != nil {
 				http.Error(w, err.Error(), 500); return
+			}
+			resp := normalizeContentRow(clean)
+			if resp["id"] == nil && resp["code"] != nil {
+				resp["id"] = resp["code"]
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(201)
-			json.NewEncoder(w).Encode(body)
+			json.NewEncoder(w).Encode(resp)
 		default:
 			http.Error(w, "method not allowed", 405)
 		}
@@ -2886,32 +2945,60 @@ func adminTaxonomyItemHandler(c *wire.Container, table, idField string) http.Han
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !allowed[table] { http.Error(w, "not found", 404); return }
 		ctx := r.Context()
-		// extract id from path
+		cols := getTableColumns(c, table)
+		// extract id/code from path
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-		idStr := parts[len(parts)-1]
-		id, err := strconv.ParseInt(idStr, 10, 64)
-		if err != nil { http.Error(w, "invalid id", 400); return }
+		idStr := strings.TrimSpace(parts[len(parts)-1])
+		if idStr == "" { http.Error(w, "invalid id", 400); return }
+
+		useCode := (table == "languages" && !cols["id"] && cols["code"])
+		var whereClause string
+		var whereArg interface{}
+		if !useCode && cols[idField] {
+			if numID, err := strconv.ParseInt(idStr, 10, 64); err == nil {
+				whereClause = idField + " = ?"
+				whereArg = numID
+			} else if cols["code"] {
+				whereClause = "LOWER(code) = LOWER(?)"
+				whereArg = idStr
+			} else {
+				http.Error(w, "invalid id", 400); return
+			}
+		} else if cols["code"] {
+			whereClause = "LOWER(code) = LOWER(?)"
+			whereArg = idStr
+		} else {
+			http.Error(w, "invalid id", 400); return
+		}
+
 		switch r.Method {
 		case http.MethodPut, http.MethodPatch:
 			var body map[string]interface{}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil { http.Error(w, "invalid json", 400); return }
 			delete(body, "id")
 			body["updated_at"] = time.Now().UTC()
-			if err := c.DB.WithContext(ctx).Table(table).Where(idField+" = ?", id).Updates(body).Error; err != nil {
-				http.Error(w, err.Error(), 500); return
+			clean := normalizeTaxonomyBody(c, table, body)
+			if len(clean) > 0 {
+				if err := c.DB.WithContext(ctx).Table(table).Where(whereClause, whereArg).Updates(clean).Error; err != nil {
+					http.Error(w, err.Error(), 500); return
+				}
 			}
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "updated"})
+			json.NewEncoder(w).Encode(map[string]interface{}{"id": whereArg, "code": idStr, "status": "updated"})
 		case http.MethodDelete:
-			if err := c.DB.WithContext(ctx).Table(table).Where(idField+" = ?", id).Delete(nil).Error; err != nil {
+			if err := c.DB.WithContext(ctx).Table(table).Where(whereClause, whereArg).Delete(nil).Error; err != nil {
 				http.Error(w, err.Error(), 500); return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "deleted"})
+			json.NewEncoder(w).Encode(map[string]interface{}{"id": whereArg, "code": idStr, "status": "deleted"})
 		case http.MethodGet:
 			var row map[string]interface{}
-			if err := c.DB.WithContext(ctx).Table(table).Where(idField+" = ?", id).First(&row).Error; err != nil {
+			if err := c.DB.WithContext(ctx).Table(table).Where(whereClause, whereArg).First(&row).Error; err != nil {
 				http.Error(w, "not found", 404); return
+			}
+			row = normalizeContentRow(row)
+			if row["id"] == nil && row["code"] != nil {
+				row["id"] = row["code"]
 			}
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(row)
