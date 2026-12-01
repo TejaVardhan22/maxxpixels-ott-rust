@@ -69,6 +69,7 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       GO_ENV: ${GO_ENV:-development}
       PORT: "8081"
+      GAMES_SERVICE_URL: ${GAMES_SERVICE_URL:-http://games:8090}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3001,http://localhost:4200,http://127.0.0.1:3001,http://127.0.0.1:4200}
       FCM_SERVICE_ACCOUNT_PATH: /app/google-services.json
     volumes:
@@ -94,7 +95,7 @@ services:
   games:
     build:
       context: ./services/go-api
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.games
     container_name: maxx-games
     restart: unless-stopped
     entrypoint: ["/app/games-service"]
@@ -115,7 +116,9 @@ services:
       timeout: 5s
       retries: 10
     networks:
-      - maxx-net
+      maxx-net:
+        aliases:
+          - games-service
 
   web:
     build:

@@ -12,6 +12,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -2220,6 +2221,25 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	r.HandleFunc("/api/v1/banners/{file_name}", sth.ServeMedia("banners"))
 	r.HandleFunc("/branding/{file_name}", sth.ServeMedia("branding"))
 	r.HandleFunc("/api/v1/branding/{file_name}", sth.ServeMedia("branding"))
+
+	// ============================================================
+	// Games Service Proxy (/api/v1/games/* -> games:8090)
+	// ============================================================
+	gamesBase := strings.TrimRight(strings.TrimSpace(os.Getenv("GAMES_SERVICE_URL")), "/")
+	if gamesBase == "" {
+		gamesBase = "http://games:8090"
+	}
+	if gamesTarget, err := url.Parse(gamesBase); err == nil {
+		gamesProxy := httputil.NewSingleHostReverseProxy(gamesTarget)
+		gamesProxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, e error) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": "games service unavailable", "detail": e.Error()})
+		}
+		for _, pfx := range []string{"/api/v1/games/", "/api/games/", "/games/", "/api/v1/games", "/api/games", "/games"} {
+			r.Handle(pfx, gamesProxy)
+		}
+	}
 
 	// ============================================================
 	// Media Streamer - Google Drive to Bunny.net Stream (zero-disk)
