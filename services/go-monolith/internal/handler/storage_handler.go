@@ -23,9 +23,29 @@ type StorageHandler struct {
 	bunnyZoneName  string
 	bunnyAccessKey string
 	bunnyPullZone  string
+	bunnyEndpoint  string
 	bunnyEnabled   bool
 	bunnyStream    *mediastreamer.BunnyStreamClient
 	httpClient     *http.Client
+}
+
+func resolveBunnyStorageEndpoint() string {
+	ep := strings.TrimRight(strings.TrimSpace(os.Getenv("BUNNY_STORAGE_ENDPOINT")), "/")
+	if ep == "" {
+		region := strings.ToLower(strings.TrimSpace(os.Getenv("BUNNY_STORAGE_REGION")))
+		switch region {
+		case "", "sg":
+			ep = "https://sg.storage.bunnycdn.net"
+		case "de", "falkenstein":
+			ep = "https://storage.bunnycdn.com"
+		default:
+			ep = fmt.Sprintf("https://%s.storage.bunnycdn.net", region)
+		}
+	}
+	if !strings.HasPrefix(ep, "http://") && !strings.HasPrefix(ep, "https://") {
+		ep = "https://" + ep
+	}
+	return ep
 }
 
 // NewStorageHandler creates a storage handler.
@@ -36,15 +56,20 @@ func NewStorageHandler(cfg *config.AppConfig, bunnyStream *mediastreamer.BunnySt
 	}
 	_ = os.MkdirAll(uploadsDir, 0755)
 
+	zoneName := strings.TrimSpace(cfg.BunnyStorageZoneName)
+	if zoneName == "" {
+		zoneName = strings.TrimSpace(os.Getenv("BUNNY_STORAGE_ZONE"))
+	}
 	h := &StorageHandler{
 		uploadsDir:     uploadsDir,
-		bunnyZoneName:  strings.TrimSpace(cfg.BunnyStorageZoneName),
+		bunnyZoneName:  zoneName,
 		bunnyAccessKey: strings.TrimSpace(cfg.BunnyStorageZonePass),
 		bunnyPullZone:  strings.Trim(strings.TrimSpace(cfg.BunnyPullZoneDomain), "/"),
+		bunnyEndpoint:  resolveBunnyStorageEndpoint(),
 		bunnyStream:    bunnyStream,
 		httpClient:     &http.Client{Timeout: 120 * time.Second},
 	}
-	h.bunnyEnabled = h.bunnyZoneName != "" && h.bunnyAccessKey != "" && h.bunnyPullZone != ""
+	h.bunnyEnabled = h.bunnyZoneName != "" && h.bunnyAccessKey != ""
 	return h
 }
 
@@ -214,7 +239,7 @@ func encodePathSegments(p string) string {
 }
 func (h *StorageHandler) uploadToBunny(folder, filename string, data []byte, contentType string) (string, error) {
 	path := strings.Trim(fmt.Sprintf("%s/%s", folder, filename), "/")
-	uploadURL := fmt.Sprintf("https://storage.bunnycdn.com/%s/%s", h.bunnyZoneName, encodePathSegments(path))
+	uploadURL := fmt.Sprintf("%s/%s/%s", h.bunnyEndpoint, h.bunnyZoneName, encodePathSegments(path))
 
 	req, err := http.NewRequest(http.MethodPut, uploadURL, bytes.NewReader(data))
 	if err != nil {
@@ -295,60 +320,139 @@ func (h *StorageHandler) ServeBunnyFile(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "not found", 404)
 		return
 	}
-	upstream := fmt.Sprintf("https://storage.bunnycdn.com/%s/%s", h.bunnyZoneName, filePath)
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, upstream, nil)
-	if err != nil {
-		http.Error(w, "upstream error", 502)
-		return
+	if !h.streamFromBunny(w, r, filePath) {
+		http.Error(w, "file not found", 404)
 	}
-	req.Header.Set("AccessKey", h.bunnyAccessKey)
-	resp, err := h.httpClient.Do(req)
-	if err != nil {
-		http.Error(w, "upstream error", 502)
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		http.Error(w, "file not found", resp.StatusCode)
-		return
-	}
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	}
-	if cl := resp.Header.Get("Content-Length"); cl != "" {
-		w.Header().Set("Content-Length", cl)
-	}
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, resp.Body)
 }
 
-// ServeMedia serves uploaded files from local disk, with optional CDN/remote fallback.
-func (h *StorageHandler) ServeMedia(folder string) http.HandlerFunc {
+func (h *StorageHandler) streamFromBunny(w http.ResponseWriter, r *http.Request, relPaths ...string) bool {
+	if h.bunnyZoneName == "" || h.bunnyAccessKey == "" {
+		return false
+	}
+	endpoints := []string{h.bunnyEndpoint}
+	for _, ep := range []string{"https://sg.storage.bunnycdn.net", "https://storage.bunnycdn.com"} {
+		if ep != h.bunnyEndpoint {
+			endpoints = append(endpoints, ep)
+		}
+	}
+	for _, ep := range endpoints {
+		for _, rel := range relPaths {
+			clean := strings.Trim(rel, "/")
+			if clean == "" || strings.Contains(clean, "..") {
+				continue
+			}
+			upstream := fmt.Sprintf("%s/%s/%s", ep, h.bunnyZoneName, encodePathSegments(clean))
+			req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, upstream, nil)
+			if err != nil {
+				continue
+			}
+			req.Header.Set("AccessKey", h.bunnyAccessKey)
+			resp, err := h.httpClient.Do(req)
+			if err != nil {
+				continue
+			}
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				defer resp.Body.Close()
+				ct := resp.Header.Get("Content-Type")
+				if ct == "" || ct == "application/octet-stream" {
+					ct = guessImageMime(clean)
+				}
+				if ct != "" {
+					w.Header().Set("Content-Type", ct)
+				}
+				if cl := resp.Header.Get("Content-Length"); cl != "" {
+					w.Header().Set("Content-Length", cl)
+				}
+				w.Header().Set("Cache-Control", "public, max-age=86400")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.Copy(w, resp.Body)
+				return true
+			}
+			resp.Body.Close()
+		}
+	}
+	return false
+}
+
+func guessImageMime(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".png":
+		return "image/png"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	case ".svg":
+		return "image/svg+xml"
+	case ".ico":
+		return "image/x-icon"
+	case ".avif":
+		return "image/avif"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+// ServeMedia serves uploaded files from local disk first, then proxies directly from Bunny Edge Storage.
+func (h *StorageHandler) ServeMedia(defaultFolder string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		folder := r.PathValue("folder")
-		fileName := r.PathValue("file_name")
-		if folder == "" || fileName == "" {
+		folder := strings.Trim(strings.TrimSpace(r.PathValue("folder")), "/")
+		if folder == "" {
+			folder = strings.Trim(strings.TrimSpace(defaultFolder), "/")
+		}
+		fileName := filepath.Base(strings.TrimSpace(r.PathValue("file_name")))
+		if fileName == "" || fileName == "." || fileName == ".." || strings.Contains(fileName, "..") {
 			http.Error(w, "file not found", 404)
 			return
 		}
-		filePath := filepath.Join(h.uploadsDir, folder, fileName)
-		if _, err := os.Stat(filePath); err == nil {
-			http.ServeFile(w, r, filePath)
+
+		// 1. Check local disk paths
+		localCandidates := []string{}
+		for _, dir := range []string{h.uploadsDir, "/app/uploads", "./uploads"} {
+			if dir == "" {
+				continue
+			}
+			if folder != "" {
+				localCandidates = append(localCandidates, filepath.Join(dir, folder, fileName))
+			}
+			localCandidates = append(localCandidates, filepath.Join(dir, fileName))
+		}
+		for _, p := range localCandidates {
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				w.Header().Set("Cache-Control", "public, max-age=86400")
+				http.ServeFile(w, r, p)
+				return
+			}
+		}
+
+		// 2. Proxy directly from Bunny Edge Storage (with folder fallback)
+		var rels []string
+		if folder != "" {
+			rels = append(rels, folder+"/"+fileName)
+		}
+		rels = append(rels, fileName)
+		for _, f := range []string{"posters", "banners", "branding", "avatars", "logos", "uploads"} {
+			if f != folder {
+				rels = append(rels, f+"/"+fileName)
+			}
+		}
+		if h.streamFromBunny(w, r, rels...) {
 			return
 		}
-		// Fallback: redirect to configured CDN/production base for missing local files
+
+		// 3. Optional external fallback base (never redirect to self!)
 		fallbackBase := strings.TrimRight(strings.TrimSpace(os.Getenv("MEDIA_FALLBACK_BASE_URL")), "/")
-		if fallbackBase == "" {
-			fallbackBase = strings.TrimRight(strings.TrimSpace(os.Getenv("CDN_DOMAIN")), "/")
-		}
 		if fallbackBase != "" {
 			if !strings.HasPrefix(fallbackBase, "http://") && !strings.HasPrefix(fallbackBase, "https://") {
 				fallbackBase = "https://" + fallbackBase
 			}
-			target := fmt.Sprintf("%s/api/v1/uploads/%s/%s", fallbackBase, folder, fileName)
-			http.Redirect(w, r, target, http.StatusTemporaryRedirect)
-			return
+			if u, err := url.Parse(fallbackBase); err == nil && !strings.EqualFold(u.Host, r.Host) {
+				target := fmt.Sprintf("%s/api/v1/uploads/%s/%s", fallbackBase, folder, fileName)
+				http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+				return
+			}
 		}
 		http.Error(w, "file not found", 404)
 	}

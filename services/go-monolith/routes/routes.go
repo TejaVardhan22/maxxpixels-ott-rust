@@ -1939,9 +1939,17 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 
 	// Public media file serving
 	r.HandleFunc("/uploads/{folder}/{file_name}", sth.ServeMedia(""))
+	r.HandleFunc("/uploads/{file_name}", sth.ServeMedia(""))
 	r.HandleFunc("/api/v1/uploads/{folder}/{file_name}", sth.ServeMedia(""))
+	r.HandleFunc("/api/v1/uploads/{file_name}", sth.ServeMedia(""))
 	r.HandleFunc("/storage/{folder}/{file_name}", sth.ServeMedia(""))
 	r.HandleFunc("/api/v1/storage/{folder}/{file_name}", sth.ServeMedia(""))
+	r.HandleFunc("/posters/{file_name}", sth.ServeMedia("posters"))
+	r.HandleFunc("/api/v1/posters/{file_name}", sth.ServeMedia("posters"))
+	r.HandleFunc("/banners/{file_name}", sth.ServeMedia("banners"))
+	r.HandleFunc("/api/v1/banners/{file_name}", sth.ServeMedia("banners"))
+	r.HandleFunc("/branding/{file_name}", sth.ServeMedia("branding"))
+	r.HandleFunc("/api/v1/branding/{file_name}", sth.ServeMedia("branding"))
 
 	// ============================================================
 	// Media Streamer - Google Drive to Bunny.net Stream (zero-disk)
