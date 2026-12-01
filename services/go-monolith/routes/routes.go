@@ -2208,8 +2208,10 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	// Public media file serving
 	r.HandleFunc("/uploads/{folder}/{file_name}", sth.ServeMedia(""))
 	r.HandleFunc("/uploads/{file_name}", sth.ServeMedia(""))
+	r.HandleFunc("/uploads/{path...}", sth.ServeMedia(""))
 	r.HandleFunc("/api/v1/uploads/{folder}/{file_name}", sth.ServeMedia(""))
 	r.HandleFunc("/api/v1/uploads/{file_name}", sth.ServeMedia(""))
+	r.HandleFunc("/api/v1/uploads/{path...}", sth.ServeMedia(""))
 	r.HandleFunc("/storage/{folder}/{file_name}", sth.ServeMedia(""))
 	r.HandleFunc("/api/v1/storage/{folder}/{file_name}", sth.ServeMedia(""))
 	r.HandleFunc("/posters/{file_name}", sth.ServeMedia("posters"))

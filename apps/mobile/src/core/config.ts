@@ -172,7 +172,9 @@ export class AppConfig {
         }
         // Preserve compatibility with legacy/local upload assets and relative media paths.
         // Backend media proxy streams the full image bytes from Bunny Storage.
-        if (cleanPath.startsWith('uploads/') || cleanPath.startsWith('storage/')) {
+        if (/^api\/(?:v1\/)?(?:uploads|bunny|storage|posters|banners|branding)\//i.test(cleanPath)) {
+          finalUrl = `${origin}/${cleanPath}`;
+        } else if (cleanPath.startsWith('uploads/') || cleanPath.startsWith('storage/')) {
           finalUrl = `${origin}/api/v1/uploads/${cleanPath.replace(/^uploads\//i, '').replace(/^storage\//i, '')}`;
         } else if (
           /^(posters|banners|branding|content|avatars|media|thumbnails|images|videos|notification|user)\//i.test(cleanPath) ||

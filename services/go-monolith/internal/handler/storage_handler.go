@@ -399,11 +399,35 @@ func guessImageMime(name string) string {
 func (h *StorageHandler) ServeMedia(defaultFolder string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		folder := strings.Trim(strings.TrimSpace(r.PathValue("folder")), "/")
+		fileName := strings.TrimSpace(r.PathValue("file_name"))
+		if fileName == "" {
+			rawPath := strings.Trim(strings.TrimSpace(r.PathValue("path")), "/")
+			for {
+				trimmed := rawPath
+				for _, pfx := range []string{"api/v1/uploads/", "api/uploads/", "uploads/", "api/v1/storage/", "storage/"} {
+					if strings.HasPrefix(strings.ToLower(trimmed), pfx) {
+						trimmed = strings.TrimLeft(trimmed[len(pfx):], "/")
+					}
+				}
+				if trimmed == rawPath {
+					break
+				}
+				rawPath = trimmed
+			}
+			if rawPath != "" {
+				if idx := strings.LastIndex(rawPath, "/"); idx >= 0 {
+					folder = strings.Trim(rawPath[:idx], "/")
+					fileName = rawPath[idx+1:]
+				} else {
+					fileName = rawPath
+				}
+			}
+		}
 		if folder == "" {
 			folder = strings.Trim(strings.TrimSpace(defaultFolder), "/")
 		}
-		fileName := filepath.Base(strings.TrimSpace(r.PathValue("file_name")))
-		if fileName == "" || fileName == "." || fileName == ".." || strings.Contains(fileName, "..") {
+		fileName = filepath.Base(fileName)
+		if fileName == "" || fileName == "." || fileName == ".." || strings.Contains(fileName, "..") || strings.Contains(folder, "..") {
 			http.Error(w, "file not found", 404)
 			return
 		}
