@@ -15,7 +15,7 @@ const ACCEPTED_PROFILE_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 
 export default function EditProfilePage() {
   const queryClient = useQueryClient();
-  const { user, isLoggedIn } = useStoredUser();
+  const { user, isLoggedIn, isReady } = useStoredUser();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');

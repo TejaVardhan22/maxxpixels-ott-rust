@@ -82,7 +82,7 @@ interface DeviceSummaryDto {
 
 export default function MySpacePage() {
   const queryClient = useQueryClient();
-  const { user, session, isLoggedIn, logout } = useStoredUser();
+  const { user, session, isLoggedIn, isReady, logout } = useStoredUser();
   const profileQ = useProfile(user?.id);
   const bookmarksQ = useBookmarks(session);
   const cwQ = useContinueWatching(session);
@@ -217,6 +217,14 @@ export default function MySpacePage() {
       setTvActivating(false);
     }
   };
+
+  if (!isReady) {
+    return (
+      <PageShell className="grid min-h-[calc(100vh-5rem)] place-items-center">
+        <div className="h-10 w-10 animate-spin rounded-full border-[3px] border-white/15 border-t-[#FF6D2E]" />
+      </PageShell>
+    );
+  }
 
   if (!isLoggedIn) {
     return (

@@ -10,11 +10,15 @@ import { Separator } from '@/components/ui/separator';
 import { useStoredUser } from '@/lib/auth';
 
 export default function StreamProfilesPage() {
-  const { user, isLoggedIn, logout } = useStoredUser();
+  const { user, isLoggedIn, isReady, logout } = useStoredUser();
   const avatarsQ = useAvatars();
   const devicesQ = useDeviceSyncList(user?.id);
   const avatars = avatarsQ.data?.result ?? [];
   const devices = devicesQ.data?.result ?? [];
+
+  if (!isReady) {
+    return <div className="mx-auto max-w-3xl px-4 py-20 flex justify-center sm:px-6"><div className="h-10 w-10 animate-spin rounded-full border-[3px] border-white/15 border-t-[#FF6D2E]" /></div>;
+  }
 
   if (!isLoggedIn) {
     return (

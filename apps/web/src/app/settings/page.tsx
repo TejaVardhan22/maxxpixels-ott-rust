@@ -441,13 +441,13 @@ export default function SettingsPage() {
                       Active Devices
                     </span>
                     <span className="font-extrabold text-white">
-                      {summary ? `${summary.usage.activeDevicesCount} / ${summary.plan.maxDevices}` : '—'}
+                      {summary?.usage && summary?.plan ? `${summary.usage.activeDevicesCount ?? 0} / ${summary.plan.maxDevices ?? 0}` : '—'}
                     </span>
                   </div>
                   <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/10">
                     <div
                       className={`h-full rounded-full transition-all ${
-                        summary && summary.usage.activeDevicesCount >= summary.plan.maxDevices
+                        summary?.usage && summary?.plan && (summary.usage.activeDevicesCount ?? 0) >= (summary.plan.maxDevices ?? 0)
                           ? 'bg-amber-400'
                           : 'bg-gradient-to-r from-[#FF6D2E] to-[#FF5500]'
                       }`}
@@ -455,7 +455,7 @@ export default function SettingsPage() {
                     />
                   </div>
                   <p className="mt-2 text-[11px] text-zinc-500">
-                    {summary && summary.usage.activeDevicesCount >= summary.plan.maxDevices
+                    {summary?.usage && summary?.plan && (summary.usage.activeDevicesCount ?? 0) >= (summary.plan.maxDevices ?? 0)
                       ? 'Device limit reached — log out a device to add another.'
                       : 'Signed-in devices allowed by your plan.'}
                   </p>

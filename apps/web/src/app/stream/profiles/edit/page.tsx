@@ -12,7 +12,7 @@ import { setStoredUser, useStoredUser } from '@/lib/auth';
 
 export default function EditProfilePage() {
   const router = useRouter();
-  const { user, isLoggedIn } = useStoredUser();
+  const { user, isLoggedIn, isReady } = useStoredUser();
   const updateProfile = useUpdateProfile();
   const [name, setName] = useState(user?.full_name ?? '');
   const [email, setEmail] = useState(user?.email ?? '');
@@ -45,6 +45,10 @@ export default function EditProfilePage() {
       setError(err instanceof Error ? err.message : 'Unable to update profile.');
     }
   };
+
+  if (!isReady) {
+    return <div className="mx-auto max-w-md px-4 py-10 flex justify-center"><div className="h-10 w-10 animate-spin rounded-full border-[3px] border-white/15 border-t-[#FF6D2E]" /></div>;
+  }
 
   if (!isLoggedIn) {
     return (

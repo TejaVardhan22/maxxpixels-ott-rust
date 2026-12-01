@@ -653,39 +653,32 @@ function NavbarContent() {
                       Select Language
                     </p>
                     <div className="max-h-72 space-y-0.5 overflow-y-auto">
-                      {apiLanguages.map((lang) => {
-                        const slug = String(lang.name ?? '').toLowerCase().trim();
-                        const active = activeLang === slug;
-                        return (
-                          <Link
-                            key={lang.id ?? slug}
-                            href={buildBrowseUrl(slug, activeTypeSlug || undefined)}
-                            onClick={() => setLangOpen(false)}
-                            className={clsx(
-                              'flex items-center justify-between rounded-xl px-2.5 py-2 text-xs font-medium transition',
-                              active
-                                ? 'bg-[#FF6D2E] font-semibold text-white'
-                                : 'text-white/80 hover:bg-white/[0.07] hover:text-white',
-                            )}
-                          >
-                            <span>{lang.name}</span>
-                            {active && <Check size={13} />}
-                          </Link>
-                        );
-                      })}
+                      <Link
+                        href={buildBrowseUrl('kannada', activeTypeSlug || undefined)}
+                        onClick={() => setLangOpen(false)}
+                        className={clsx(
+                          'flex items-center justify-between rounded-xl px-2.5 py-2 text-xs font-medium transition',
+                          activeLang === 'kannada' || activeLang === 'kn'
+                            ? 'bg-[#FF6D2E] font-semibold text-white'
+                            : 'text-white/80 hover:bg-white/[0.07] hover:text-white',
+                        )}
+                      >
+                        <span>Kannada</span>
+                        {(activeLang === 'kannada' || activeLang === 'kn') && <Check size={13} />}
+                      </Link>
                       <div className="my-1 border-t border-white/10" />
                       <Link
                         href={buildBrowseUrl('all-indian', activeTypeSlug || undefined)}
                         onClick={() => setLangOpen(false)}
                         className={clsx(
                           'flex items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold transition',
-                          activeLang === 'all-indian'
+                          activeLang === 'all-indian' || activeLang === 'all'
                             ? 'bg-[#FF6D2E] text-white'
                             : 'text-white/80 hover:bg-white/[0.07] hover:text-white',
                         )}
                       >
                         <span>All Indian (Excl. Kannada)</span>
-                        {activeLang === 'all-indian' && <Check size={13} />}
+                        {(activeLang === 'all-indian' || activeLang === 'all') && <Check size={13} />}
                       </Link>
                     </div>
                   </motion.div>

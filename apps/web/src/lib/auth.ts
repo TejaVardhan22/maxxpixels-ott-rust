@@ -187,6 +187,7 @@ export function buildWebSessionContext(
 
 export function useStoredUser() {
   const [user, setUser] = useState<LoginUserResult | null>(null);
+  const [isReady, setIsReady] = useState(false);
 
   useEffect(() => {
     const syncUser = () => {
@@ -197,6 +198,7 @@ export function useStoredUser() {
       } else {
         setUserToken(null);
       }
+      setIsReady(true);
     };
 
     const handleAuthExpired = () => {
@@ -231,6 +233,7 @@ export function useStoredUser() {
     user,
     session,
     isLoggedIn: !!user?.id,
+    isReady,
     logout: clearStoredUser,
   };
 }

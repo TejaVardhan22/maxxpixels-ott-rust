@@ -102,7 +102,15 @@ export default function VerifyLoginOtpPage() {
     setBusy(true);
     try {
       const res = (await phoneOtpLoginMut.mutateAsync({ phone: fullPhone, code })) as any;
-      const userPayload = res?.data || res?.result?.[0] || res?.user || res;
+      const raw = res?.data || res?.result?.[0] || res?.user || res;
+      const userPayload = (raw && typeof raw === 'object') ? {
+        ...raw,
+        accessToken: raw.accessToken || raw.access_token || res?.accessToken || res?.access_token,
+        refreshToken: raw.refreshToken || raw.refresh_token || res?.refreshToken || res?.refresh_token,
+        is_buy: raw.is_buy ?? raw.isBuy ?? res?.is_buy ?? res?.isBuy ?? res?.user?.is_buy ?? res?.user?.isBuy,
+        is_subscribed: raw.is_subscribed ?? raw.isSubscribed ?? res?.is_subscribed ?? res?.isSubscribed ?? res?.user?.is_subscribed ?? res?.user?.isSubscribed,
+        isNewUser: raw.isNewUser ?? res?.isNewUser,
+      } : raw;
 
       if (
         !userPayload ||
@@ -133,7 +141,8 @@ export default function VerifyLoginOtpPage() {
       const hasSub =
         Number(userPayload?.is_buy ?? userPayload?.isBuy ?? userPayload?.user?.is_buy ?? userPayload?.user?.isBuy ?? 0) === 1 ||
         Boolean(userPayload?.is_subscribed ?? userPayload?.isSubscribed ?? userPayload?.user?.is_subscribed ?? userPayload?.user?.isSubscribed);
-      router.push(hasSub ? redirectTo : '/subscription');
+      const target = hasSub ? (redirectTo === '/subscription' ? '/' : redirectTo) : '/subscription';
+      router.push(target);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'OTP verification failed.');
     } finally {
@@ -208,7 +217,8 @@ export default function VerifyLoginOtpPage() {
       const hasSub =
         Number(updatedUser?.is_buy ?? updatedUser?.isBuy ?? updatedUser?.user?.is_buy ?? updatedUser?.user?.isBuy ?? 0) === 1 ||
         Boolean(updatedUser?.is_subscribed ?? updatedUser?.isSubscribed ?? updatedUser?.user?.is_subscribed ?? updatedUser?.user?.isSubscribed);
-      router.push(hasSub ? redirectTo : '/subscription');
+      const target = hasSub ? (redirectTo === '/subscription' ? '/' : redirectTo) : '/subscription';
+      router.push(target);
     } catch {
       setStoredUser(pendingUser);
       router.push('/subscription');
