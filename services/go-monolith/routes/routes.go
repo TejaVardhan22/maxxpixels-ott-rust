@@ -39,6 +39,163 @@ type storedOTP struct {
 	Attempts int    `json:"attempts"`
 }
 
+type subSchemaInfo struct {
+	hasStartDate         bool
+	hasEndDate           bool
+	hasCurrentStartAt    bool
+	hasCurrentEndAt      bool
+	hasRzpSubID          bool
+	hasRzpSubscriptionID bool
+}
+
+var (
+	subSchemaOnce sync.Once
+	subSchemaData subSchemaInfo
+)
+
+func getSubSchema(c *wire.Container) subSchemaInfo {
+	subSchemaOnce.Do(func() {
+		if c == nil || c.DB == nil {
+			subSchemaData.hasStartDate = true
+			subSchemaData.hasEndDate = true
+			subSchemaData.hasRzpSubscriptionID = true
+			return
+		}
+		var cols []string
+		_ = c.DB.Raw(`
+			SELECT column_name FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = 'subscriptions'
+		`).Scan(&cols).Error
+		for _, col := range cols {
+			switch col {
+			case "start_date":
+				subSchemaData.hasStartDate = true
+			case "end_date":
+				subSchemaData.hasEndDate = true
+			case "current_start_at":
+				subSchemaData.hasCurrentStartAt = true
+			case "current_end_at":
+				subSchemaData.hasCurrentEndAt = true
+			case "razorpay_sub_id":
+				subSchemaData.hasRzpSubID = true
+			case "razorpay_subscription_id":
+				subSchemaData.hasRzpSubscriptionID = true
+			}
+		}
+		// Fallback default if information_schema returned nothing
+		if !subSchemaData.hasEndDate && !subSchemaData.hasCurrentEndAt {
+			subSchemaData.hasStartDate = true
+			subSchemaData.hasEndDate = true
+		}
+	})
+	return subSchemaData
+}
+
+func subEndExpr(s subSchemaInfo, alias string) string {
+	p := ""
+	if alias != "" {
+		p = alias + "."
+	}
+	switch {
+	case s.hasEndDate && s.hasCurrentEndAt:
+		return fmt.Sprintf("COALESCE(%send_date, %scurrent_end_at)", p, p)
+	case s.hasEndDate:
+		return p + "end_date"
+	case s.hasCurrentEndAt:
+		return p + "current_end_at"
+	default:
+		return "NULL"
+	}
+}
+
+func subActiveWhere(s subSchemaInfo, alias string) string {
+	p := ""
+	if alias != "" {
+		p = alias + "."
+	}
+	endExpr := subEndExpr(s, alias)
+	if endExpr == "NULL" {
+		return fmt.Sprintf("UPPER(COALESCE(%sstatus,'')) IN ('ACTIVE','TRIALING','AUTHENTICATED')", p)
+	}
+	return fmt.Sprintf("UPPER(COALESCE(%sstatus,'')) IN ('ACTIVE','TRIALING','AUTHENTICATED') AND (%s IS NULL OR %s > NOW())", p, endExpr, endExpr)
+}
+
+func subWriteDates(s subSchemaInfo, m map[string]interface{}, start, end time.Time) {
+	if s.hasStartDate {
+		m["start_date"] = start
+	}
+	if s.hasEndDate {
+		m["end_date"] = end
+	}
+	if s.hasCurrentStartAt {
+		m["current_start_at"] = start
+	}
+	if s.hasCurrentEndAt {
+		m["current_end_at"] = end
+	}
+}
+
+func subWriteRzpID(s subSchemaInfo, m map[string]interface{}, rzpSubID string) {
+	if rzpSubID == "" {
+		return
+	}
+	if s.hasRzpSubscriptionID {
+		m["razorpay_subscription_id"] = rzpSubID
+	}
+	if s.hasRzpSubID {
+		m["razorpay_sub_id"] = rzpSubID
+	}
+}
+
+func subFindByRzpID(ctx context.Context, c *wire.Container, rzpSubID string) int64 {
+	if rzpSubID == "" {
+		return 0
+	}
+	s := getSubSchema(c)
+	var existing struct{ ID int64 }
+	q := c.DB.WithContext(ctx).Table("subscriptions").Select("id")
+	switch {
+	case s.hasRzpSubscriptionID && s.hasRzpSubID:
+		q = q.Where("razorpay_subscription_id = ? OR razorpay_sub_id = ?", rzpSubID, rzpSubID)
+	case s.hasRzpSubscriptionID:
+		q = q.Where("razorpay_subscription_id = ?", rzpSubID)
+	case s.hasRzpSubID:
+		q = q.Where("razorpay_sub_id = ?", rzpSubID)
+	default:
+		return 0
+	}
+	q.Order("id DESC").Limit(1).Scan(&existing)
+	return existing.ID
+}
+
+func subHasActive(ctx context.Context, c *wire.Container, userID int64) (bool, map[string]interface{}) {
+	if userID <= 0 || c == nil || c.DB == nil {
+		return false, nil
+	}
+	s := getSubSchema(c)
+	where := subActiveWhere(s, "s")
+	endExpr := subEndExpr(s, "s")
+	var row map[string]interface{}
+	err := c.DB.WithContext(ctx).Raw(`
+		SELECT s.id, s.user_id, s.plan_id, UPPER(COALESCE(s.status,'')) AS status,
+		       `+endExpr+` AS end_date,
+		       COALESCE(s.auto_renew, false) AS auto_renew,
+		       COALESCE(p.name, 'VIP Membership') AS plan_name,
+		       COALESCE(p.price, 0) AS plan_price,
+		       COALESCE(p.currency, 'INR') AS currency,
+		       COALESCE(p.billing_period, '') AS billing_period
+		FROM subscriptions s
+		LEFT JOIN plans p ON p.id = s.plan_id
+		WHERE s.user_id = ? AND `+where+`
+		ORDER BY s.id DESC
+		LIMIT 1
+	`, userID).Scan(&row).Error
+	if err != nil || len(row) == 0 || toInt64(row["id"]) == 0 {
+		return false, nil
+	}
+	return true, normalizeContentRow(row)
+}
+
 
 func verifyRecaptchaIfPresent(token string) {
 	token = strings.TrimSpace(token)
@@ -283,19 +440,30 @@ func makeAuthVerifyOtp(c *wire.Container) http.HandlerFunc {
 
 		var u struct{ Email string; Phone string; FullName string; UUID string }
 		c.DB.Table("users").Select("COALESCE(email,'') as email, COALESCE(phone,'') as phone, COALESCE(full_name,'') as full_name, COALESCE(uuid,'') as uuid").Where("id=?", userID).Scan(&u)
-		var subCnt int64
-		c.DB.Raw(`SELECT COUNT(*) FROM subscriptions WHERE user_id=? AND UPPER(COALESCE(status,'')) IN ('ACTIVE','TRIALING','AUTHENTICATED') AND (current_end_at IS NULL OR current_end_at > NOW())`, userID).Scan(&subCnt)
-		isBuy := subCnt > 0
+		isBuy, activeSub := subHasActive(r.Context(), c, userID)
 		isBuyInt := 0
-		if isBuy { isBuyInt = 1 }
+		packageName := "Free"
+		if isBuy {
+			isBuyInt = 1
+			if pn, ok := activeSub["planName"].(string); ok && strings.TrimSpace(pn) != "" {
+				packageName = pn
+			} else {
+				packageName = "VIP Membership"
+			}
+		}
 		access, _ := c.TokenManager.SignAccessToken(userID, u.Email, u.Phone, roleNames)
 		refresh, _, _ := c.TokenManager.SignRefreshToken(userID)
 
 		w.Header().Set("Content-Type","application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"accessToken": access, "refreshToken": refresh, "tokenType":"Bearer", "isNewUser": isNew,
-			"is_buy": isBuyInt, "isBuy": isBuyInt, "is_subscribed": isBuy,
-			"user": map[string]interface{}{"id":userID,"uuid":u.UUID,"email":u.Email,"phone":u.Phone,"fullName":u.FullName,"roles":roleNames,"is_buy":isBuyInt,"isBuy":isBuyInt,"is_subscribed":isBuy},
+			"is_buy": isBuyInt, "isBuy": isBuyInt, "is_subscribed": isBuy, "isSubscribed": isBuy,
+			"package_name": packageName, "packageName": packageName, "subscription": activeSub,
+			"user": map[string]interface{}{
+				"id": userID, "uuid": u.UUID, "email": u.Email, "phone": u.Phone, "fullName": u.FullName, "roles": roleNames,
+				"is_buy": isBuyInt, "isBuy": isBuyInt, "is_subscribed": isBuy, "isSubscribed": isBuy,
+				"package_name": packageName, "packageName": packageName,
+			},
 		})
 	}
 }
@@ -381,12 +549,13 @@ func fulfillPaymentOrder(c *wire.Container, ctx context.Context, dbOrderID, user
 			subID := fmt.Sprintf("%v", firstNonNil(body["subscription_id"], body["subscriptionId"], body["razorpay_subscription_id"]))
 			if subID == "<nil>" { subID = "" }
 			isAutopay := subID != "" || plan.IsAutopayEligible
+			subSchema := getSubSchema(c)
 			subRow := map[string]interface{}{
 				"user_id": userID, "plan_id": planID, "status": "ACTIVE",
-				"current_start_at": now, "current_end_at": endDate, "auto_renew": isAutopay,
-				"created_at": now, "updated_at": now,
+				"auto_renew": isAutopay, "created_at": now, "updated_at": now,
 			}
-			if subID != "" { subRow["razorpay_sub_id"] = subID }
+			subWriteDates(subSchema, subRow, now, endDate)
+			subWriteRzpID(subSchema, subRow, subID)
 			if err := c.DB.WithContext(ctx).Table("subscriptions").Create(&subRow).Error; err != nil {
 				log.Printf("[FULFILL] subscription create failed: %v", err)
 			}
@@ -772,9 +941,8 @@ func makeVideoPlayHandler(c *wire.Container) http.HandlerFunc {
 					c.DB.WithContext(r.Context()).Table("content_purchases").Where("user_id=? AND content_id=? AND UPPER(COALESCE(status,'ACTIVE'))='ACTIVE' AND (expires_at IS NULL OR expires_at > NOW())", uid, contentID).Count(&purchCnt)
 					if purchCnt == 0 { w.Header().Set("Content-Type","application/json"); w.WriteHeader(403); json.NewEncoder(w).Encode(map[string]interface{}{"error":"TVOD rental required","message":"Rental or purchase required for this content"}); return }
 				} else { // SVOD
-					var subCnt int64
-					c.DB.WithContext(r.Context()).Table("subscriptions").Where("user_id=? AND UPPER(COALESCE(status,'')) IN ('ACTIVE','TRIALING','AUTHENTICATED') AND (current_end_at IS NULL OR current_end_at > NOW())", uid).Count(&subCnt)
-					if subCnt == 0 { w.Header().Set("Content-Type","application/json"); w.WriteHeader(403); json.NewEncoder(w).Encode(map[string]interface{}{"error":"Subscription required","message":"An active subscription is required to watch this content"}); return }
+					hasSub, _ := subHasActive(r.Context(), c, uid)
+					if !hasSub { w.Header().Set("Content-Type","application/json"); w.WriteHeader(403); json.NewEncoder(w).Encode(map[string]interface{}{"error":"Subscription required","message":"An active subscription is required to watch this content"}); return }
 				}
 			}
 		}
@@ -859,11 +1027,23 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 		if uid <= 0 { http.Error(w, "unauthorized", 401); return }
 		var u struct{ Email string; Phone string; FullName string; UUID string; Status string }
 		c.DB.WithContext(r.Context()).Table("users").Select("COALESCE(email,'') as email, COALESCE(phone,'') as phone, COALESCE(full_name,'') as full_name, COALESCE(uuid,'') as uuid, COALESCE(status,'') as status").Where("id=?", uid).Scan(&u)
-		var subCnt int64
-		c.DB.Raw("SELECT COUNT(*) FROM subscriptions WHERE user_id=? AND UPPER(COALESCE(status,'')) IN ('ACTIVE','TRIALING','AUTHENTICATED') AND (current_end_at IS NULL OR current_end_at > NOW())", uid).Scan(&subCnt)
-		isBuy := subCnt > 0; isBuyInt := 0; if isBuy { isBuyInt = 1 }
+		isBuy, activeSub := subHasActive(r.Context(), c, uid)
+		isBuyInt := 0
+		packageName := "Free"
+		if isBuy {
+			isBuyInt = 1
+			if pn, ok := activeSub["planName"].(string); ok && strings.TrimSpace(pn) != "" {
+				packageName = pn
+			} else {
+				packageName = "VIP Membership"
+			}
+		}
 		w.Header().Set("Content-Type","application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"id":uid,"uuid":u.UUID,"email":u.Email,"phone":u.Phone,"fullName":u.FullName,"status":u.Status,"is_buy":isBuyInt,"isBuy":isBuyInt,"is_subscribed":isBuy})
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"id": uid, "uuid": u.UUID, "email": u.Email, "phone": u.Phone, "fullName": u.FullName, "status": u.Status,
+			"is_buy": isBuyInt, "isBuy": isBuyInt, "is_subscribed": isBuy, "isSubscribed": isBuy,
+			"package_name": packageName, "packageName": packageName, "subscription": activeSub,
+		})
 	})
 	paymentCreateOrder = makePaymentCreateOrder(c)
 	paymentVerify = makePaymentVerify(c)
@@ -1349,8 +1529,7 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 			       COALESCE(p.max_profiles,5) as max_profiles,
 			       COALESCE(p.max_resolution,'HD') as max_resolution
 			FROM subscriptions s JOIN plans p ON p.id=s.plan_id
-			WHERE s.user_id=? AND UPPER(COALESCE(s.status,'')) IN ('ACTIVE','TRIALING','AUTHENTICATED')
-			  AND (s.current_end_at IS NULL OR s.current_end_at > NOW())
+			WHERE s.user_id=? AND `+subActiveWhere(getSubSchema(c), "s")+`
 			ORDER BY s.id DESC LIMIT 1
 		`, uid).Scan(&plan)
 		if plan.MaxDevices <= 0 { plan.Name = "Free"; plan.MaxDevices = 1; plan.MaxConcurrentStreams = 1; plan.MaxProfiles = 1; plan.MaxResolution = "HD" }
@@ -1680,10 +1859,16 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	r.HandleFunc("/api/v1/payments/verify", paymentVerify)
 	r.HandleFunc("/api/v1/payments/verify-payment", paymentVerify)
 	r.HandleFunc("/api/v1/payments/confirm", paymentVerify)
+	subStatusHandler := publicSubscriptionStatusHandler(c)
+	r.HandleFunc("/api/v1/subscription/status", subStatusHandler)
+	r.HandleFunc("/api/subscription/status", subStatusHandler)
+	r.HandleFunc("/subscription/status", subStatusHandler)
+	r.HandleFunc("/api/v1/subscriptions/status", subStatusHandler)
+	r.HandleFunc("/api/v1/subscriptions/my", subStatusHandler)
 	r.HandleFunc("/api/v1/payments/my-transactions", publicPaymentListHandler(c))
 	r.HandleFunc("/api/v1/payments/history", publicPaymentListHandler(c))
-	r.HandleFunc("/api/v1/payments/my-subscription", subscriptionList)
-	r.HandleFunc("/api/v1/payments/subscription", subscriptionList)
+	r.HandleFunc("/api/v1/payments/my-subscription", subStatusHandler)
+	r.HandleFunc("/api/v1/payments/subscription", subStatusHandler)
 	rzpWebhook := razorpayWebhookHandler(c)
 	r.HandleFunc("/api/v1/payments/webhook/razorpay", rzpWebhook)
 	r.HandleFunc("/api/v1/payments/webhooks/razorpay", rzpWebhook)
@@ -4882,10 +5067,9 @@ func upsertRazorpayInvoicePayment(ctx context.Context, c *wire.Container, invoic
 	// invoice may contain subscription_id
 	subID := strVal(invoice, "subscription_id")
 	if subID == "" { return nil }
-	var sub struct{ ID int64; UserID int64; PlanID int64 }
-	c.DB.WithContext(ctx).Table("subscriptions").Select("id, user_id, plan_id").Where("razorpay_sub_id = ?", subID).Scan(&sub)
-	if sub.ID > 0 {
-		c.DB.WithContext(ctx).Table("subscriptions").Where("id = ?", sub.ID).Updates(map[string]interface{}{"status":"ACTIVE","updated_at":now})
+	existingID := subFindByRzpID(ctx, c, subID)
+	if existingID > 0 {
+		c.DB.WithContext(ctx).Table("subscriptions").Where("id = ?", existingID).Updates(map[string]interface{}{"status":"ACTIVE","updated_at":now})
 	}
 	return nil
 }
@@ -4907,37 +5091,50 @@ func upsertRazorpaySubscription(ctx context.Context, c *wire.Container, subEnt m
 	}
 	_ = planID
 
+	subSchema := getSubSchema(c)
 	updates := map[string]interface{}{"status": status, "updated_at": now}
 	// try to set period dates
-	if v := int64Val(subEnt, "current_start"); v > 0 { t := time.Unix(v,0).UTC(); updates["current_start_at"] = t }
-	if v := int64Val(subEnt, "current_end"); v > 0 { t := time.Unix(v,0).UTC(); updates["current_end_at"] = t }
+	var startAt, endAt time.Time
+	hasStart, hasEnd := false, false
+	if v := int64Val(subEnt, "current_start"); v > 0 { startAt = time.Unix(v,0).UTC(); hasStart = true }
+	if v := int64Val(subEnt, "current_end"); v > 0 { endAt = time.Unix(v,0).UTC(); hasEnd = true }
 	if v, ok := subEnt["charge_at"]; ok {
-		switch t := v.(type) { case float64: if t>0 { updates["current_end_at"] = time.Unix(int64(t),0).UTC() } }
+		switch t := v.(type) { case float64: if t>0 { endAt = time.Unix(int64(t),0).UTC(); hasEnd = true } }
 	}
 	// if active/charged and no end date provided, extend by plan duration
-	if (status == "ACTIVE" || status == "AUTHENTICATED") {
-		if _, ok := updates["current_end_at"]; !ok {
+	if status == "ACTIVE" || status == "AUTHENTICATED" {
+		if !hasEnd {
 			var plan struct{ DurationDays int }
 			if localPlanID > 0 {
 				c.DB.WithContext(ctx).Table("plans").Select("COALESCE(duration_days,30) as duration_days").Where("id = ?", localPlanID).Scan(&plan)
 			}
 			if plan.DurationDays <= 0 { plan.DurationDays = 30 }
-			if _, ok2 := updates["current_start_at"]; !ok2 { updates["current_start_at"] = now }
-			updates["current_end_at"] = now.Add(time.Duration(plan.DurationDays) * 24 * time.Hour)
+			if !hasStart { startAt = now; hasStart = true }
+			endAt = now.Add(time.Duration(plan.DurationDays) * 24 * time.Hour)
+			hasEnd = true
 		}
 	}
+	if hasStart && hasEnd {
+		subWriteDates(subSchema, updates, startAt, endAt)
+	} else if hasEnd {
+		if subSchema.hasEndDate { updates["end_date"] = endAt }
+		if subSchema.hasCurrentEndAt { updates["current_end_at"] = endAt }
+	} else if hasStart {
+		if subSchema.hasStartDate { updates["start_date"] = startAt }
+		if subSchema.hasCurrentStartAt { updates["current_start_at"] = startAt }
+	}
 
-	var existing struct{ ID int64 }
-	c.DB.WithContext(ctx).Table("subscriptions").Select("id").Where("razorpay_sub_id = ?", rzpSubID).Scan(&existing)
-	if existing.ID > 0 {
-		return c.DB.WithContext(ctx).Table("subscriptions").Where("id = ?", existing.ID).Updates(updates).Error
+	existingID := subFindByRzpID(ctx, c, rzpSubID)
+	if existingID > 0 {
+		return c.DB.WithContext(ctx).Table("subscriptions").Where("id = ?", existingID).Updates(updates).Error
 	}
 	// create if we know user and plan
 	if userID > 0 && localPlanID > 0 {
 		row := map[string]interface{}{
-			"user_id": userID, "plan_id": localPlanID, "status": status, "razorpay_sub_id": rzpSubID,
+			"user_id": userID, "plan_id": localPlanID, "status": status,
 			"created_at": now, "updated_at": now, "auto_renew": true,
 		}
+		subWriteRzpID(subSchema, row, rzpSubID)
 		for k,v := range updates { row[k]=v }
 		return c.DB.WithContext(ctx).Table("subscriptions").Create(&row).Error
 	}
@@ -4952,18 +5149,54 @@ func ensureActiveSubscription(ctx context.Context, c *wire.Container, userID, pl
 	q := c.DB.WithContext(ctx).Table("subscriptions").Where("user_id = ? AND plan_id = ? AND UPPER(COALESCE(status,'')) IN ('ACTIVE','AUTHENTICATED','PENDING')", userID, planID)
 	var sub struct{ ID int64 }
 	q.Select("id").Order("id DESC").Limit(1).Scan(&sub)
-	updates := map[string]interface{}{"status":"ACTIVE","current_start_at":now,"current_end_at":end,"updated_at":now}
-	if rzpSubID != "" { updates["razorpay_sub_id"] = rzpSubID }
+	subSchema := getSubSchema(c)
+	updates := map[string]interface{}{"status":"ACTIVE","updated_at":now}
+	subWriteDates(subSchema, updates, now, end)
+	subWriteRzpID(subSchema, updates, rzpSubID)
 	if sub.ID > 0 {
 		return c.DB.WithContext(ctx).Table("subscriptions").Where("id = ?", sub.ID).Updates(updates).Error
 	}
-	row := map[string]interface{}{"user_id":userID,"plan_id":planID,"status":"ACTIVE","current_start_at":now,"current_end_at":end,"auto_renew":true,"created_at":now,"updated_at":now}
-	if rzpSubID != "" { row["razorpay_sub_id"]=rzpSubID }
+	row := map[string]interface{}{"user_id":userID,"plan_id":planID,"status":"ACTIVE","auto_renew":true,"created_at":now,"updated_at":now}
+	subWriteDates(subSchema, row, now, end)
+	subWriteRzpID(subSchema, row, rzpSubID)
 	return c.DB.WithContext(ctx).Table("subscriptions").Create(&row).Error
+}
+
+func publicSubscriptionStatusHandler(c *wire.Container) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		uid := getUserIDFromRequest(r)
+		if uid <= 0 {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"status": 200, "is_subscribed": false, "isSubscribed": false,
+				"is_buy": 0, "isBuy": 0, "subscription": nil, "data": nil,
+			})
+			return
+		}
+		isSub, activeSub := subHasActive(r.Context(), c, uid)
+		isBuyInt := 0
+		if isSub { isBuyInt = 1 }
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"status": 200, "is_subscribed": isSub, "isSubscribed": isSub,
+			"is_buy": isBuyInt, "isBuy": isBuyInt,
+			"subscription": activeSub, "data": activeSub,
+		})
+	}
 }
 
 func publicSubscriptionPlansHandler(c *wire.Container) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		uid := getUserIDFromRequest(r)
+		var activePlanID int64
+		if uid > 0 {
+			if isSub, activeSub := subHasActive(r.Context(), c, uid); isSub && activeSub != nil {
+				activePlanID = toInt64(activeSub["planId"])
+				if activePlanID == 0 {
+					activePlanID = toInt64(activeSub["plan_id"])
+				}
+			}
+		}
 		rows := make([]map[string]interface{}, 0)
 		c.DB.WithContext(r.Context()).Table("plans").Where("COALESCE(is_active,true)=true").Order("id ASC").Find(&rows)
 		out := make([]map[string]interface{}, 0, len(rows))
@@ -4971,8 +5204,17 @@ func publicSubscriptionPlansHandler(c *wire.Container) http.HandlerFunc {
 			n := normalizeContentRow(row)
 			if v, ok := n["isActive"]; ok { n["active"] = v }
 			if _, ok := n["currencyCode"]; !ok { n["currencyCode"] = "INR"; n["currency_code"] = "INR" }
-			// web expects price, time/durationDays, data/details
 			if n["data"] == nil { n["data"] = []interface{}{} }
+			planID := toInt64(n["id"])
+			if activePlanID > 0 && planID == activePlanID {
+				n["is_active_plan"] = 1
+				n["isActivePlan"] = true
+				n["is_buy"] = 1
+				n["isBuy"] = 1
+			} else {
+				n["is_active_plan"] = 0
+				n["isActivePlan"] = false
+			}
 			out = append(out, n)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -5250,14 +5492,17 @@ func adminNotificationsRouter(c *wire.Container) http.HandlerFunc {
 			sent := 0
 			// find active subscriptions ending within 3 days
 			rows := make([]map[string]interface{}, 0)
-			c.DB.WithContext(ctx).Raw(`
-				SELECT s.id, s.user_id, u.email, COALESCE(u.full_name,'') as full_name, s.current_end_at
-				FROM subscriptions s JOIN users u ON u.id=s.user_id
-				WHERE UPPER(COALESCE(s.status,''))='ACTIVE'
-				  AND s.current_end_at IS NOT NULL
-				  AND s.current_end_at >= NOW()
-				  AND s.current_end_at <= NOW() + INTERVAL '3 days'
-			`).Scan(&rows)
+			endExpr := subEndExpr(getSubSchema(c), "s")
+			if endExpr != "NULL" {
+				c.DB.WithContext(ctx).Raw(`
+					SELECT s.id, s.user_id, u.email, COALESCE(u.full_name,'') as full_name, `+endExpr+` as end_date
+					FROM subscriptions s JOIN users u ON u.id=s.user_id
+					WHERE UPPER(COALESCE(s.status,''))='ACTIVE'
+					  AND `+endExpr+` IS NOT NULL
+					  AND `+endExpr+` >= NOW()
+					  AND `+endExpr+` <= NOW() + INTERVAL '3 days'
+				`).Scan(&rows)
+			}
 			for _, row := range rows {
 				n := normalizeContentRow(row)
 				email, _ := n["email"].(string)

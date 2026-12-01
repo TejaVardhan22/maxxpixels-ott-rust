@@ -117,14 +117,46 @@ func (s *UserService) GetByEmail(ctx context.Context, email string) (*models.Use
 }
 
 // HasActiveSubscription returns true if user has an active/trialing subscription.
+// Works seamlessly whether the subscriptions table uses end_date (production) or current_end_at.
 func (s *UserService) HasActiveSubscription(ctx context.Context, userID int64) bool {
+	if userID <= 0 {
+		return false
+	}
+	var cols []string
+	_ = s.db.WithContext(ctx).Raw(`
+		SELECT column_name FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = 'subscriptions'
+		  AND column_name IN ('end_date', 'current_end_at')
+	`).Scan(&cols).Error
+
+	hasEndDate := false
+	hasCurrentEndAt := false
+	for _, col := range cols {
+		if col == "end_date" {
+			hasEndDate = true
+		} else if col == "current_end_at" {
+			hasCurrentEndAt = true
+		}
+	}
+
+	var dateCond string
+	switch {
+	case hasEndDate && hasCurrentEndAt:
+		dateCond = "AND (COALESCE(end_date, current_end_at) IS NULL OR COALESCE(end_date, current_end_at) > NOW())"
+	case hasEndDate:
+		dateCond = "AND (end_date IS NULL OR end_date > NOW())"
+	case hasCurrentEndAt:
+		dateCond = "AND (current_end_at IS NULL OR current_end_at > NOW())"
+	default:
+		dateCond = ""
+	}
+
 	var cnt int64
-	s.db.WithContext(ctx).Raw(`
+	_ = s.db.WithContext(ctx).Raw(`
 		SELECT COUNT(*) FROM subscriptions
 		WHERE user_id = ?
 		  AND UPPER(COALESCE(status,'')) IN ('ACTIVE','TRIALING','AUTHENTICATED')
-		  AND (current_end_at IS NULL OR current_end_at > NOW())
-	`, userID).Scan(&cnt)
+		  `+dateCond, userID).Scan(&cnt).Error
 	return cnt > 0
 }
 

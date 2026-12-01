@@ -123,18 +123,23 @@ func (h *UserHandler) Login(w http.ResponseWriter, r *http.Request) {
 	isBuy := h.userService.HasActiveSubscription(r.Context(), u.ID)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"success":      true,
-		"accessToken":  accessToken,
-		"refreshToken": refreshToken,
+		"success":       true,
+		"accessToken":   accessToken,
+		"refreshToken":  refreshToken,
+		"is_buy":        boolToInt(isBuy),
+		"isBuy":         boolToInt(isBuy),
+		"is_subscribed": isBuy,
+		"isSubscribed":  isBuy,
 		"user": map[string]interface{}{
-			"id":          u.ID,
-			"email":       u.Email,
-			"fullName":    u.FullName,
-			"phone":       u.Phone,
-			"roles":       roles,
-			"is_buy":      boolToInt(isBuy),
-			"isBuy":       boolToInt(isBuy),
+			"id":            u.ID,
+			"email":         u.Email,
+			"fullName":      u.FullName,
+			"phone":         u.Phone,
+			"roles":         roles,
+			"is_buy":        boolToInt(isBuy),
+			"isBuy":         boolToInt(isBuy),
 			"is_subscribed": isBuy,
+			"isSubscribed":  isBuy,
 		},
 	})
 }

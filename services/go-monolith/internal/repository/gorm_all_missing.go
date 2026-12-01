@@ -497,7 +497,29 @@ func (r *GormSubscriptionRepository) Update(ctx context.Context, s *models.Subsc
 }
 func (r *GormSubscriptionRepository) ExpireEnded(ctx context.Context) error {
 	now := time.Now()
-	if err := r.dbFor(ctx).Model(&models.Subscription{}).Where("status = 'ACTIVE' AND current_end_at < ?", now).
+	var cols []string
+	_ = r.dbFor(ctx).Raw(`
+		SELECT column_name FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = 'subscriptions'
+		  AND column_name IN ('end_date', 'current_end_at')
+	`).Scan(&cols).Error
+	hasEndDate, hasCurrentEndAt := false, false
+	for _, col := range cols {
+		if col == "end_date" {
+			hasEndDate = true
+		} else if col == "current_end_at" {
+			hasCurrentEndAt = true
+		}
+	}
+	whereClause := "status = 'ACTIVE' AND end_date < ?"
+	if hasEndDate && hasCurrentEndAt {
+		whereClause = "status = 'ACTIVE' AND COALESCE(end_date, current_end_at) < ?"
+	} else if !hasEndDate && hasCurrentEndAt {
+		whereClause = "status = 'ACTIVE' AND current_end_at < ?"
+	} else if !hasEndDate && !hasCurrentEndAt {
+		return nil
+	}
+	if err := r.dbFor(ctx).Table("subscriptions").Where(whereClause, now).
 		Updates(map[string]interface{}{"status": "EXPIRED", "updated_at": now}).Error; err != nil {
 		return fmt.Errorf("subscription expire ended: %w", err)
 	}
