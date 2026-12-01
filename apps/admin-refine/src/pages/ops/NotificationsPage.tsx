@@ -40,6 +40,7 @@ export const NotificationsPage: React.FC = () => {
   const [tplForm] = Form.useForm();
   const [pushForm] = Form.useForm();
   const [smsForm] = Form.useForm();
+  const [emailForm] = Form.useForm();
 
   const loadAll = async () => {
     setLoading(true);
@@ -83,6 +84,24 @@ export const NotificationsPage: React.FC = () => {
       loadAll();
     } catch (e: any) {
       message.error(e.message || "Failed to send push");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const sendEmail = async (values: any) => {
+    setSending(true);
+    try {
+      await apiPost("/admin/notifications/email/send", {
+        to: values.to,
+        subject: values.subject,
+        body: values.body,
+      });
+      message.success("Email sent");
+      emailForm.resetFields();
+      loadAll();
+    } catch (e: any) {
+      message.error(e.message || "Failed to send email");
     } finally {
       setSending(false);
     }
@@ -253,6 +272,28 @@ export const NotificationsPage: React.FC = () => {
                   </Form.Item>
                   <Button type="primary" htmlType="submit" icon={<SendOutlined />} loading={sending}>
                     Send Push Notification
+                  </Button>
+                </Form>
+              </Card>
+            ),
+          },
+          {
+            key: "email",
+            label: "Send Email",
+            children: (
+              <Card style={{ maxWidth: 720 }}>
+                <Form form={emailForm} layout="vertical" onFinish={sendEmail}>
+                  <Form.Item name="to" label="To Email" rules={[{ required: true, type: "email" }]}>
+                    <Input placeholder="user@example.com" />
+                  </Form.Item>
+                  <Form.Item name="subject" label="Subject" rules={[{ required: true }]}>
+                    <Input placeholder="Subject" />
+                  </Form.Item>
+                  <Form.Item name="body" label="Message (HTML supported)" rules={[{ required: true }]}>
+                    <Input.TextArea rows={8} placeholder="<p>Hello...</p>" />
+                  </Form.Item>
+                  <Button type="primary" htmlType="submit" icon={<SendOutlined />} loading={sending}>
+                    Send Email
                   </Button>
                 </Form>
               </Card>

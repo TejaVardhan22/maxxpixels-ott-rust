@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Tabs, Table, Button, Space, Drawer, Form, Input, InputNumber, Switch, Popconfirm, message, Card, Typography, Image, Tag } from "antd";
+import { Tabs, Table, Button, Space, Drawer, Form, Input, InputNumber, Switch, Popconfirm, message, Card, Typography, Image, Tag, Select } from "antd";
 import { PlusOutlined, EditOutlined, DeleteOutlined } from "@ant-design/icons";
 import { apiGet, apiPost, apiPut, apiDelete, extractArray } from "../../providers/api";
 import { MediaUpload } from "../../components/MediaUpload";
@@ -7,6 +7,7 @@ import { MediaUpload } from "../../components/MediaUpload";
 export const BannersCmsPage: React.FC<{ defaultTab?: "home" | "portal" }> = ({ defaultTab = "home" }) => {
   const [banners, setBanners] = useState<any[]>([]);
   const [portalBanners, setPortalBanners] = useState<any[]>([]);
+  const [contents, setContents] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false);
   const [target, setTarget] = useState<"banners" | "portal-banners">("banners");
@@ -16,12 +17,14 @@ export const BannersCmsPage: React.FC<{ defaultTab?: "home" | "portal" }> = ({ d
   const load = async () => {
     setLoading(true);
     try {
-      const [b, pb] = await Promise.all([
+      const [b, pb, c] = await Promise.all([
         apiGet("/admin/cms/banners").catch(() => []),
         apiGet("/admin/portal-banners").catch(() => []),
+        apiGet("/admin/movies?size=200").catch(() => []),
       ]);
       setBanners(extractArray(b));
       setPortalBanners(extractArray(pb));
+      setContents(extractArray(c));
     } finally {
       setLoading(false);
     }
@@ -59,7 +62,12 @@ export const BannersCmsPage: React.FC<{ defaultTab?: "home" | "portal" }> = ({ d
         columns={[
           { title: "Preview", dataIndex: "imageUrl", width: 110, render: (v) => v ? <Image src={v} width={96} height={54} style={{ objectFit: "cover", borderRadius: 4 }} /> : "-" },
           { title: "Title", dataIndex: "title" },
-          { title: "Link", dataIndex: "targetUrl", ellipsis: true },
+          { title: "Link", key: "link", ellipsis: true, render: (_, r:any) => {
+              const cid = r.contentId || r.content_id;
+              const c = contents.find((x:any)=>String(x.id)===String(cid));
+              if (c) return <Tag color="blue">{c.title || c.name}</Tag>;
+              return r.targetUrl || r.actionUrl || r.action_url || "-";
+            } },
           { title: "Active", dataIndex: "isActive", render: (v) => <Tag color={v !== false ? "green" : "default"}>{v !== false ? "ACTIVE" : "HIDDEN"}</Tag> },
           {
             title: "Actions",
@@ -93,7 +101,16 @@ export const BannersCmsPage: React.FC<{ defaultTab?: "home" | "portal" }> = ({ d
           <Form.Item name="title" label="Title" rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item name="subtitle" label="Subtitle"><Input /></Form.Item>
           <Form.Item name="imageUrl" label="Banner Image (Upload or Google Drive)" rules={[{ required: true }]}><MediaUpload type="image" folder="banners" /></Form.Item>
-          <Form.Item name="targetUrl" label="Target URL / Action Link"><Input /></Form.Item>
+          <Form.Item name="contentId" label="Link to Content (Movie/Series)">
+            <Select
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="Select movie/series to open on click"
+              options={contents.map((c:any) => ({ value: c.id, label: `${c.title || c.name || "Untitled"} (${c.contentType || c.type || ""})` }))}
+            />
+          </Form.Item>
+          <Form.Item name="targetUrl" label="Target URL / Action Link (optional)"><Input placeholder="https://... or /movies/slug" /></Form.Item>
           <Form.Item name="displayOrder" label="Order"><InputNumber style={{ width: "100%" }} /></Form.Item>
           <Form.Item name="isActive" label="Active" valuePropName="checked"><Switch /></Form.Item>
         </Form>

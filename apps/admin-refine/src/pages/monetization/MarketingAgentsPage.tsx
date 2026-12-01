@@ -25,6 +25,7 @@ import {
   CheckCircleOutlined,
 } from "@ant-design/icons";
 import { apiGet, apiPost, apiUpload, extractArray } from "../../providers/api";
+import { MediaUpload } from "../../components/MediaUpload";
 
 const { Title, Text } = Typography;
 
@@ -206,39 +207,13 @@ export const MarketingAgentsPage: React.FC = () => {
               </Col>
               <Col xs={24} md={12}>
                 <Form.Item name="aadhaarDocUrl" label="Aadhaar Card Upload *" rules={[{ required: true, message: "Upload Aadhaar document" }]}>
-                  <Input placeholder="Uploaded Aadhaar URL" />
+                  <MediaUpload type="file" folder="marketing-kyc" accept="application/pdf,image/*" />
                 </Form.Item>
-                <Space style={{ marginBottom: 12 }}>
-                  <label>
-                    <input type="file" accept="application/pdf,image/*" hidden onChange={(e) => handleUploadDoc(e, "aadhaarDocUrl")} />
-                    <Button
-                      icon={<UploadOutlined />}
-                      loading={uploadingField === "aadhaarDocUrl"}
-                      onClick={(e) => (e.currentTarget.previousSibling as HTMLInputElement)?.click()}
-                    >
-                      Upload Aadhaar
-                    </Button>
-                  </label>
-                  {aadhaarDocUrl && <a href={aadhaarDocUrl} target="_blank" rel="noreferrer">View uploaded file</a>}
-                </Space>
               </Col>
               <Col xs={24} md={12}>
                 <Form.Item name="panDocUrl" label="PAN Card Upload *" rules={[{ required: true, message: "Upload PAN document" }]}>
-                  <Input placeholder="Uploaded PAN URL" />
+                  <MediaUpload type="file" folder="marketing-kyc" accept="application/pdf,image/*" />
                 </Form.Item>
-                <Space style={{ marginBottom: 12 }}>
-                  <label>
-                    <input type="file" accept="application/pdf,image/*" hidden onChange={(e) => handleUploadDoc(e, "panDocUrl")} />
-                    <Button
-                      icon={<UploadOutlined />}
-                      loading={uploadingField === "panDocUrl"}
-                      onClick={(e) => (e.currentTarget.previousSibling as HTMLInputElement)?.click()}
-                    >
-                      Upload PAN Card
-                    </Button>
-                  </label>
-                  {panDocUrl && <a href={panDocUrl} target="_blank" rel="noreferrer">View uploaded file</a>}
-                </Space>
               </Col>
             </Row>
 

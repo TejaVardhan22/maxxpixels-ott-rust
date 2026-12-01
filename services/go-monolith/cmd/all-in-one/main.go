@@ -1,0 +1,153 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/maxxpixels/go-monolith/internal/wire"
+	"github.com/maxxpixels/go-monolith/pkg/cache"
+	"github.com/maxxpixels/go-monolith/pkg/config"
+	"github.com/maxxpixels/go-monolith/pkg/database"
+	"github.com/maxxpixels/go-monolith/pkg/httpx"
+	"github.com/maxxpixels/go-monolith/pkg/kafka"
+	"github.com/maxxpixels/go-monolith/pkg/logger"
+	"github.com/maxxpixels/go-monolith/pkg/models"
+	"github.com/maxxpixels/go-monolith/routes"
+)
+
+func main() {
+	cfg, err := config.Load(8081)
+	if err != nil {
+		log.Fatalf("config load failed: %v", err)
+	}
+	logger.Init(cfg.Env)
+
+	// Connect Redis (rate limiting + cache). Fail-open if unavailable.
+	redisStore := cache.New(cfg.RedisURL)
+	if err := redisStore.Ping(context.Background()); err != nil {
+		log.Printf("redis unavailable (rate limit will use in-memory fallback): %v", err)
+		redisStore = nil
+	} else {
+		log.Println("redis connected")
+	}
+
+	// Kafka publisher (optional, parity with go-api)
+	kafkaPublisher := kafka.NewPublisher(cfg.KafkaEnabled, cfg.KafkaBrokers)
+	if kafkaPublisher.Enabled() {
+		log.Printf("kafka publisher enabled brokers=%v", cfg.KafkaBrokers)
+	} else {
+		log.Println("kafka publisher disabled")
+	}
+	defer kafkaPublisher.Close()
+
+	// Connect to DB using GORM ORM with connection pool tuning (PrepareStmt, SkipDefaultTransaction, UTC NowFunc)
+	db, err := database.Connect(cfg)
+	if err != nil {
+		log.Fatalf("database connect failed: %v", err)
+	}
+
+	// Auto-migrate all domain models via GORM ORM (1:1 with go-api pkg/models)
+	if err := db.AutoMigrate(
+		&models.User{},
+		&models.Banner{},
+		&models.Content{},
+		&models.Category{},
+		&models.Genre{},
+		&models.ContentCategory{},
+		&models.ContentGenre{},
+		&models.ContentLanguage{},
+		&models.Series{},
+		&models.Season{},
+		&models.Episode{},
+		&models.Device{},
+		&models.Profile{},
+		&models.RefreshToken{},
+		&models.Payment{},
+		&models.PaymentOrder{},
+		&models.Coupon{},
+		&models.Subscription{},
+		&models.TVODProduct{},
+		&models.ContentPurchase{},
+		&models.PlaybackSession{},
+		&models.UserInteraction{},
+		&models.UserRole{},
+		&models.UserReferral{},
+		&models.UserNotification{},
+		&models.Watchlist{},
+		&models.WatchHistory{},
+		&models.LiveChannel{},
+		&models.LiveEvent{},
+		&models.AdCampaign{},
+		&models.AdPlacement{},
+		&models.AdEvent{},
+		&models.AdProvider{},
+		&models.ProducerProfile{},
+		&models.ProducerSubmission{},
+		&models.MarketingAgent{},
+		&models.IntroVideo{},
+		&models.PortalBanner{},
+		&models.LegalPage{},
+		&models.Page{},
+		&models.Section{},
+		&models.SectionItem{},
+		&models.CastMember{},
+		&models.DRMRule{},
+		&models.SystemSetting{},
+		&models.SettingAuditLog{},
+		&models.ContentViewEvent{},
+		&models.Role{},
+	); err != nil {
+		log.Printf("autoMigrate warning (non-fatal): %v", err)
+		log.Println("Tables may already exist - continuing...")
+	}
+
+	// Build the modular dependency container (ORM repositories -> services -> handlers -> workers)
+	c := wire.NewContainer(db, cfg, kafkaPublisher, redisStore)
+
+	// Start background goroutine workers (multithreaded background processing)
+	c.StartWorkers()
+	defer c.StopWorkers()
+
+	// Register routes using the modular handler layer
+	r := routes.RegisterAll(c)
+	cached := httpx.CacheMiddleware(redisStore)(r)
+	handler := httpx.AuditMiddleware(db)(httpx.RateLimitMiddleware(redisStore, httpx.RateLimitConfig{
+		Disabled:         cfg.DisableRateLimit,
+		GeneralPerMinute: cfg.RateLimitGeneralPerMinute,
+		AuthPerMinute:    cfg.RateLimitAuthPerMinute,
+		PaymentPerMinute: cfg.RateLimitPaymentPerMinute,
+	})(cached))
+	handler = httpx.MaintenanceMiddleware(db)(handler)
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+
+	addr := fmt.Sprintf(":%d", cfg.Port)
+	fmt.Printf("🚀 Starting MaxxPixels Monolith backend (modular SOLID architecture)\n")
+	fmt.Printf("   Listening on %s\n", addr)
+	fmt.Printf("   Environment: %s\n", cfg.Env)
+
+	srv := &http.Server{Addr: addr, Handler: handler}
+
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("Server failed: %v", err)
+		}
+	}()
+
+	<-stop
+	fmt.Println("🛑 Shutting down server...")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Printf("Error during shutdown: %v", err)
+	}
+	fmt.Println("✅ Server exited properly")
+}

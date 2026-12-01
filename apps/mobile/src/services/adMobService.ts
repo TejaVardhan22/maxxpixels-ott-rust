@@ -7,6 +7,7 @@ import mobileAds, {
   MaxAdContentRating,
 } from 'react-native-google-mobile-ads';
 import { SettingsService } from './settingsService';
+import { ApiClient } from './apiClient';
 
 export class AdMobService {
   public static readonly PROD_BANNER_ID = 'ca-app-pub-2191993313473081/8776873716';
@@ -102,6 +103,41 @@ export class AdMobService {
       return false;
     }
     return true;
+  }
+
+  public static isMetaEnabled(): boolean {
+    const v = SettingsService.getRemoteSetting('meta_enabled', 'false').trim().toLowerCase();
+    return v === 'true' || v === '1' || v === 'yes';
+  }
+
+  public static isInMobiEnabled(): boolean {
+    const v = SettingsService.getRemoteSetting('inmobi_enabled', 'false').trim().toLowerCase();
+    return v === 'true' || v === '1' || v === 'yes';
+  }
+
+  public static getAdMediationConfig() {
+    return {
+      mode: SettingsService.getRemoteSetting('ad_mediation_mode', 'BIDDING'),
+      priority: SettingsService.getRemoteSetting('ad_network_priority', 'admob,meta,inmobi')
+        .split(',').map(s => s.trim()).filter(Boolean),
+      admob: this.isAdMobEnabled(),
+      meta: this.isMetaEnabled(),
+      inmobi: this.isInMobiEnabled(),
+    };
+  }
+
+  public static async reportAdEvent(event: { providerCode: string; eventType: string; campaignId?: number; contentId?: number; revenuePaise?: number; metadata?: any; dedupKey?: string; }) {
+    try {
+      await ApiClient.postApi('ads/events', {
+        provider_code: event.providerCode,
+        event_type: event.eventType,
+        campaign_id: event.campaignId,
+        content_id: event.contentId,
+        revenue_paise: event.revenuePaise,
+        dedup_key: event.dedupKey,
+        metadata: event.metadata ? JSON.stringify(event.metadata) : undefined,
+      });
+    } catch {}
   }
 
   /**
@@ -249,6 +285,7 @@ export class AdMobService {
 
     console.log(`[AdMobService] Showing interstitial ad (placement: "${placement}")`);
     this._isShowingInterstitial = true;
+    this.reportAdEvent({ providerCode: 'admob', eventType: 'IMPRESSION', metadata: { placement, format: 'interstitial' } });
 
     let finished = false;
     const finishOnce = () => {

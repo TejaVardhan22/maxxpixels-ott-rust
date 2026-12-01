@@ -153,7 +153,21 @@ export class CatalogService {
       sections,
       categories,
       errors,
-      latest: sections.find((section) => /recent|new/i.test(section.title))?.data || [],
+      // Latest content: prefer sections with "recent" or "new" in title,
+      // fallback to first section with data, then try "latest" or "trending"
+      const latestItems = (() => {
+        const byTitle = sections.find((section) => /recent|new/i.test(section.title))?.data;
+        if (byTitle && byTitle.length > 0) return byTitle;
+        const firstWithData = sections.find((section) => section.data && section.data.length > 0);
+        if (firstWithData?.data && firstWithData.data.length > 0) return firstWithData.data;
+        // Also try sections with "latest" or "trending" as alternative
+        const altLatest = sections
+          .filter((section) => /latest|trending|newly/i.test(section.title))
+          .flatMap((section) => section.data);
+        if (altLatest && altLatest.length > 0) return altLatest;
+        return [];
+      })();
+      latest: latestItems,
       types,
     };
   }

@@ -1,31 +1,169 @@
 import React, { useEffect, useState } from "react";
-import { Card, Tabs, Table, Button, Space, Tag, message, Typography } from "antd";
-import { ReloadOutlined, CheckOutlined, CloseOutlined } from "@ant-design/icons";
-import { apiGet, apiPost, extractArray } from "../../providers/api";
+import { useNavigate } from "react-router";
+import { Card, Tabs, Table, Button, Space, Tag, message, Typography, Form, Input, Switch, Row, Col, Statistic, Divider, Alert, Drawer, Descriptions, Modal } from "antd";
+import { ReloadOutlined, CheckOutlined, CloseOutlined, SaveOutlined, EyeOutlined, KeyOutlined } from "@ant-design/icons";
+import { apiGet, apiPost, apiPut, extractArray } from "../../providers/api";
 
 export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "agents" }> = ({ defaultTab = "ads" }) => {
+  const producersOnly = defaultTab === "producers";
   const [ads, setAds] = useState<any[]>([]);
   const [producers, setProducers] = useState<any[]>([]);
   const [agents, setAgents] = useState<any[]>([]);
+  const [perf, setPerf] = useState<any>({});
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [viewProducer, setViewProducer] = useState<any>(null);
+  const [form] = Form.useForm();
+  const navigate = useNavigate();
 
   const load = async () => {
     setLoading(true);
     try {
-      const [a, p, m] = await Promise.all([
+      const [a, p, m, settingsRes, perfRes] = await Promise.all([
         apiGet("/admin/ads/campaigns").catch(() => []),
         apiGet("/admin/producers").catch(() => []),
         apiGet("/admin/marketing/agents").catch(() => []),
+        apiGet("/admin/settings").catch(() => ({})),
+        apiGet("/admin/ads/performance").catch(() => ({})),
       ]);
       setAds(extractArray(a));
       setProducers(extractArray(p));
       setAgents(extractArray(m));
+      setPerf(perfRes || {});
+      const s = (settingsRes as any)?.settings || settingsRes || {};
+      form.setFieldsValue({
+        admob_enabled: String(s.admob_enabled ?? "false") === "true",
+        admob_test_mode: String(s.admob_test_mode ?? "false") === "true",
+        admob_app_id: s.admob_app_id || "",
+        admob_banner_id: s.admob_banner_id || "",
+        admob_interstitial_id: s.admob_interstitial_id || "",
+        admob_rewarded_id: s.admob_rewarded_id || "",
+        admob_native_id: s.admob_native_id || "",
+        meta_enabled: String(s.meta_enabled ?? "false") === "true",
+        meta_app_id: s.meta_app_id || "",
+        meta_placement_banner: s.meta_placement_banner || "",
+        meta_placement_interstitial: s.meta_placement_interstitial || "",
+        meta_placement_rewarded: s.meta_placement_rewarded || "",
+        inmobi_enabled: String(s.inmobi_enabled ?? "false") === "true",
+        inmobi_account_id: s.inmobi_account_id || "",
+        inmobi_banner_placement: s.inmobi_banner_placement || "",
+        inmobi_interstitial_placement: s.inmobi_interstitial_placement || "",
+        inmobi_rewarded_placement: s.inmobi_rewarded_placement || "",
+        ad_mediation_mode: s.ad_mediation_mode || "BIDDING",
+        ad_network_priority: s.ad_network_priority || "admob,meta,inmobi",
+      });
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => { load(); }, []);
+
+  const saveAdSettings = async () => {
+    try {
+      const vals = await form.validateFields();
+      setSaving(true);
+      await apiPut("/admin/settings", {
+        admob_enabled: vals.admob_enabled ? "true" : "false",
+        admob_test_mode: vals.admob_test_mode ? "true" : "false",
+        admob_app_id: vals.admob_app_id || "",
+        admob_banner_id: vals.admob_banner_id || "",
+        admob_interstitial_id: vals.admob_interstitial_id || "",
+        admob_rewarded_id: vals.admob_rewarded_id || "",
+        admob_native_id: vals.admob_native_id || "",
+        meta_enabled: vals.meta_enabled ? "true" : "false",
+        meta_app_id: vals.meta_app_id || "",
+        meta_placement_banner: vals.meta_placement_banner || "",
+        meta_placement_interstitial: vals.meta_placement_interstitial || "",
+        meta_placement_rewarded: vals.meta_placement_rewarded || "",
+        inmobi_enabled: vals.inmobi_enabled ? "true" : "false",
+        inmobi_account_id: vals.inmobi_account_id || "",
+        inmobi_banner_placement: vals.inmobi_banner_placement || "",
+        inmobi_interstitial_placement: vals.inmobi_interstitial_placement || "",
+        inmobi_rewarded_placement: vals.inmobi_rewarded_placement || "",
+        ad_mediation_mode: vals.ad_mediation_mode || "BIDDING",
+        ad_network_priority: vals.ad_network_priority || "admob,meta,inmobi",
+      });
+      message.success("Ad network settings saved");
+    } catch (e: any) {
+      if (e?.errorFields) return;
+      message.error(e?.message || "Failed to save ad settings");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const resetProducerPassword = async (r: any) => {
+    try {
+      const res = await apiPost<any>(`/admin/producers/${r.id}/reset-password`, {});
+      message.success(`Password reset for ${res?.email || r.email || "producer"}`);
+      if (res?.newPassword) {
+        Modal.info({ title: "Producer Password Reset", content: <div><p><b>Email:</b> {res.email || r.email}</p><p><b>New Password:</b> <code>{res.newPassword}</code></p><p>Share these login details securely with the producer.</p></div> });
+      }
+    } catch (e: any) {
+      message.error(e?.message || "Failed to reset password");
+    }
+  };
+
+  const producerTable = (
+    <Table
+      rowKey="id"
+      loading={loading}
+      dataSource={producers}
+      columns={[
+        { title: "ID", dataIndex: "id", width: 70 },
+        { title: "Producer / Studio", dataIndex: "companyName", render: (v, r) => <div><a onClick={() => navigate(`/admin/producers/${r.id}`)} style={{ fontWeight: 600 }}>{v || r.name || r.fullName || "—"}</a><div style={{ fontSize: 12, opacity: 0.7 }}>{r.email || "—"}</div></div> },
+        { title: "Phone", dataIndex: "phoneNumber", render: (v, r) => v || r.phone || "—" },
+        { title: "KYC", dataIndex: "kycStatus", render: (v) => <Tag color={v === "VERIFIED" || v === "APPROVED" ? "green" : "orange"}>{v || "PENDING"}</Tag> },
+        { title: "Status", dataIndex: "status", render: (v) => <Tag color={v === "APPROVED" || v === "ACTIVE" ? "green" : v === "REJECTED" || v === "SUSPENDED" ? "red" : "orange"}>{v || "PENDING"}</Tag> },
+        { title: "Joined", dataIndex: "createdAt", render: (v, r) => { const d = v || r.created_at; return d ? new Date(d).toLocaleDateString() : "—"; } },
+        {
+          title: "Actions",
+          render: (_, r) => (
+            <Space>
+              <Button size="small" icon={<EyeOutlined />} onClick={() => setViewProducer(r)}>View</Button>
+              <Button size="small" icon={<KeyOutlined />} onClick={() => resetProducerPassword(r)}>Reset PW</Button>
+              <Button size="small" type="primary" icon={<CheckOutlined />} onClick={async () => { await apiPost(`/admin/producers/${r.id}/approve`, {}); message.success("Producer approved"); load(); }}>Approve</Button>
+              <Button size="small" danger icon={<CloseOutlined />} onClick={async () => { await apiPost(`/admin/producers/${r.id}/reject`, { reason: "Incomplete KYC" }); message.info("Producer rejected"); load(); }}>Reject</Button>
+            </Space>
+          ),
+        },
+      ]}
+    />
+  );
+
+
+  const producerDrawer = (
+    <Drawer title="Producer Details" open={Boolean(viewProducer)} onClose={() => setViewProducer(null)} width={560}>
+      {viewProducer && (
+        <Descriptions size="small" column={1} bordered>
+          <Descriptions.Item label="ID">{viewProducer.id}</Descriptions.Item>
+          <Descriptions.Item label="Name / Studio">{viewProducer.companyName || viewProducer.name || viewProducer.fullName || "—"}</Descriptions.Item>
+          <Descriptions.Item label="Login Email">{viewProducer.email || "—"}</Descriptions.Item>
+          <Descriptions.Item label="Phone">{viewProducer.phoneNumber || viewProducer.phone || "—"}</Descriptions.Item>
+          <Descriptions.Item label="Status">{viewProducer.status || "—"}</Descriptions.Item>
+          <Descriptions.Item label="KYC Status">{viewProducer.kycStatus || "—"}</Descriptions.Item>
+          <Descriptions.Item label="User ID">{viewProducer.userId || "—"}</Descriptions.Item>
+          <Descriptions.Item label="Revenue Share">{viewProducer.revenueSharePercent ?? viewProducer.revenueShare ?? "—"}</Descriptions.Item>
+          <Descriptions.Item label="GST Number">{viewProducer.gstNumber || "—"}</Descriptions.Item>
+          <Descriptions.Item label="PAN Number">{viewProducer.panNumber || "—"}</Descriptions.Item>
+          <Descriptions.Item label="Bank">{viewProducer.bankName || "—"} {viewProducer.ifscCode || viewProducer.bankIfsc || ""}</Descriptions.Item>
+          <Descriptions.Item label="Created At">{(viewProducer.createdAt || viewProducer.created_at) ? new Date(viewProducer.createdAt || viewProducer.created_at).toLocaleString() : "—"}</Descriptions.Item>
+        </Descriptions>
+      )}
+    </Drawer>
+  );
+  if (producersOnly) {
+    return (
+      <Card
+        title={<Typography.Title level={4} style={{ margin: 0 }}>Producers ({producers.length})</Typography.Title>}
+        extra={<Button icon={<ReloadOutlined />} onClick={load}>Refresh</Button>}
+      >
+        {producerTable}
+        {producerDrawer}
+      </Card>
+    );
+  }
 
   return (
     <Card
@@ -38,46 +176,75 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
         items={[
           {
             key: "ads",
-            label: `Ad Campaigns (${ads.length})`,
+            label: `Ads & AdMob (${ads.length})`,
             children: (
-              <Table
-                rowKey="id"
-                loading={loading}
-                dataSource={ads}
-                columns={[
-                  { title: "Campaign", dataIndex: "campaignName", render: (v, r) => v || r.name },
-                  { title: "Impressions", dataIndex: "impressionsCount", render: (v) => v ?? 0 },
-                  { title: "Clicks", dataIndex: "clicksCount", render: (v) => v ?? 0 },
-                  { title: "Status", dataIndex: "status", render: (v) => <Tag color={v === "ACTIVE" ? "green" : "default"}>{v || "ACTIVE"}</Tag> },
-                ]}
-              />
+              <Space direction="vertical" style={{ width: "100%" }} size={16}>
+                <Alert type="info" showIcon message="AdMob configuration" description="Set your Google AdMob App ID and Ad Unit IDs. Mobile clients read these from /api/v1/settings (admob_* keys)." />
+                <Row gutter={16}>
+                  <Col xs={24} md={6}><Card size="small"><Statistic title="Impressions" value={perf.impressions || 0} /></Card></Col>
+                  <Col xs={24} md={6}><Card size="small"><Statistic title="Clicks" value={perf.clicks || 0} /></Card></Col>
+                  <Col xs={24} md={6}><Card size="small"><Statistic title="Ad Events" value={perf.totalEvents || 0} /></Card></Col>
+                  <Col xs={24} md={6}><Card size="small"><Statistic title="Revenue (₹)" value={((perf.revenuePaise || 0) / 100).toFixed(2)} /></Card></Col>
+                </Row>
+                <Card title="Ad Network Configuration" size="small">
+                  <Form form={form} layout="vertical">
+                    <Divider>Google AdMob</Divider>
+                    <Row gutter={12}>
+                      <Col xs={24} md={8}><Form.Item name="admob_enabled" label="AdMob Enabled" valuePropName="checked"><Switch /></Form.Item></Col>
+                      <Col xs={24} md={8}><Form.Item name="admob_test_mode" label="Test Mode" valuePropName="checked"><Switch /></Form.Item></Col>
+                      <Col xs={24} md={24}><Form.Item name="admob_app_id" label="AdMob App ID"><Input placeholder="ca-app-pub-xxxxxxxxxxxxxxxx~yyyyyyyyyy" /></Form.Item></Col>
+                      <Col xs={24} md={12}><Form.Item name="admob_banner_id" label="Banner Ad Unit ID"><Input placeholder="ca-app-pub-.../..." /></Form.Item></Col>
+                      <Col xs={24} md={12}><Form.Item name="admob_interstitial_id" label="Interstitial Ad Unit ID"><Input placeholder="ca-app-pub-.../..." /></Form.Item></Col>
+                      <Col xs={24} md={12}><Form.Item name="admob_rewarded_id" label="Rewarded Ad Unit ID"><Input placeholder="ca-app-pub-.../..." /></Form.Item></Col>
+                      <Col xs={24} md={12}><Form.Item name="admob_native_id" label="Native Ad Unit ID (optional)"><Input placeholder="ca-app-pub-.../..." /></Form.Item></Col>
+                    </Row>
+                    <Divider>Meta Audience Network</Divider>
+                    <Row gutter={12}>
+                      <Col xs={24} md={8}><Form.Item name="meta_enabled" label="Meta Ads Enabled" valuePropName="checked"><Switch /></Form.Item></Col>
+                      <Col xs={24} md={16}><Form.Item name="meta_app_id" label="Meta App / Property ID"><Input placeholder="Meta App ID" /></Form.Item></Col>
+                      <Col xs={24} md={8}><Form.Item name="meta_placement_banner" label="Banner Placement ID"><Input /></Form.Item></Col>
+                      <Col xs={24} md={8}><Form.Item name="meta_placement_interstitial" label="Interstitial Placement ID"><Input /></Form.Item></Col>
+                      <Col xs={24} md={8}><Form.Item name="meta_placement_rewarded" label="Rewarded Placement ID"><Input /></Form.Item></Col>
+                    </Row>
+                    <Divider>InMobi</Divider>
+                    <Row gutter={12}>
+                      <Col xs={24} md={8}><Form.Item name="inmobi_enabled" label="InMobi Enabled" valuePropName="checked"><Switch /></Form.Item></Col>
+                      <Col xs={24} md={16}><Form.Item name="inmobi_account_id" label="InMobi Account ID"><Input placeholder="Account ID" /></Form.Item></Col>
+                      <Col xs={24} md={8}><Form.Item name="inmobi_banner_placement" label="Banner Placement ID"><Input /></Form.Item></Col>
+                      <Col xs={24} md={8}><Form.Item name="inmobi_interstitial_placement" label="Interstitial Placement ID"><Input /></Form.Item></Col>
+                      <Col xs={24} md={8}><Form.Item name="inmobi_rewarded_placement" label="Rewarded Placement ID"><Input /></Form.Item></Col>
+                    </Row>
+                    <Divider>Mediation / Revenue Optimization</Divider>
+                    <Row gutter={12}>
+                      <Col xs={24} md={12}><Form.Item name="ad_mediation_mode" label="Mediation Mode"><Input placeholder="BIDDING / WATERFALL / PRIORITY" /></Form.Item></Col>
+                      <Col xs={24} md={12}><Form.Item name="ad_network_priority" label="Network Priority (comma-separated)"><Input placeholder="admob,meta,inmobi" /></Form.Item></Col>
+                    </Row>
+                    <Alert style={{marginBottom:12}} type="warning" showIcon message="Real bidding/mediation requires mobile SDK mediation setup (AdMob Mediation/Bidding adapters for Meta & InMobi). This config controls which networks are active and preferred; the app must honor it." />
+                    <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={saveAdSettings}>Save Ad Settings</Button>
+                  </Form>
+                </Card>
+                <Divider style={{ margin: "8px 0" }} />
+                <Card title="Ad Campaigns" size="small">
+                  <Table
+                    rowKey="id"
+                    loading={loading}
+                    dataSource={ads}
+                    columns={[
+                      { title: "Campaign", dataIndex: "campaignName", render: (v, r) => v || r.name },
+                      { title: "Provider", dataIndex: "provider", render: (v) => v || "—" },
+                      { title: "Impressions", dataIndex: "impressionsCount", render: (v, r) => v ?? r.impressionsDelivered ?? 0 },
+                      { title: "Clicks", dataIndex: "clicksCount", render: (v) => v ?? 0 },
+                      { title: "Status", dataIndex: "status", render: (v) => <Tag color={v === "ACTIVE" ? "green" : "default"}>{v || "ACTIVE"}</Tag> },
+                    ]}
+                  />
+                </Card>
+              </Space>
             ),
           },
           {
             key: "producers",
             label: `Producers (${producers.length})`,
-            children: (
-              <Table
-                rowKey="id"
-                loading={loading}
-                dataSource={producers}
-                columns={[
-                  { title: "Producer / Studio", dataIndex: "companyName", render: (v, r) => v || r.name || r.email },
-                  { title: "Email", dataIndex: "email" },
-                  { title: "KYC", dataIndex: "kycStatus", render: (v) => <Tag>{v || "PENDING"}</Tag> },
-                  { title: "Status", dataIndex: "status", render: (v) => <Tag color={v === "APPROVED" ? "green" : v === "REJECTED" ? "red" : "orange"}>{v || "PENDING"}</Tag> },
-                  {
-                    title: "Action",
-                    render: (_, r) => (
-                      <Space>
-                        <Button size="small" type="primary" icon={<CheckOutlined />} onClick={async () => { await apiPost(`/admin/producers/${r.id}/approve`, {}); message.success("Producer approved"); load(); }}>Approve</Button>
-                        <Button size="small" danger icon={<CloseOutlined />} onClick={async () => { await apiPost(`/admin/producers/${r.id}/reject`, { reason: "Incomplete KYC" }); message.info("Producer rejected"); load(); }}>Reject</Button>
-                      </Space>
-                    ),
-                  },
-                ]}
-              />
-            ),
+            children: producerTable,
           },
           {
             key: "agents",

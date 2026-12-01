@@ -235,6 +235,24 @@ class MaxxRepository(
         sessionManager.clearSession()
     }
 
+    suspend fun registerDeviceToken(
+        fcmToken: String,
+        platform: String,
+        deviceId: String
+    ): ApiResult<Boolean> {
+        return try {
+            val res = api.registerDeviceToken(buildJsonObject {
+                put("fcmToken", fcmToken)
+                put("platform", platform)
+                put("deviceId", deviceId)
+            })
+            checkEnvelopeError(res)?.let { return ApiResult.Error(it) }
+            ApiResult.Success(true)
+        } catch (e: Throwable) {
+            extractError(e)
+        }
+    }
+
     // ── Home Catalog (Cache-First Offline Resilience) ───────────────────────
     data class HomeData(
         val banners: List<CatalogItem>,

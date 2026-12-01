@@ -6,9 +6,10 @@ import { apiUpload, getToken } from "../providers/api";
 interface MediaUploadProps {
   value?: string;
   onChange?: (url: string) => void;
-  type?: "image" | "video";
+  type?: "image" | "video" | "file";
   folder?: string;
   placeholder?: string;
+  accept?: string;
 }
 
 export const MediaUpload: React.FC<MediaUploadProps> = ({
@@ -17,6 +18,7 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
   type = "image",
   folder = "posters",
   placeholder = "Paste URL or upload / import from Google Drive",
+  accept,
 }) => {
   const [uploading, setUploading] = useState(false);
   const [driveOpen, setDriveOpen] = useState(false);
@@ -118,8 +120,28 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
           message.success(`Streaming ${file.name} to Bunny Stream`);
           setDriveOpen(false);
         } else if (data?.jobId) {
-          message.success(`Started Drive -> Bunny Stream job (${data.jobId})`);
+          message.loading({ content: `Streaming ${file.name} from Drive to Bunny...`, key: data.jobId, duration: 0 });
           setDriveOpen(false);
+          const jobId = data.jobId;
+          for (let i = 0; i < 120; i++) {
+            await new Promise((r) => setTimeout(r, 3000));
+            try {
+              const jRes = await fetch(`/api/jobs/${jobId}`);
+              const jData = await jRes.json();
+              const hls = jData?.hlsUrl || jData?.hls_url || jData?.videoMetadata?.hlsUrl || jData?.videoMetadata?.HLSURL;
+              const status = String(jData?.status || "").toLowerCase();
+              if (hls || status === "completed") {
+                if (hls) onChange?.(hls);
+                message.success({ content: `Stream ready: ${file.name}`, key: jobId });
+                return;
+              }
+              if (status === "failed" || jData?.error) {
+                message.error({ content: jData?.error || "Drive stream failed", key: jobId });
+                return;
+              }
+            } catch { /* keep polling */ }
+          }
+          message.warning({ content: "Stream is still processing. Check job status later.", key: jobId });
         } else {
           message.error(data?.error || "Video import failed");
         }
@@ -143,7 +165,7 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
         <Button loading={uploading} icon={<UploadOutlined />} onClick={() => {
           const inp = document.createElement("input");
           inp.type = "file";
-          inp.accept = type === "video" ? "video/*" : "image/*";
+          inp.accept = accept || (type === "video" ? "video/*" : type === "image" ? "image/*" : "*/*");
           inp.onchange = () => {
             if (inp.files?.[0]) handleDirectUpload(inp.files[0]);
           };

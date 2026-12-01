@@ -1,45 +1,49 @@
 name: maxxpixels
 
-x-go-common: &go-common
-  image: maxxpixels-go-services:prod
-  restart: unless-stopped
-  extra_hosts:
-    - "host.docker.internal:host-gateway"
-  env_file:
-    - .env
-  networks:
-    - maxx-net
-
 services:
-  # ============================================================================
-  # Redis (runs inside Docker; PostgreSQL runs on the VPS host outside Docker)
-  # ============================================================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: maxx-postgres-local
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-maxxpixels_ott}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localdevpassword}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d maxxpixels_ott"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - maxx-net
+
   redis:
     image: redis:7-alpine
     container_name: maxx-redis
     restart: unless-stopped
-    command: >
-      redis-server
-      --appendonly yes
-      --maxmemory 512mb
-      --maxmemory-policy allkeys-lru
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 3s
-      retries: 5
+      retries: 10
     networks:
       - maxx-net
 
-  # ============================================================================
-  # Confluent Kafka (KRaft mode — no ZooKeeper required)
-  # ============================================================================
+  # Optional Kafka (enable with: docker compose --profile kafka up -d)
   kafka:
     image: confluentinc/cp-kafka:7.7.1
     container_name: maxx-kafka
     restart: unless-stopped
+    profiles: ["kafka"]
     environment:
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
       KAFKA_NODE_ID: 1
@@ -67,297 +71,45 @@ services:
     networks:
       - maxx-net
 
-  # ============================================================================
-  # Go Microservices (shared Alpine image built once by identity-service)
-  # Connects to PostgreSQL on the VPS host via host.docker.internal:5432
-  # ============================================================================
-  identity-service:
-    <<: *go-common
-    build:
-      context: ./services/go-api
-      dockerfile: Dockerfile
-    entrypoint: ["/app/identity-service"]
-    container_name: maxx-identity
-    depends_on:
-      redis:
-        condition: service_healthy
-    environment:
-      PORT: 8081
-      GO_ENV: ${GO_ENV:-production}
-      DATABASE_URL: ${DATABASE_URL}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      JWT_SECRET: ${JWT_SECRET}
-      JWT_EXPIRATION_SECONDS: ${JWT_EXPIRATION_SECONDS:-86400}
-      JWT_REFRESH_EXPIRATION_SECONDS: ${JWT_REFRESH_EXPIRATION_SECONDS:-2592000}
-      SMS_PROVIDER: ${SMS_PROVIDER:-MSG91}
-      MSG91_AUTH_KEY: ${MSG91_AUTH_KEY:-}
-      MSG91_TEMPLATE_ID: ${MSG91_TEMPLATE_ID:-}
-      MSG91_SENDER_ID: ${MSG91_SENDER_ID:-MAXXPX}
-      RECAPTCHA_SECRET_KEY: ${RECAPTCHA_SECRET_KEY:-}
-
-  catalog-service:
-    <<: *go-common
-    entrypoint: ["/app/catalog-service"]
-    container_name: maxx-catalog
-    depends_on:
-      redis:
-        condition: service_healthy
-    environment:
-      PORT: 8082
-      GO_ENV: ${GO_ENV:-production}
-      DATABASE_URL: ${DATABASE_URL}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      JWT_SECRET: ${JWT_SECRET}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://api.maxxpixels.com}
-      BUNNY_STREAM_LIBRARY_ID: ${BUNNY_STREAM_LIBRARY_ID:-}
-      BUNNY_STREAM_API_KEY: ${BUNNY_STREAM_API_KEY:-}
-      BUNNY_STREAM_CDN_HOSTNAME: ${BUNNY_STREAM_CDN_HOSTNAME:-}
-      BUNNY_STREAM_TOKEN_AUTH_KEY: ${BUNNY_STREAM_TOKEN_AUTH_KEY:-}
-      BUNNY_STORAGE_ZONE_NAME: ${BUNNY_STORAGE_ZONE_NAME:-}
-      BUNNY_STORAGE_ZONE_PASSWORD: ${BUNNY_STORAGE_ZONE_PASSWORD:-}
-      BUNNY_STORAGE_ENDPOINT: ${BUNNY_STORAGE_ENDPOINT:-}
-      BUNNY_STORAGE_REGION: ${BUNNY_STORAGE_REGION:-}
-      BUNNY_PULL_ZONE_DOMAIN: ${BUNNY_PULL_ZONE_DOMAIN:-}
-      MEDIA_DIRECT_CDN: ${MEDIA_DIRECT_CDN:-false}
-    volumes:
-      - api_uploads:/app/uploads
-
-  streaming-service:
-    <<: *go-common
-    entrypoint: ["/app/streaming-service"]
-    container_name: maxx-streaming
-    depends_on:
-      redis:
-        condition: service_healthy
-    environment:
-      PORT: 8083
-      GO_ENV: ${GO_ENV:-production}
-      DATABASE_URL: ${DATABASE_URL}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      JWT_SECRET: ${JWT_SECRET}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://api.maxxpixels.com}
-      BUNNY_STREAM_CDN_HOSTNAME: ${BUNNY_STREAM_CDN_HOSTNAME:-}
-      BUNNY_STREAM_TOKEN_AUTH_KEY: ${BUNNY_STREAM_TOKEN_AUTH_KEY:-}
-
-  commerce-service:
-    <<: *go-common
-    entrypoint: ["/app/commerce-service"]
-    container_name: maxx-commerce
-    depends_on:
-      redis:
-        condition: service_healthy
-    environment:
-      PORT: 8084
-      GO_ENV: ${GO_ENV:-production}
-      DATABASE_URL: ${DATABASE_URL}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      JWT_SECRET: ${JWT_SECRET}
-      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
-      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
-      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
-
-  monetization-service:
-    <<: *go-common
-    entrypoint: ["/app/monetization-service"]
-    container_name: maxx-monetization
-    depends_on:
-      redis:
-        condition: service_healthy
-    environment:
-      PORT: 8085
-      GO_ENV: ${GO_ENV:-production}
-      DATABASE_URL: ${DATABASE_URL}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      JWT_SECRET: ${JWT_SECRET}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://api.maxxpixels.com}
-
-  platform-service:
-    <<: *go-common
-    entrypoint: ["/app/platform-service"]
-    container_name: maxx-platform
-    depends_on:
-      redis:
-        condition: service_healthy
-    environment:
-      PORT: 8086
-      GO_ENV: ${GO_ENV:-production}
-      DATABASE_URL: ${DATABASE_URL}
-      GAMES_DATABASE_URL: ${GAMES_DATABASE_URL:-}
-      EXTRA_BACKUP_DATABASE_URLS: ${EXTRA_BACKUP_DATABASE_URLS:-}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      JWT_SECRET: ${JWT_SECRET}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://api.maxxpixels.com}
-      MSG91_AUTH_KEY: ${MSG91_AUTH_KEY:-}
-      MSG91_TEMPLATE_ID: ${MSG91_TEMPLATE_ID:-}
-      MSG91_SENDER_ID: ${MSG91_SENDER_ID:-MAXXPX}
-      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
-      FCM_SERVICE_ACCOUNT_JSON: ${FCM_SERVICE_ACCOUNT_JSON:-}
-      FCM_SERVICE_ACCOUNT_PATH: ${FCM_SERVICE_ACCOUNT_PATH:-}
-      BUNNY_STORAGE_ZONE_NAME: ${BUNNY_STORAGE_ZONE_NAME:-}
-      BUNNY_STORAGE_ZONE_PASSWORD: ${BUNNY_STORAGE_ZONE_PASSWORD:-}
-      BUNNY_STORAGE_ENDPOINT: ${BUNNY_STORAGE_ENDPOINT:-}
-      BUNNY_STORAGE_REGION: ${BUNNY_STORAGE_REGION:-}
-      BUNNY_PULL_ZONE_DOMAIN: ${BUNNY_PULL_ZONE_DOMAIN:-}
-      DB_BACKUP_DIR: /app/backups
-      DB_BACKUP_BUNNY_PREFIX: ${DB_BACKUP_BUNNY_PREFIX:-db-backups}
-      DB_BACKUP_RETENTION_DAYS: ${DB_BACKUP_RETENTION_DAYS:-14}
-      GAMES_SERVICE_URL: http://games:8090
-    volumes:
-      - db_backups:/app/backups
-      - /etc/maxxpixels/fcm-service-account.json:/etc/maxxpixels/fcm-service-account.json:ro
-
-  worker-service:
-    <<: *go-common
-    entrypoint: ["/app/worker-service"]
-    container_name: maxx-worker
-    depends_on:
-      redis:
-        condition: service_healthy
-      kafka:
-        condition: service_healthy
-    environment:
-      PORT: 8087
-      GO_ENV: ${GO_ENV:-production}
-      DATABASE_URL: ${DATABASE_URL}
-      GAMES_DATABASE_URL: ${GAMES_DATABASE_URL:-}
-      EXTRA_BACKUP_DATABASE_URLS: ${EXTRA_BACKUP_DATABASE_URLS:-}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      JWT_SECRET: ${JWT_SECRET}
-      RESEND_API_KEY: ${RESEND_API_KEY:-}
-      EMAIL_FROM: ${EMAIL_FROM:-}
-      KAFKA_ENABLED: ${KAFKA_ENABLED:-true}
-      KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
-      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
-      FCM_SERVICE_ACCOUNT_JSON: ${FCM_SERVICE_ACCOUNT_JSON:-}
-      FCM_SERVICE_ACCOUNT_PATH: ${FCM_SERVICE_ACCOUNT_PATH:-}
-      BUNNY_STORAGE_ZONE_NAME: ${BUNNY_STORAGE_ZONE_NAME:-}
-      BUNNY_STORAGE_ZONE_PASSWORD: ${BUNNY_STORAGE_ZONE_PASSWORD:-}
-      BUNNY_STORAGE_ENDPOINT: ${BUNNY_STORAGE_ENDPOINT:-}
-      BUNNY_STORAGE_REGION: ${BUNNY_STORAGE_REGION:-}
-      BUNNY_PULL_ZONE_DOMAIN: ${BUNNY_PULL_ZONE_DOMAIN:-}
-      DB_BACKUP_ENABLED: ${DB_BACKUP_ENABLED:-true}
-      DB_BACKUP_DIR: /app/backups
-      DB_BACKUP_BUNNY_PREFIX: ${DB_BACKUP_BUNNY_PREFIX:-db-backups}
-      DB_BACKUP_RETENTION_DAYS: ${DB_BACKUP_RETENTION_DAYS:-14}
-      GAMES_SERVICE_URL: http://games:8090
-    volumes:
-      - db_backups:/app/backups
-      - /etc/maxxpixels/fcm-service-account.json:/etc/maxxpixels/fcm-service-account.json:ro
-
-  # ============================================================================
-  # API Gateway (Go — exposes REST + GraphQL on :8081)
-  # ============================================================================
+  # Go Monolith - replaces all microservices (identity, catalog, streaming,
+  # commerce, monetization, platform, worker, api-gateway)
   api:
-    <<: *go-common
-    entrypoint: ["/app/api-gateway"]
-    container_name: maxx-api
-    depends_on:
-      redis:
-        condition: service_healthy
-      identity-service:
-        condition: service_started
-      catalog-service:
-        condition: service_started
-      streaming-service:
-        condition: service_started
-      commerce-service:
-        condition: service_started
-      monetization-service:
-        condition: service_started
-      platform-service:
-        condition: service_started
+    build:
+      context: ./services/go-monolith
+      dockerfile: Dockerfile
+    container_name: maxx-monolith
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-localdevpassword}@postgres:5432/maxxpixels_ott
+      REDIS_URL: redis://redis:6379/0
+      GO_ENV: ${GO_ENV:-development}
+      PORT: "8081"
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3001,http://localhost:4200,http://127.0.0.1:3001,http://127.0.0.1:4200}
+      FCM_SERVICE_ACCOUNT_PATH: /app/google-services.json
+    volumes:
+      - ./services/go-monolith/credentials.json:/app/credentials.json:ro
+      - ./services/go-monolith/data:/app/data
+      - ./google-services.json:/app/google-services.json:ro
     ports:
       - "127.0.0.1:${API_PORT:-8081}:8081"
-    environment:
-      PORT: 8081
-      GO_ENV: ${GO_ENV:-production}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      JWT_SECRET: ${JWT_SECRET}
-      IDENTITY_SERVICE_URL: http://identity-service:8081
-      CATALOG_SERVICE_URL: http://catalog-service:8082
-      STREAMING_SERVICE_URL: http://streaming-service:8083
-      COMMERCE_SERVICE_URL: http://commerce-service:8084
-      MONETIZATION_SERVICE_URL: http://monetization-service:8085
-      PLATFORM_SERVICE_URL: http://platform-service:8086
-      GAMES_SERVICE_URL: http://games:8090
-      DISABLE_RATE_LIMIT: ${DISABLE_RATE_LIMIT:-false}
-      RATE_LIMIT_GENERAL_PER_MINUTE: ${RATE_LIMIT_GENERAL_PER_MINUTE:-600}
-      RATE_LIMIT_AUTH_PER_MINUTE: ${RATE_LIMIT_AUTH_PER_MINUTE:-30}
-      RATE_LIMIT_PAYMENT_PER_MINUTE: ${RATE_LIMIT_PAYMENT_PER_MINUTE:-30}
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://maxxpixels.com,https://www.maxxpixels.com,https://admin.maxxpixels.com,https://producer.maxxpixels.com}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/health >/dev/null 2>&1 || exit 1"]
       interval: 10s
-      timeout: 3s
+      timeout: 5s
       retries: 10
     networks:
       maxx-net:
         aliases:
           - api-gateway
+          - monolith
 
-  # ============================================================================
-  # Games & Coins Microservice (Go — connects to separate host games DB)
-  # ============================================================================
-  games:
-    <<: *go-common
-    entrypoint: ["/app/games-service"]
-    container_name: maxx-games
-    depends_on:
-      api:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:${GAMES_PORT:-8090}:8090"
-    environment:
-      GO_ENV: ${GO_ENV:-production}
-      GAMES_SERVICE_PORT: 8090
-      GAMES_DATABASE_URL: ${GAMES_DATABASE_URL}
-      MAIN_API_URL: http://api:8081
-      JWT_SECRET: ${JWT_SECRET}
-      PLAYFORFUN_TENANT_ID: ${PLAYFORFUN_TENANT_ID:-maxxpixels}
-      PLAYFORFUN_SECRET: ${PLAYFORFUN_SECRET:-}
-      PLAYER_TTL_SECONDS: ${PLAYER_TTL_SECONDS:-86400}
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://maxxpixels.com,https://www.maxxpixels.com}
-      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
-      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
-      RAZORPAY_WEBHOOK_SECRET: ${GAMES_RAZORPAY_WEBHOOK_SECRET:-${RAZORPAY_WEBHOOK_SECRET:-}}
-      RAZORPAY_CURRENCY: ${RAZORPAY_CURRENCY:-INR}
-      SUBSCRIPTION_GRANT_COINS: ${SUBSCRIPTION_GRANT_COINS:-1000}
-      SUBSCRIPTION_MONTHLY_COINS: ${SUBSCRIPTION_MONTHLY_COINS:-100}
-      COIN_PACKS: ${COIN_PACKS:-}
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8090/healthz >/dev/null 2>&1 || exit 1"]
-      interval: 10s
-      timeout: 3s
-      retries: 10
-    networks:
-      maxx-net:
-        aliases:
-          - games-service
-
-  # ============================================================================
-  # Google Drive -> Bunny Stream Pipeline (Go zero-disk streaming service)
-  # ============================================================================
-  media-streamer:
-    <<: *go-common
-    entrypoint: ["/app/media-streamer", "-server", "-port=8085"]
-    container_name: maxx-media-streamer
-    ports:
-      - "127.0.0.1:${STREAMER_PORT:-8085}:8085"
-    environment:
-      API_BACKEND_URL: http://api:8081
-      BUNNY_STREAM_LIBRARY_ID: ${BUNNY_STREAM_LIBRARY_ID:-}
-      BUNNY_STREAM_API_KEY: ${BUNNY_STREAM_API_KEY:-}
-      BUNNY_STREAM_CDN_HOSTNAME: ${BUNNY_STREAM_CDN_HOSTNAME:-}
-      GDRIVE_TOKEN_PATH: /app/data/token.json
-      GDRIVE_CREDENTIALS_PATH: /app/credentials.json
-      GDRIVE_REDIRECT_URI: ${GDRIVE_REDIRECT_URI:-}
-    volumes:
-      - ./services/media-streamer/credentials.json:/app/credentials.json:ro
-      - streamer_data:/app/data
-
-  # ============================================================================
-  # Web Frontend (Next.js 14 standalone — REST + Go GraphQL)
-  # ============================================================================
   web:
     build:
       context: ./apps/web
@@ -391,9 +143,6 @@ services:
     networks:
       - maxx-net
 
-  # ============================================================================
-  # Admin & Producer Console (React + Refine + Ant Design 6 + Nginx)
-  # ============================================================================
   admin:
     build:
       context: ./apps/admin-refine
@@ -415,8 +164,6 @@ networks:
     driver: bridge
 
 volumes:
+  postgres_data:
   redis_data:
   kafka_data:
-  api_uploads:
-  db_backups:
-  streamer_data:

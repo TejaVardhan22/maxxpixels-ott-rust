@@ -36,7 +36,7 @@ import {
 } from "@ant-design/icons";
 import { apiGet, apiPost, apiPut, apiDelete, extractArray } from "../../providers/api";
 import { MediaUpload } from "../../components/MediaUpload";
-import { CalendarDatePicker, TimerPicker } from "../../components/DateTimePickers";
+import { CalendarDatePicker, CalendarDateTimePicker, TimerPicker } from "../../components/DateTimePickers";
 
 const { Title, Text } = Typography;
 
@@ -77,6 +77,7 @@ export const SeriesPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
   const watchedMonetization = Form.useWatch("monetization", form) || "SVOD";
+  const watchedStatus = Form.useWatch("status", form) || "PUBLISHED";
   const watchedPoster = Form.useWatch("posterUrl", form) || "";
   const watchedBanner = Form.useWatch("bannerUrl", form) || "";
 
@@ -177,6 +178,16 @@ export const SeriesPage: React.FC = () => {
   };
 
   const handleSaveSeries = async (values: any) => {
+    if (values.status === "SCHEDULED" && !values.scheduledPublishAt) {
+      message.warning("Pick a Schedule Publish Date & Time");
+      return;
+    }
+    const sched = values.scheduledPublishAt ? new Date(values.scheduledPublishAt) : null;
+    const expires = values.expiresAt ? new Date(values.expiresAt) : null;
+    if (sched && isNaN(sched.getTime())) { message.error("Invalid Schedule Publish Date & Time"); return; }
+    if (values.status === "SCHEDULED" && sched && sched.getTime() <= Date.now()) { message.error("Schedule Publish Date & Time must be in the future"); return; }
+    if (expires && isNaN(expires.getTime())) { message.error("Invalid Auto-Expire / License End date"); return; }
+    if (expires && sched && expires.getTime() <= sched.getTime()) { message.error("Auto-Expire / License End must be after Publish Date & Time"); return; }
     setSaving(true);
     try {
       const payload = {
@@ -491,7 +502,7 @@ export const SeriesPage: React.FC = () => {
 
           <Row gutter={16}>
             <Col xs={24} md={12}>
-              <Form.Item name="language" label="Original Language">
+              <Form.Item name="language" label="Original Language" rules={[{ required: true, message: "Language is required" }]}>
                 <Select
                   showSearch
                   allowClear
@@ -506,17 +517,17 @@ export const SeriesPage: React.FC = () => {
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
-              <Form.Item name="categories" label="Categories">
+              <Form.Item name="categories" label="Categories" rules={[{ required: true, message: "Select at least one category" }]}>
                 <Select mode="tags" options={categories.map((c) => ({ value: c, label: c }))} placeholder="Select categories" />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
-              <Form.Item name="genres" label="Genres">
+              <Form.Item name="genres" label="Genres" rules={[{ required: true, message: "Select at least one genre" }]}>
                 <Select mode="tags" options={genres.map((g) => ({ value: g, label: g }))} placeholder="Select genres" />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
-              <Form.Item name="producer" label="Producer / Production House">
+              <Form.Item name="producer" label="Producer / Production House" rules={[{ required: true, message: "Producer is required" }]}>
                 <Select allowClear showSearch options={producers.map((p) => ({ value: p, label: p }))} placeholder="Select producer" />
               </Form.Item>
             </Col>
@@ -551,19 +562,33 @@ export const SeriesPage: React.FC = () => {
               </Col>
             )}
           </Row>
+          {watchedStatus === "SCHEDULED" && (
+            <Row gutter={16}>
+              <Col xs={24} md={12}>
+                <Form.Item name="scheduledPublishAt" label="Publish Date & Time *" rules={[{ required: true, message: "Schedule time required" }]}>
+                  <CalendarDateTimePicker placeholder="Pick publish date & time" />
+                </Form.Item>
+              </Col>
+              <Col xs={24} md={12}>
+                <Form.Item name="expiresAt" label="Auto-Expire / License End (Optional)">
+                  <CalendarDateTimePicker placeholder="Pick expiry date & time" />
+                </Form.Item>
+              </Col>
+            </Row>
+          )}
 
-          <Form.Item name="description" label="Synopsis / Description">
+          <Form.Item name="description" label="Synopsis / Description" rules={[{ required: true, message: "Description is required" }]}>
             <Input.TextArea rows={3} placeholder="Series storyline..." />
           </Form.Item>
 
           <Divider>Artwork &amp; Trailer (Bunny Storage / Bunny Stream / Google Drive)</Divider>
 
-          <Form.Item name="posterUrl" label="Vertical Poster (2:3 Ratio)">
+          <Form.Item name="posterUrl" label="Vertical Poster (2:3 Ratio)" rules={[{ required: true, message: "Poster is required" }]}>
             <MediaUpload type="image" folder="posters" />
           </Form.Item>
           {watchedPoster && <Image src={watchedPoster} width={90} height={125} style={{ objectFit: "cover", borderRadius: 6, marginBottom: 12 }} />}
 
-          <Form.Item name="bannerUrl" label="Landscape Banner (16:9 Ratio)">
+          <Form.Item name="bannerUrl" label="Landscape Banner (16:9 Ratio)" rules={[{ required: true, message: "Banner is required" }]}>
             <MediaUpload type="image" folder="banners" />
           </Form.Item>
           {watchedBanner && <Image src={watchedBanner} width={220} height={124} style={{ objectFit: "cover", borderRadius: 6, marginBottom: 12 }} />}
@@ -778,18 +803,18 @@ export const SeriesPage: React.FC = () => {
             <MediaUpload type="video" folder="episodes" placeholder="Upload video, import from Drive, or paste .m3u8 URL" />
           </Form.Item>
 
-          <Form.Item name="thumbnailUrl" label="Episode Thumbnail / Still (16:9 Image)">
+          <Form.Item name="thumbnailUrl" label="Episode Thumbnail / Still (16:9 Image)" rules={[{ required: true, message: "Thumbnail is required" }]}>
             <MediaUpload type="image" folder="posters" />
           </Form.Item>
 
           <Row gutter={12}>
             <Col span={8}>
-              <Form.Item name="durationTime" label="Duration (HH:MM:SS)">
+              <Form.Item name="durationTime" label="Duration (HH:MM:SS)" rules={[{ required: true, message: "Duration is required" }]}>
                 <TimerPicker placeholder="00:42:00" />
               </Form.Item>
             </Col>
             <Col span={8}>
-              <Form.Item name="releaseDate" label="Release Date">
+              <Form.Item name="releaseDate" label="Release Date" rules={[{ required: true, message: "Release date is required" }]}>
                 <CalendarDatePicker placeholder="Select date" />
               </Form.Item>
             </Col>
@@ -802,7 +827,7 @@ export const SeriesPage: React.FC = () => {
 
           <Row gutter={12}>
             <Col span={12}>
-              <Form.Item name="accessType" label="Access">
+              <Form.Item name="accessType" label="Access" rules={[{ required: true, message: "Access type is required" }]}>
                 <Select options={["SVOD", "AVOD", "FREE"].map((v) => ({ value: v, label: v }))} />
               </Form.Item>
             </Col>
@@ -813,7 +838,7 @@ export const SeriesPage: React.FC = () => {
             </Col>
           </Row>
 
-          <Form.Item name="description" label="Episode Synopsis">
+          <Form.Item name="description" label="Episode Synopsis" rules={[{ required: true, message: "Episode synopsis is required" }]}>
             <Input.TextArea rows={2} placeholder="Short episode summary..." />
           </Form.Item>
         </Form>

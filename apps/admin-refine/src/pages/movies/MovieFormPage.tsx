@@ -394,8 +394,8 @@ export const MovieFormPage: React.FC = () => {
         audioTracks: Array.isArray(getField("audioTracks")) ? getField("audioTracks") : [],
         description: String(getField("description", "synopsis") || ""),
         posterUrl: String(getField("posterUrl", "poster_url", "thumbnailUrl") || ""),
-        bannerUrl: String(getField("bannerUrl", "banner_url", "landscapeUrl", "backdropUrl") || ""),
-        logoImageUrl: String(getField("logoImageUrl", "logo_url") || ""),
+        bannerUrl: String(getField("bannerUrl", "banner_url", "landscapeImageUrl", "landscape_image_url", "landscapeUrl", "backdropUrl", "bannerImageUrl", "banner_image_url") || ""),
+        logoImageUrl: String(getField("logoImageUrl", "logo_image_url", "logoUrl", "logo_url") || ""),
         contentWarnings: Array.isArray(getField("contentWarnings")) ? getField("contentWarnings") : [],
         qualityBadges: Array.isArray(getField("qualityBadges")) ? getField("qualityBadges") : [],
         monetization: String(getField("monetization", "accessType") || "SVOD"),
@@ -541,8 +541,9 @@ export const MovieFormPage: React.FC = () => {
     try {
       const res = await fetch("/api/gdrive/auth-url");
       const json = await res.json();
-      if (json?.url) {
-        window.open(json.url, "_blank", "noopener,noreferrer");
+      const authUrl = json?.authUrl || json?.url;
+      if (authUrl) {
+        window.open(authUrl, "_blank", "noopener,noreferrer");
         message.info("Complete Google Drive sign-in in the opened tab, then click Browse.");
       } else {
         message.error(json?.error || "Could not get Google Drive auth URL");
@@ -654,6 +655,28 @@ export const MovieFormPage: React.FC = () => {
       const values = await form.validateFields();
       if (status === "SCHEDULED" && !values.scheduledPublishAt) {
         message.warning("Pick a Schedule Auto-Publish Date & Time in Section 01");
+        scrollToSection("sec-1", 1);
+        return;
+      }
+      const sched = values.scheduledPublishAt ? new Date(values.scheduledPublishAt) : null;
+      const expires = values.expiresAt ? new Date(values.expiresAt) : null;
+      if (sched && isNaN(sched.getTime())) {
+        message.error("Invalid Schedule Publish Date & Time");
+        scrollToSection("sec-1", 1);
+        return;
+      }
+      if (status === "SCHEDULED" && sched && sched.getTime() <= Date.now()) {
+        message.error("Schedule Publish Date & Time must be in the future");
+        scrollToSection("sec-1", 1);
+        return;
+      }
+      if (expires && isNaN(expires.getTime())) {
+        message.error("Invalid Auto-Expire / License End date");
+        scrollToSection("sec-1", 1);
+        return;
+      }
+      if (expires && sched && expires.getTime() <= sched.getTime()) {
+        message.error("Auto-Expire / License End must be after Publish Date & Time");
         scrollToSection("sec-1", 1);
         return;
       }
@@ -1144,7 +1167,7 @@ export const MovieFormPage: React.FC = () => {
                     </Col>
                     <Col xs={20} md={15}>
                       <Form.Item {...rest} name={[name, "fileUrl"]} style={{ marginBottom: 0 }}>
-                        <Input placeholder="Subtitle .vtt / .srt URL" />
+                        <MediaUpload type="file" folder="subtitles" accept=".vtt,.srt,text/vtt,application/x-subrip,text/plain" placeholder="Upload .vtt/.srt or paste URL" />
                       </Form.Item>
                     </Col>
                     <Col xs={4} md={2}>
@@ -1172,7 +1195,7 @@ export const MovieFormPage: React.FC = () => {
                     </Col>
                     <Col xs={20} md={15}>
                       <Form.Item {...rest} name={[name, "url"]} style={{ marginBottom: 0 }}>
-                        <Input placeholder="Dubbed HLS (.m3u8) / Audio File URL" />
+                        <MediaUpload type="file" folder="audio-tracks" accept="audio/*,video/*,.m3u8,.mp3,.aac,.m4a,.wav,.mp4" placeholder="Upload dubbed audio/video or paste URL" />
                       </Form.Item>
                     </Col>
                     <Col xs={4} md={2}>

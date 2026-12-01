@@ -67,17 +67,11 @@ export function consumePendingPlayback(): PendingPlayback | null {
   const pendingRaw = sessionStorage.getItem(PENDING_PLAYBACK_KEY);
   sessionStorage.removeItem(PENDING_PLAYBACK_KEY);
   const pending = readStoredPlayback(pendingRaw, HANDOFF_TTL_MS);
-  if (pending) {
-    _consumedHandoff = pending;
-    return pending;
-  }
-
-  const last = readStoredPlayback(localStorage.getItem(LAST_PLAYBACK_KEY), LAST_PLAYBACK_TTL_MS);
-  if (!last) {
-    localStorage.removeItem(LAST_PLAYBACK_KEY);
-  }
-  _consumedHandoff = last;
-  return last;
+  // Only use explicit handoff for the current navigation.
+  // Do NOT fall back to LAST_PLAYBACK_KEY here: it can belong to a different
+  // title and causes wrong content/URL to play on unrelated watch pages.
+  _consumedHandoff = pending;
+  return pending;
 }
 
 export function clearPendingPlayback(): void {

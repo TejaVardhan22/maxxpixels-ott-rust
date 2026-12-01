@@ -251,7 +251,7 @@ function loadRazorpay(): Promise<boolean> {
       const amountInPaise = Math.round(orderAmountINR * 100);
 
       // If order is 100% free / discounted or already marked SUCCESS by backend
-      if (price <= 0 || orderAmountINR <= 0 || order?.status === 'SUCCESS' || order?.provider === 'COUPON_100_PERCENT') {
+      if (price <= 0 || orderAmountINR <= 0 || Number(order?.amountInRupees ?? 1) <= 0 || order?.isFree === true || order?.status === 'SUCCESS' || order?.provider === 'COUPON_100_PERCENT') {
         try {
           await verifyPayment.mutateAsync({
             user_id: userId,

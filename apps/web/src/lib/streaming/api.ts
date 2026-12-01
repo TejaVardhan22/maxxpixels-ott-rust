@@ -260,11 +260,12 @@ export async function fetchStreamHome(ctx: SessionContext = guest): Promise<{ fe
 
   const heroTitles: StreamTitle[] = (home.banners ?? []).map((b) => {
     if (b.content) return mapContentSummaryToStreamTitle(b.content);
+    const contentId = (b as any).contentId ?? (b as any).content_id ?? b.video_id ?? b.id;
     return mapContentSummaryToStreamTitle({
-      id: b.video_id ?? b.id,
+      id: contentId,
       title: b.title ?? b.name ?? 'Featured',
-      posterUrl: b.imageUrl ?? b.image,
-      landscapeImageUrl: b.imageUrl ?? b.image,
+      posterUrl: b.imageUrl ?? b.image ?? (b as any).image_url,
+      landscapeImageUrl: b.imageUrl ?? b.image ?? (b as any).image_url ?? (b as any).landscape_image_url,
       video_type: b.video_type ?? 1,
       type_id: b.type_id ?? 1,
     });

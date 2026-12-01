@@ -424,10 +424,17 @@ function ContentDetailInner({
           showAds,
           vastTagUrl,
         });
+        router.push(getWatchUrl(content as any, undefined, resumeAt));
+        return;
       }
-      router.push(getWatchUrl(content as any, undefined, resumeAt));
-    } catch {
-      router.push(getWatchUrl(content as any, undefined, resumeAt));
+      setPlaybackError('This title is not available for streaming yet. Please check back later.');
+    } catch (e: any) {
+      const msg = String(e?.message || '');
+      setPlaybackError(
+        msg && !/no playable stream/i.test(msg)
+          ? msg
+          : 'This title is not available for streaming yet. Please check back later.',
+      );
     }
   };
 
@@ -455,6 +462,10 @@ function ContentDetailInner({
         episodeId: eid,
         contentId: Number(content.id) || undefined,
       });
+      if (!pb?.streamUrl) {
+        setPlaybackError('This episode is not available for streaming yet. Please check back later.');
+        return;
+      }
       setPendingPlayback({
         kind: pb.kind,
         url: pb.streamUrl,
@@ -471,8 +482,13 @@ function ContentDetailInner({
         vastTagUrl: pb.vastTagUrl,
       });
       router.push(getWatchUrl(content as any, eid));
-    } catch {
-      router.push(getWatchUrl(content as any, eid));
+    } catch (e: any) {
+      const msg = String(e?.message || '');
+      setPlaybackError(
+        msg && !/no playable stream/i.test(msg)
+          ? msg
+          : 'This episode is not available for streaming yet. Please check back later.',
+      );
     }
   };
 

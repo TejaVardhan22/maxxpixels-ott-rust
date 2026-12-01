@@ -9,7 +9,9 @@ import com.maxxpixels.data.local.SessionManager
 import com.maxxpixels.data.network.ApiClientFactory
 import com.maxxpixels.data.network.NetworkMonitor
 import com.maxxpixels.data.repository.MaxxRepository
+import dagger.hilt.android.HiltAndroidApp
 
+@HiltAndroidApp
 class MaxxPixelsApplication : Application(), ImageLoaderFactory {
     lateinit var sessionManager: SessionManager
         private set

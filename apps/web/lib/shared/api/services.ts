@@ -393,6 +393,7 @@ export const paymentApi = {
     });
     const json = (await res.json()) as {
       success?: boolean;
+      status?: string | number;
       data?: number | { discountAmount?: number; discount_amount?: number };
       result?: number | { discountAmount?: number; discount_amount?: number };
       message?: string;
@@ -402,7 +403,8 @@ export const paymentApi = {
       typeof payload === 'number'
         ? payload
         : Number(payload?.discountAmount ?? payload?.discount_amount ?? NaN);
-    if (!res.ok || !json.success || !Number.isFinite(discountAmount)) {
+    const okFlag = json.success === true || json.status === 'ok' || json.status === 200 || res.ok;
+    if (!res.ok || !okFlag || !Number.isFinite(discountAmount)) {
       throw new Error(json.message ?? 'Invalid coupon code');
     }
     return {

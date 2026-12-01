@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -891,7 +892,8 @@ private fun RnMainTabsShell(
             }
         }
 
-        // OTT-Style Fixed-Slot Floating Cinema Navbar with Smooth Sliding Golden Highlight
+        // Netflix/Hotstar-style Animated Pill Navbar
+        // Active tab: white pill with icon + label; inactive tabs: dimmed icons only
         val tabs = listOf(
             Triple("Home", Icons.Rounded.Home, 0),
             Triple("Search", Icons.Rounded.Search, 1),
@@ -905,108 +907,100 @@ private fun RnMainTabsShell(
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
+            // Outer frosted capsule container
             Surface(
-                color = MaxxColors.FloatingDockBg,
-                shape = RoundedCornerShape(28.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                shadowElevation = 20.dp,
+                color = MaxxColors.SurfaceDark.copy(alpha = 0.92f),
+                shape = RoundedCornerShape(30.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                shadowElevation = 16.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp)
+                    .height(70.dp)
             ) {
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
                 ) {
-                    val slotWidth = maxWidth / tabs.size
-                    val indicatorOffset by animateDpAsState(
-                        targetValue = slotWidth * selectedTab,
+                    val padding: Dp = 16.dp
+                    val availableWidth: Dp = maxWidth - padding * 2
+                    val tabWidthDp: Dp = availableWidth * (1f / tabs.size)
+
+                    // Active pill position (slides between tabs)
+                    val pillX by animateDpAsState(
+                        targetValue = tabWidthDp * selectedTab.toFloat(),
                         animationSpec = spring(
-                            dampingRatio = 0.78f,
-                            stiffness = Spring.StiffnessMediumLow
+                            dampingRatio = 0.8f,
+                            stiffness = 400f
                         ),
-                        label = "navIndicatorSlide"
+                        label = "navPillSlide"
                     )
 
-                    // Smoothly Gliding Golden Frosted Highlight Capsule behind fixed icons
+                    val pillWidthDp = tabWidthDp - 8.dp
+
+                    // Sliding white active pill
                     Box(
                         modifier = Modifier
-                            .offset(x = indicatorOffset)
-                            .width(slotWidth)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(MaxxColors.Primary.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.TopCenter
+                            .offset(x = pillX)
+                            .width(pillWidthDp.dp)
+                            .height(54.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color.White)
                     ) {
-                        // Crisp golden top accent bar (OTT signature glow)
-                        Box(
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .width(22.dp)
-                                .height(2.5.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(MaxxColors.Primary)
-                        )
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            tabs.forEachIndexed { index, (label, icon, _) ->
+                                if (index == selectedTab) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = label,
+                                            tint = MaxxColors.CinemaBlack,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = label,
+                                            color = MaxxColors.CinemaBlack,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
-                    // Fixed-Position Icon + Label Slots (never jump or shift horizontally)
+                    // Inactive tab icons (fixed slots, dimmed)
                     Row(
                         modifier = Modifier.fillMaxSize(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        tabs.forEach { (label, icon, idx) ->
-                            val active = selectedTab == idx
-                            val iconScale by animateFloatAsState(
-                                targetValue = if (active) 1.15f else 1.0f,
-                                animationSpec = spring(
-                                    dampingRatio = 0.55f,
-                                    stiffness = Spring.StiffnessMedium
-                                ),
-                                label = "navIconScale_$idx"
-                            )
-                            val iconTint by animateColorAsState(
-                                targetValue = if (active) MaxxColors.Primary else Color.White.copy(alpha = 0.58f),
-                                animationSpec = tween(200),
-                                label = "navIconTint_$idx"
-                            )
-                            val labelColor by animateColorAsState(
-                                targetValue = if (active) Color.White else Color.White.copy(alpha = 0.52f),
-                                animationSpec = tween(200),
-                                label = "navLabelColor_$idx"
-                            )
-
+                        tabs.forEachIndexed { index, (label, icon, _) ->
+                            val active = selectedTab == index
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null
-                                    ) { selectedTab = idx },
+                                    .clickable { selectedTab = index },
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = label,
-                                    tint = iconTint,
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .graphicsLayer {
-                                            scaleX = iconScale
-                                            scaleY = iconScale
-                                        }
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = label,
-                                    color = labelColor,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1
-                                )
+                                if (!active) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = label,
+                                        tint = Color.White.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }

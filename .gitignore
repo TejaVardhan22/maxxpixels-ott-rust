@@ -18,3 +18,17 @@ services/media-streamer/credentials.json
 # Firebase client config (contains API keys; do not commit)
 google-services.json
 apps/mobile/android/app/google-services.json
+services/go-monolith/data/token.json
+
+# Local secrets/backups/binaries (do not commit)
+.mobile.env
+*.mobile.env
+maxxpixels-full-backup-*.sql
+docker-compose.yml.backup
+apps/mobile/MaxxPixels-release-*.aab
+apps/mobile/MaxxPixels-release-*.apk
+apps/mobile/android/app/build 2/
+services/go-monolith/credentials.json
+services/go-monolith/main
+services/go-monolith/tmp/
+services/go-monolith/data/

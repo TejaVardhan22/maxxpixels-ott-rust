@@ -27,10 +27,15 @@ import HomeCmsPage from "./pages/cms/HomeCmsPage";
 import IntroVideoPage from "./pages/cms/IntroVideoPage";
 import LegalPagesPage from "./pages/cms/LegalPagesPage";
 import { UsersPage } from "./pages/users";
+
+import { ProducerLoginPage } from "./pages/producer/login";
+import ProducerDashboardPage from "./pages/producer/dashboard";
+
 import { PlansPage } from "./pages/commerce/PlansPage";
 import { PaymentsPage } from "./pages/commerce/PaymentsPage";
 import { CouponsPage } from "./pages/commerce/CouponsPage";
 import { AdsProducersPage } from "./pages/monetization/AdsProducersPage";
+import ProducerDetailPage from "./pages/monetization/ProducerDetailPage";
 import MarketingAgentsPage from "./pages/monetization/MarketingAgentsPage";
 import ProducerOnboardingPage from "./pages/monetization/ProducerOnboardingPage";
 import ProducerReviewsPage from "./pages/monetization/ProducerReviewsPage";
@@ -226,6 +231,8 @@ function App() {
             >
               <Routes>
                 <Route path="/login" element={<LoginPage />} />
+                <Route path="/producer/login" element={<ProducerLoginPage />} />
+                <Route path="/producer/dashboard" element={<ProducerDashboardPage />} />
                 <Route element={<MainLayout />}>
                   <Route index element={<Navigate to="/admin/dashboard" replace />} />
                   <Route path="dashboard" element={<DashboardPage />} />
@@ -257,9 +264,13 @@ function App() {
 
                   {/* Producers */}
                   <Route path="admin/producers" element={<AdsProducersPage defaultTab="producers" />} />
+                  <Route path="admin/producers/:id" element={<ProducerDetailPage />} />
                   <Route path="admin/producers/onboard" element={<ProducerOnboardingPage />} />
                   <Route path="admin/producers/onboarding" element={<ProducerOnboardingPage />} />
                   <Route path="admin/producer-reviews" element={<ProducerReviewsPage />} />
+
+                  {/* Producer Portal moved outside MainLayout */}
+
 
                   {/* Users & Commerce */}
                   <Route path="admin/users" element={<UsersPage />} />

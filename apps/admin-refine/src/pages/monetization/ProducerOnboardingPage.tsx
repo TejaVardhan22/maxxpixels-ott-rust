@@ -1,23 +1,46 @@
 import React, { useState } from "react";
 import { useNavigate } from "react-router";
 import {
-  Card,
-  Form,
-  Input,
-  InputNumber,
-  Select,
-  Button,
-  Row,
-  Col,
-  Space,
-  Alert,
-  Typography,
-  message,
+  Card, Form, Input, InputNumber, Select, Button, Row, Col, Space, Alert, Typography, message, Upload, Divider,
 } from "antd";
-import { ArrowLeftOutlined, CheckCircleOutlined, CopyOutlined } from "@ant-design/icons";
-import { apiPost } from "../../providers/api";
+import { ArrowLeftOutlined, CheckCircleOutlined, CopyOutlined, UploadOutlined } from "@ant-design/icons";
+import { apiPost, apiUpload } from "../../providers/api";
 
 const { Title, Text } = Typography;
+
+const uploadDoc = async (file: File, folder: string) => {
+  const res = await apiUpload(`/storage/upload?folder=${encodeURIComponent(folder)}`, file);
+  return res?.url || res?.fileUrl || res?.publicUrl || res?.path || res?.key || "";
+};
+
+const DocUpload: React.FC<{ value?: string; onChange?: (v: string) => void; folder: string; label: string }> = ({ value, onChange, folder, label }) => {
+  const [uploading, setUploading] = useState(false);
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={4}>
+      <Upload
+        showUploadList={false}
+        accept=".pdf,.jpg,.jpeg,.png,.webp"
+        customRequest={async ({ file, onSuccess, onError }) => {
+          try {
+            setUploading(true);
+            const url = await uploadDoc(file as File, folder);
+            onChange?.(url);
+            message.success(`${label} uploaded`);
+            onSuccess?.({ url } as any);
+          } catch (e: any) {
+            message.error(e?.message || `Failed to upload ${label}`);
+            onError?.(e);
+          } finally {
+            setUploading(false);
+          }
+        }}
+      >
+        <Button icon={<UploadOutlined />} loading={uploading}>Upload {label}</Button>
+      </Upload>
+      {value ? <a href={value} target="_blank" rel="noreferrer">View uploaded file</a> : <Text type="secondary" style={{ fontSize: 12 }}>No file uploaded</Text>}
+    </Space>
+  );
+};
 
 export const ProducerOnboardingPage: React.FC = () => {
   const navigate = useNavigate();
@@ -30,7 +53,7 @@ export const ProducerOnboardingPage: React.FC = () => {
     try {
       const res = await apiPost<any>("/admin/producers/onboard", values);
       setReceipt(res || values);
-      message.success("Studio onboarded & ROLE_PRODUCER credentials provisioned");
+      message.success("Producer onboarded successfully");
     } catch (e: any) {
       message.error(e.message || "Failed to onboard producer");
     } finally {
@@ -41,10 +64,8 @@ export const ProducerOnboardingPage: React.FC = () => {
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-        <Title level={3} style={{ margin: 0 }}>Producer Studio Onboarding Hub</Title>
-        <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/admin/producers")}>
-          Back to Producers Directory
-        </Button>
+        <Title level={3} style={{ margin: 0 }}>Producer Onboarding</Title>
+        <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/admin/producers")}>Back to Producers</Button>
       </div>
 
       {receipt && (
@@ -53,116 +74,121 @@ export const ProducerOnboardingPage: React.FC = () => {
           showIcon
           icon={<CheckCircleOutlined />}
           style={{ marginBottom: 16 }}
-          message={`Studio "${receipt.studioName || receipt.companyName}" Provisioned!`}
+          message={`Producer "${receipt.studioName || receipt.companyName || ""}" Onboarded`}
           description={
             <Space direction="vertical" size={4}>
-              <Text>Login Email: <strong>{receipt.contactEmail}</strong></Text>
+              <Text>Login Email: <strong>{receipt.contactEmail || "—"}</strong></Text>
               {receipt.loginPassword && (
                 <Space>
                   <Text>Provisioned Password: <code>{receipt.loginPassword}</code></Text>
-                  <Button
-                    size="small"
-                    icon={<CopyOutlined />}
-                    onClick={() => {
-                      navigator.clipboard?.writeText(receipt.loginPassword);
-                      message.success("Password copied");
-                    }}
-                  >
-                    Copy
-                  </Button>
+                  <Button size="small" icon={<CopyOutlined />} onClick={() => { navigator.clipboard?.writeText(receipt.loginPassword); message.success("Password copied"); }}>Copy</Button>
                 </Space>
               )}
-              <Text>Revenue Share: <strong>{receipt.defaultRevenueSharePercentage ?? receipt.revenueShare ?? 70}%</strong></Text>
+              <Text>Revenue Share: <strong>{receipt.defaultRevenueSharePercentage ?? 70}%</strong></Text>
             </Space>
           }
         />
       )}
 
       <Card>
-        <Form
-          form={form}
-          layout="vertical"
-          onFinish={onFinish}
-          initialValues={{ businessType: "PRIVATE_LIMITED", defaultRevenueSharePercentage: 70 }}
-        >
-          <Title level={5}>1. Studio Legal Identity</Title>
+        <Form form={form} layout="vertical" onFinish={onFinish} initialValues={{ defaultRevenueSharePercentage: 70 }}>
+          <Title level={5}>1. Producer / Studio Details</Title>
           <Row gutter={16}>
             <Col xs={24} md={12}>
-              <Form.Item name="studioName" label="Studio / Company Legal Name" rules={[{ required: true }]}>
-                <Input placeholder="Apex Digital Entertainment Pvt Ltd" />
+              <Form.Item name="studioName" label="Production House / Studio Name" rules={[{ required: true, message: "Production house name is required" }]}>
+                <Input placeholder="Apex Digital Entertainment" />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
-              <Form.Item name="studioRegistrationNumber" label="Registration / CIN Number" rules={[{ required: true }]}>
-                <Input placeholder="U74999TG2026PTC109283" />
+              <Form.Item name="producerName" label="Producer Name" rules={[{ required: true, message: "Producer name is required" }]}>
+                <Input placeholder="Producer full name" />
               </Form.Item>
             </Col>
-            <Col xs={24} md={8}>
-              <Form.Item name="businessType" label="Corporate Entity Type">
-                <Select
-                  options={[
-                    { value: "PRIVATE_LIMITED", label: "Private Limited (Pvt Ltd)" },
-                    { value: "LLP", label: "LLP" },
-                    { value: "PROPRIETORSHIP", label: "Sole Proprietorship" },
-                    { value: "STUDIO_PRODUCTION", label: "Independent Film Studio" },
-                    { value: "GLOBAL_DISTRIBUTOR", label: "International Distributor" },
-                  ]}
-                />
+            <Col xs={24} md={12}>
+              <Form.Item name="contactEmail" label="Producer Email" rules={[{ required: true, type: "email", message: "Valid email is required" }]}>
+                <Input placeholder="producer@studio.com" />
               </Form.Item>
             </Col>
-            <Col xs={24} md={8}>
-              <Form.Item name="contactEmail" label="Official Login Email" rules={[{ required: true, type: "email" }]}>
-                <Input placeholder="partner@studio.com" />
-              </Form.Item>
-            </Col>
-            <Col xs={24} md={8}>
-              <Form.Item name="contactPhone" label="Contact Phone" rules={[{ required: true }]}>
+            <Col xs={24} md={12}>
+              <Form.Item name="contactPhone" label="Mobile Number" rules={[{ required: true, message: "Mobile number is required" }]}>
                 <Input placeholder="+919876543210" />
               </Form.Item>
             </Col>
           </Row>
 
-          <Title level={5}>2. Revenue Share, Tax & Bank Settlement</Title>
+          <Divider />
+          <Title level={5}>2. KYC & Bank Details</Title>
           <Row gutter={16}>
-            <Col xs={24} md={6}>
-              <Form.Item name="defaultRevenueSharePercentage" label="Net Revenue Share (%)">
-                <InputNumber min={0} max={100} style={{ width: "100%" }} />
+            <Col xs={24} md={8}>
+              <Form.Item name="aadharNumber" label="Aadhaar Number">
+                <Input placeholder="12-digit Aadhaar number" maxLength={12} />
               </Form.Item>
             </Col>
-            <Col xs={24} md={6}>
+            <Col xs={24} md={8}>
               <Form.Item name="panNumber" label="PAN Number">
-                <Input placeholder="ABCDE1234F" />
+                <Input placeholder="ABCDE1234F" maxLength={10} />
               </Form.Item>
             </Col>
-            <Col xs={24} md={6}>
+            <Col xs={24} md={8}>
               <Form.Item name="gstNumber" label="GSTIN (optional)">
                 <Input placeholder="36ABCDE1234F1Z5" />
               </Form.Item>
             </Col>
-            <Col xs={24} md={6}>
+            <Col xs={24} md={8}>
               <Form.Item name="bankName" label="Bank Name">
                 <Input placeholder="HDFC Bank" />
               </Form.Item>
             </Col>
-            <Col xs={24} md={12}>
+            <Col xs={24} md={8}>
               <Form.Item name="bankAccountNumber" label="Bank Account Number">
-                <Input />
+                <Input placeholder="Account number" />
               </Form.Item>
             </Col>
-            <Col xs={24} md={12}>
+            <Col xs={24} md={8}>
               <Form.Item name="ifscCode" label="IFSC Code">
                 <Input placeholder="HDFC0001234" />
               </Form.Item>
             </Col>
           </Row>
 
+          <Divider />
+          <Title level={5}>3. Documents Upload</Title>
+          <Row gutter={16}>
+            <Col xs={24} md={12}>
+              <Form.Item name="aadharDocUrl" label="Aadhaar Document Upload">
+                <DocUpload folder="producer-kyc/aadhaar" label="Aadhaar" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="panDocUrl" label="PAN Document Upload">
+                <DocUpload folder="producer-kyc/pan" label="PAN" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="bankDocUrl" label="Bank Proof Upload (Cheque / Passbook)">
+                <DocUpload folder="producer-kyc/bank" label="Bank Proof" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="agreementUrl" label="Agreement Upload">
+                <DocUpload folder="producer-agreements" label="Agreement" />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          <Divider />
+          <Title level={5}>4. Revenue Share</Title>
+          <Row gutter={16}>
+            <Col xs={24} md={8}>
+              <Form.Item name="defaultRevenueSharePercentage" label="Net Revenue Share (%)" rules={[{ required: true, message: "Revenue share is required" }]}>
+                <InputNumber min={0} max={100} style={{ width: "100%" }} addonAfter="%" />
+              </Form.Item>
+            </Col>
+          </Row>
+
           <Space>
-            <Button type="primary" htmlType="submit" loading={saving}>
-              Provision Studio & Create Login
-            </Button>
-            <Button onClick={() => { form.resetFields(); setReceipt(null); }}>
-              Reset
-            </Button>
+            <Button type="primary" htmlType="submit" loading={saving}>Onboard Producer</Button>
+            <Button onClick={() => { form.resetFields(); setReceipt(null); }}>Reset</Button>
           </Space>
         </Form>
       </Card>

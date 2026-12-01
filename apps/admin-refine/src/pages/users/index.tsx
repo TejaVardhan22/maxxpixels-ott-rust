@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { Card, Tabs, Table, Button, Space, Tag, Input, Modal, Form, Popconfirm, message, Typography } from "antd";
-import { SearchOutlined, ReloadOutlined, KeyOutlined, StopOutlined, LaptopOutlined } from "@ant-design/icons";
+import { Card, Tabs, Table, Button, Space, Tag, Input, Modal, Form, Popconfirm, message, Typography, Drawer, Descriptions } from "antd";
+import { SearchOutlined, ReloadOutlined, KeyOutlined, StopOutlined, LaptopOutlined, EyeOutlined } from "@ant-design/icons";
 import { apiGet, apiPost, apiPut, extractArray } from "../../providers/api";
 
 export const UsersPage: React.FC = () => {
@@ -9,6 +9,7 @@ export const UsersPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [pwModal, setPwModal] = useState<any>(null);
+  const [viewUser, setViewUser] = useState<any>(null);
   const [form] = Form.useForm();
 
   const load = async () => {
@@ -16,7 +17,7 @@ export const UsersPage: React.FC = () => {
     try {
       const [u, d] = await Promise.all([
         apiGet(`/admin/users?size=100${search ? `&search=${encodeURIComponent(search)}` : ""}`),
-        apiGet("/admin/notifications/devices").catch(() => []),
+        apiGet("/admin/devices?size=100").catch(() => []),
       ]);
       setUsers(extractArray(u));
       setDevices(extractArray(d));
@@ -84,21 +85,25 @@ export const UsersPage: React.FC = () => {
                 pagination={{ pageSize: 15 }}
                 columns={[
                   { title: "ID", dataIndex: "id", width: 70 },
-                  { title: "User", dataIndex: "fullName", render: (v, r) => <div><strong>{v || r.name || "—"}</strong><div style={{ fontSize: 12, opacity: 0.7 }}>{r.email || r.phoneNumber}</div></div> },
-                  { title: "Roles", dataIndex: "roles", render: (roles) => (Array.isArray(roles) ? roles : []).map((rl: string) => <Tag key={rl} color="blue">{rl}</Tag>) },
+                  { title: "User", dataIndex: "fullName", render: (v, r) => <div><strong>{v || r.name || "—"}</strong><div style={{ fontSize: 12, opacity: 0.7 }}>{r.email || "—"}</div></div> },
+                  { title: "Mobile Number", dataIndex: "phoneNumber", render: (v, r) => v || r.phone || "—" },
                   { title: "Plan", dataIndex: "packageName", render: (v) => <Tag color="purple">{v || "Free"}</Tag> },
+                  { title: "Subscription", dataIndex: "subscriptionStatus", render: (v) => { const s=String(v||"").toUpperCase(); const color=s==="ACTIVE"?"green":s==="CANCELLED"||s==="EXPIRED"?"red":s?"orange":"default"; return <Tag color={color}>{s || "NONE"}</Tag>; } },
+                  { title: "AutoPay", dataIndex: "autoRenew", render: (v) => <Tag color={v ? "blue" : "default"}>{v ? "ON" : "OFF"}</Tag> },
+                  { title: "Payment Method", dataIndex: "lastPaymentMethod", render: (v) => v ? String(v).toUpperCase() : "—" },
                   { title: "Status", dataIndex: "status", render: (v) => <Tag color={v === "ACTIVE" ? "green" : "red"}>{v || "ACTIVE"}</Tag> },
                   {
                     title: "Actions",
-                    width: 240,
+                    width: 320,
                     render: (_, r) => (
-                      <Space>
+                      <Space wrap>
+                        <Button size="small" icon={<EyeOutlined />} onClick={() => setViewUser(r)}>View</Button>
                         <Button size="small" icon={<KeyOutlined />} onClick={() => setPwModal(r)}>Reset PW</Button>
                         <Popconfirm title="Revoke all devices & active streams?" onConfirm={() => handleRevokeDevices(r)}>
                           <Button size="small" icon={<LaptopOutlined />}>Logout All</Button>
                         </Popconfirm>
                         <Popconfirm title={`Set user ${r.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE"}?`} onConfirm={() => handleToggleStatus(r)}>
-                          <Button size="small" danger={r.status === "ACTIVE"} icon={<StopOutlined />} />
+                          <Button size="small" danger={r.status === "ACTIVE"} icon={<StopOutlined />}>{r.status === "ACTIVE" ? "Suspend" : "Activate"}</Button>
                         </Popconfirm>
                       </Space>
                     ),
@@ -118,16 +123,33 @@ export const UsersPage: React.FC = () => {
                 pagination={{ pageSize: 15 }}
                 columns={[
                   { title: "User ID", dataIndex: "userId", width: 90 },
-                  { title: "Device", dataIndex: "deviceName", render: (v, r) => v || r.deviceModel || r.deviceId },
-                  { title: "Type", dataIndex: "deviceType" },
-                  { title: "Active", dataIndex: "isActive", render: (v) => <Tag color={v !== false ? "green" : "default"}>{v !== false ? "ACTIVE" : "REVOKED"}</Tag> },
-                  { title: "Last Seen", dataIndex: "lastSeen" },
+                  { title: "Device", dataIndex: "deviceName", render: (v, r) => <div><strong>{v || r.deviceModel || r.deviceId || "—"}</strong><div style={{fontSize:12,opacity:0.7}}>{r.deviceModel || r.deviceId || ""}</div></div> },
+                  { title: "Type", dataIndex: "deviceType", render: (v, r) => v || r.platform || "—" },
+                  { title: "App Version", dataIndex: "appVersion", render: (v, r) => v || r.osVersion || "—" },
+                  { title: "Active", dataIndex: "isActive", render: (v) => <Tag color={v === true || v === "true" || v === 1 ? "green" : "default"}>{v === true || v === "true" || v === 1 ? "ACTIVE" : "REVOKED"}</Tag> },
+                  { title: "Last Seen", dataIndex: "lastSeen", render: (v, r) => { const raw = v || r.lastActiveAt || r.createdAt; if(!raw) return "—"; const d = new Date(raw); return isNaN(d.getTime()) ? String(raw) : d.toLocaleString(); } },
                 ]}
               />
             ),
           },
         ]}
       />
+      <Drawer title="User Details" open={Boolean(viewUser)} onClose={() => setViewUser(null)} width={520}>
+        {viewUser && (
+          <Descriptions size="small" column={1} bordered>
+            <Descriptions.Item label="ID">{viewUser.id}</Descriptions.Item>
+            <Descriptions.Item label="Name">{viewUser.fullName || viewUser.name || "—"}</Descriptions.Item>
+            <Descriptions.Item label="Email">{viewUser.email || "—"}</Descriptions.Item>
+            <Descriptions.Item label="Mobile">{viewUser.phoneNumber || viewUser.phone || "—"}</Descriptions.Item>
+            <Descriptions.Item label="Account Status">{viewUser.status || "—"}</Descriptions.Item>
+            <Descriptions.Item label="Plan">{viewUser.packageName || "Free"}</Descriptions.Item>
+            <Descriptions.Item label="Subscription Status">{String(viewUser.subscriptionStatus || "NONE").toUpperCase()}</Descriptions.Item>
+            <Descriptions.Item label="AutoPay / Auto-Renew">{viewUser.autoRenew ? "ON" : "OFF"}</Descriptions.Item>
+            <Descriptions.Item label="Last Payment Method">{viewUser.lastPaymentMethod ? String(viewUser.lastPaymentMethod).toUpperCase() : "—"}</Descriptions.Item>
+            <Descriptions.Item label="Created At">{viewUser.createdAt ? new Date(viewUser.createdAt).toLocaleString() : "—"}</Descriptions.Item>
+          </Descriptions>
+        )}
+      </Drawer>
       <Modal title={`Reset Password: ${pwModal?.email || pwModal?.id}`} open={Boolean(pwModal)} onCancel={() => setPwModal(null)} onOk={() => form.submit()}>
         <Form form={form} layout="vertical" onFinish={handleResetPw}>
           <Form.Item name="password" label="New Password" rules={[{ required: true, min: 6 }]}>

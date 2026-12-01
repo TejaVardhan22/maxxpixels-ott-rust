@@ -6,6 +6,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
+    id("com.google.dagger.hilt.android")
+    id("com.google.gms.google-services")
+    id("org.jetbrains.kotlin.kapt")
+    id("androidx.room")
 }
 
 val keyPropertiesFile = rootProject.file("key.properties")
@@ -91,6 +95,10 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    room {
+        schemaDirectory("$projectDir/schemas")
+    }
 }
 
 dependencies {
@@ -127,11 +135,37 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
+    // Media3 IMA Extension for pre/mid-roll VAST/IMA ads
+    // NOTE: media3-ima not available at 1.5.0; add when compatible version exists
+    // implementation("androidx.media3:media3-ima:$media3Version")
 
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 
     implementation("com.razorpay:checkout:1.6.41")
+
+    // Hilt DI
+    implementation("com.google.dagger:hilt-android:2.51.1")
+    kapt("com.google.dagger:hilt-android-compiler:2.51.1")
+
+    // Room DB (offline catalog cache, watchlist, continue watching, downloads)
+    val roomVersion = "2.6.1"
+    implementation("androidx.room:room-runtime:$roomVersion")
+    implementation("androidx.room:room-ktx:$roomVersion")
+    kapt("androidx.room:room-compiler:$roomVersion")
+
+    // WorkManager (offline write queue for playback/stop, watch/history, watchlist)
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
+
+    // Firebase Cloud Messaging
+    implementation(platform("com.google.firebase:firebase-bom:33.3.0"))
+    implementation("com.google.firebase:firebase-messaging-ktx")
+
+    // Google Mobile Ads (banner)
+    implementation("com.google.android.gms:play-services-ads:23.5.0")
+
+    // Lottie (splash brand reveal animations)
+    implementation("com.airbnb.android:lottie:6.3.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
