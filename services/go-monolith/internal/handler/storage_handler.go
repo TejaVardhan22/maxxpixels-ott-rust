@@ -260,7 +260,21 @@ func (h *StorageHandler) uploadToLocal(folder, filename string, data []byte) (st
 	if err := os.WriteFile(targetPath, data, 0644); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("/uploads/%s/%s", folder, filename), nil
+	relPath := fmt.Sprintf("/api/v1/uploads/%s/%s", encodePathSegments(folder), encodePathSegments(filename))
+	base := strings.TrimRight(strings.TrimSpace(os.Getenv("MEDIA_PUBLIC_BASE_URL")), "/")
+	if base == "" { base = strings.TrimRight(strings.TrimSpace(os.Getenv("API_PUBLIC_BASE_URL")), "/") }
+	if base == "" { base = strings.TrimRight(strings.TrimSpace(os.Getenv("APP_BASE_URL")), "/") }
+	if base == "" { base = strings.TrimRight(strings.TrimSpace(os.Getenv("CDN_DOMAIN")), "/") }
+	if base != "" {
+		if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") { base = "https://" + base }
+		return base + relPath, nil
+	}
+	env := strings.ToLower(strings.TrimSpace(os.Getenv("GO_ENV")))
+	if env == "" { env = strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV"))) }
+	if env == "production" || env == "prod" {
+		return "https://api.maxxpixels.com" + relPath, nil
+	}
+	return relPath, nil
 }
 
 // ServeBunnyFile proxies files from Bunny Storage through the API (reliable when pull zone is misconfigured).

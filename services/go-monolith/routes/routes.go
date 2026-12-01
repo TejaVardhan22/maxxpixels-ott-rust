@@ -1415,7 +1415,13 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 		if err != nil { http.Error(w, "failed to save file", 500); return }
 		defer out.Close()
 		if _, err := io.Copy(out, file); err != nil { http.Error(w, "failed to save file", 500); return }
-		avatarURL := "/api/v1/uploads/avatars/" + name
+		relAvatar := "/api/v1/uploads/avatars/" + name
+		base := strings.TrimRight(strings.TrimSpace(os.Getenv("MEDIA_PUBLIC_BASE_URL")), "/")
+		if base == "" { base = strings.TrimRight(strings.TrimSpace(os.Getenv("API_PUBLIC_BASE_URL")), "/") }
+		if base == "" { base = strings.TrimRight(strings.TrimSpace(os.Getenv("APP_BASE_URL")), "/") }
+		if base != "" && !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") { base = "https://" + base }
+		avatarURL := relAvatar
+		if base != "" { avatarURL = base + relAvatar } else if env := strings.ToLower(strings.TrimSpace(os.Getenv("GO_ENV"))); env == "production" || env == "prod" { avatarURL = "https://api.maxxpixels.com" + relAvatar }
 		c.DB.WithContext(r.Context()).Table("users").Where("id=?", uid).Updates(map[string]interface{}{"avatar_url": avatarURL, "updated_at": time.Now().UTC()})
 		w.Header().Set("Content-Type","application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]interface{}{"avatarUrl": avatarURL, "image": avatarURL}, "avatarUrl": avatarURL})
