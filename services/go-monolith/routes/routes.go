@@ -3669,7 +3669,20 @@ func adminProducersHandler(c *wire.Container) http.HandlerFunc {
 			var userID int64
 			c.DB.WithContext(ctx).Raw("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", email).Scan(&userID)
 			if userID == 0 {
-				c.DB.WithContext(ctx).Exec(`INSERT INTO users(email,password_hash,full_name,phone,status,created_at,updated_at) VALUES (?,?,?,?, 'ACTIVE',?,?)`, email, string(hash), producerName, phone, now, now)
+				userUUID := fmt.Sprintf("prod-%d-%d", now.UnixNano(), time.Now().UnixNano()%100000)
+				userRow := filterToTableColumns(c, "users", map[string]interface{}{
+					"uuid":          userUUID,
+					"email":         email,
+					"password_hash": string(hash),
+					"full_name":     producerName,
+					"phone":         nilIfEmpty(phone),
+					"status":        "ACTIVE",
+					"created_at":    now,
+					"updated_at":    now,
+				})
+				if err := c.DB.WithContext(ctx).Table("users").Create(userRow).Error; err != nil {
+					http.Error(w, "failed to create producer user: "+err.Error(), 500); return
+				}
 				c.DB.WithContext(ctx).Raw("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", email).Scan(&userID)
 			} else {
 				c.DB.WithContext(ctx).Exec("UPDATE users SET password_hash=?, full_name=COALESCE(NULLIF(?,''),full_name), phone=COALESCE(NULLIF(?,''),phone), updated_at=? WHERE id=?", string(hash), producerName, phone, now, userID)
@@ -3683,7 +3696,8 @@ func adminProducersHandler(c *wire.Container) http.HandlerFunc {
 
 			// upsert producer profile
 			profile := map[string]interface{}{
-				"user_id": userID, "company_name": studioName, "contact_person": producerName, "email": email, "phone": phone,
+				"user_id": userID, "company_name": studioName, "studio_name": studioName,
+				"contact_person": producerName, "email": email, "phone": phone,
 				"pan_number": pan, "aadhar_number": aadhar, "gst_number": gst,
 				"bank_name": bankName, "bank_account_number": bankAcc, "ifsc_code": ifsc, "bank_ifsc": ifsc,
 				"pan_doc_url": panDoc, "aadhar_doc_url": aadharDoc, "bank_doc_url": bankDoc,
@@ -3693,14 +3707,18 @@ func adminProducersHandler(c *wire.Container) http.HandlerFunc {
 				"updated_at": now,
 			}
 			var existingID int64
-			c.DB.WithContext(ctx).Raw("SELECT id FROM producer_profiles WHERE user_id = ? OR LOWER(email) = LOWER(?) LIMIT 1", userID, email).Scan(&existingID)
+			c.DB.WithContext(ctx).Raw("SELECT id FROM producer_profiles WHERE user_id = ? OR LOWER(COALESCE(email,'')) = LOWER(?) LIMIT 1", userID, email).Scan(&existingID)
 			if existingID > 0 {
 				cleanProfile := filterToTableColumns(c, "producer_profiles", profile)
-				c.DB.WithContext(ctx).Table("producer_profiles").Where("id = ?", existingID).Updates(cleanProfile)
+				if err := c.DB.WithContext(ctx).Table("producer_profiles").Where("id = ?", existingID).Updates(cleanProfile).Error; err != nil {
+					http.Error(w, "failed to update producer profile: "+err.Error(), 500); return
+				}
 			} else {
 				profile["created_at"] = now
 				cleanProfile := filterToTableColumns(c, "producer_profiles", profile)
-				c.DB.WithContext(ctx).Table("producer_profiles").Create(cleanProfile)
+				if err := c.DB.WithContext(ctx).Table("producer_profiles").Create(cleanProfile).Error; err != nil {
+					http.Error(w, "failed to create producer profile: "+err.Error(), 500); return
+				}
 				c.DB.WithContext(ctx).Raw("SELECT id FROM producer_profiles WHERE user_id = ? ORDER BY id DESC LIMIT 1", userID).Scan(&existingID)
 			}
 
@@ -3735,7 +3753,66 @@ func adminProducersHandler(c *wire.Container) http.HandlerFunc {
 			if err := c.DB.WithContext(ctx).Table("producer_profiles").Order("id DESC").Limit(200).Find(&rows).Error; err != nil {
 				http.Error(w, err.Error(), 500); return
 			}
-			for i, row := range rows { rows[i] = normalizeContentRow(row) }
+			seenUserIDs := map[int64]bool{}
+			for i, row := range rows {
+				n := normalizeContentRow(row)
+				if uid := toInt64(n["userId"]); uid > 0 {
+					seenUserIDs[uid] = true
+				}
+				if s, _ := n["studioName"].(string); strings.TrimSpace(s) == "" {
+					if cn, _ := n["companyName"].(string); strings.TrimSpace(cn) != "" {
+						n["studioName"] = cn
+					}
+				}
+				if s, _ := n["producerName"].(string); strings.TrimSpace(s) == "" {
+					if cp, _ := n["contactPerson"].(string); strings.TrimSpace(cp) != "" {
+						n["producerName"] = cp
+					}
+				}
+				if s, _ := n["contactEmail"].(string); strings.TrimSpace(s) == "" {
+					if em, _ := n["email"].(string); strings.TrimSpace(em) != "" {
+						n["contactEmail"] = em
+					}
+				}
+				if s, _ := n["contactPhone"].(string); strings.TrimSpace(s) == "" {
+					if ph, _ := n["phone"].(string); strings.TrimSpace(ph) != "" {
+						n["contactPhone"] = ph
+					}
+				}
+				rows[i] = n
+			}
+			// Also include any ROLE_PRODUCER users whose producer_profiles insert failed before schema filtering
+			extraUsers := make([]map[string]interface{}, 0)
+			_ = c.DB.WithContext(ctx).Raw(`
+				SELECT u.id as user_id, COALESCE(u.full_name,'') as full_name, COALESCE(u.email,'') as email, COALESCE(u.phone,'') as phone
+				FROM users u
+				JOIN user_roles ur ON ur.user_id = u.id
+				JOIN roles r ON r.id = ur.role_id
+				WHERE UPPER(r.name) = 'ROLE_PRODUCER'
+				ORDER BY u.id DESC LIMIT 200
+			`).Scan(&extraUsers).Error
+			for _, u := range extraUsers {
+				uid := toInt64(u["user_id"])
+				if uid <= 0 || seenUserIDs[uid] {
+					continue
+				}
+				name, _ := u["full_name"].(string)
+				email, _ := u["email"].(string)
+				phone, _ := u["phone"].(string)
+				label := strings.TrimSpace(name)
+				if label == "" {
+					label = strings.TrimSpace(email)
+				}
+				if label == "" {
+					continue
+				}
+				rows = append(rows, map[string]interface{}{
+					"id": uid, "userId": uid, "studioName": label, "companyName": label,
+					"producerName": label, "name": label, "contactPerson": label,
+					"email": email, "contactEmail": email, "phone": phone, "contactPhone": phone,
+					"status": "APPROVED",
+				})
+			}
 			w.Header().Set("Content-Type","application/json")
 			json.NewEncoder(w).Encode(map[string]interface{}{"data": rows, "items": rows, "total": len(rows)})
 			return
