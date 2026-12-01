@@ -7,7 +7,7 @@
 #   ./deploy.sh --all-containers   # Also stop/remove ALL Docker containers on host
 #   ./deploy.sh api                # Pull, then rebuild & restart only the API
 #
-# Core stack (docker-compose.yml): postgres, redis, api (Go monolith), web, admin
+# Core stack (docker-compose.yml): redis, api (Go monolith), games (Go), web, admin
 # ==============================================================================
 set -euo pipefail
 
@@ -108,6 +108,7 @@ docker compose "${PROFILE_ARGS[@]}" up -d --build --remove-orphans "${SERVICES[@
 
 echo "==> Waiting for health checks..."
 API_PORT="${API_PORT:-8081}"
+GAMES_PORT="${GAMES_PORT:-8090}"
 WEB_PORT="${WEB_PORT:-3001}"
 ADMIN_PORT="${ADMIN_PORT:-4200}"
 
@@ -127,6 +128,7 @@ wait_for() {
 
 wait_for "API (Go monolith)" "http://127.0.0.1:${API_PORT}/ping" || \
   wait_for "API (Go monolith /health)" "http://127.0.0.1:${API_PORT}/health" || true
+wait_for "Games (Go)" "http://127.0.0.1:${GAMES_PORT}/healthz" || wait_for "Games (Go /health)" "http://127.0.0.1:${GAMES_PORT}/health" || true
 wait_for "Web (Next.js)" "http://127.0.0.1:${WEB_PORT}/" || true
 wait_for "Admin (Refine)" "http://127.0.0.1:${ADMIN_PORT}/" || true
 
