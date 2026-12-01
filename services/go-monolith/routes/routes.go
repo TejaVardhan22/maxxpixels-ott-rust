@@ -926,6 +926,7 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	r.HandleFunc("/auth/password", authChangePassword)
 	r.HandleFunc("/auth/me", authMe)
 	r.HandleFunc("/auth/profile", uh.Profile)
+	r.HandleFunc("/profile", uh.Profile)
 	r.HandleFunc("/auth/tv/code", authTvCode)
 	r.HandleFunc("/auth/tv/activate", authTvActivate)
 	r.HandleFunc("/auth/tv-login", authTvActivate)
@@ -949,6 +950,7 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	r.HandleFunc("/api/auth/tv/code", authTvCode)
 	r.HandleFunc("/api/auth/me", authMe)
 	r.HandleFunc("/api/auth/profile", uh.Profile)
+	r.HandleFunc("/api/profile", uh.Profile)
 	r.HandleFunc("/api/auth/tv/activate", authTvActivate)
 	r.HandleFunc("/api/auth/fcm-token", authDeviceToken)
 	r.HandleFunc("/api/v1/auth/login", uh.Login)
@@ -965,6 +967,9 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	r.HandleFunc("/api/v1/auth/tv/activate", authTvActivate)
 	r.HandleFunc("/api/v1/auth/fcm-token", authDeviceToken)
 	r.HandleFunc("/api/v1/auth/device-token", authDeviceToken)
+	r.HandleFunc("/api/v1/notifications/device-token", authDeviceToken)
+	r.HandleFunc("/api/notifications/device-token", authDeviceToken)
+	r.HandleFunc("/notifications/device-token", authDeviceToken)
 	r.HandleFunc("/api/v1/auth/me", authMe)
 	r.HandleFunc("/api/v1/me", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut || r.Method == http.MethodPatch {
@@ -989,6 +994,7 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 		uh.Profile(w, r)
 	})
 	r.HandleFunc("/api/v1/auth/profile", uh.Profile)
+	r.HandleFunc("/api/v1/profile", uh.Profile)
 	r.HandleFunc("/api/v1/users/me", uh.Profile)
 
 	// ============================================================
@@ -1039,6 +1045,12 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	r.HandleFunc("/api/catalog/movies", ch.ListContent)
 	r.HandleFunc("/api/catalog/series", ch.ListContent)
 	r.HandleFunc("/api/catalog/trending", ch.ListContent)
+	r.HandleFunc("/api/v1/content/trending", ch.ListContent)
+	r.HandleFunc("/api/content/trending", ch.ListContent)
+	r.HandleFunc("/content/trending", ch.ListContent)
+	r.HandleFunc("/api/v1/content/shorts", ch.ListContent)
+	r.HandleFunc("/api/content/shorts", ch.ListContent)
+	r.HandleFunc("/content/shorts", ch.ListContent)
 	r.HandleFunc("/api/catalog/featured", ch.ListContent)
 	r.HandleFunc("/api/catalog/search", ch.ListContent)
 	r.HandleFunc("/api/catalog/metadata", catalogMetadataHandler)
@@ -1241,6 +1253,12 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 		r.HandleFunc(pfx+"/", adsH)
 	}
 	// public ad event ingest for clients
+	for _, p := range []string{"/ads/queue", "/api/ads/queue", "/api/v1/ads/queue"} {
+		r.HandleFunc(p, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"result":[],"data":[],"items":[],"queue":[]}`))
+		})
+	}
 	for _, p := range []string{"/ads/events", "/api/ads/events", "/api/v1/ads/events"} {
 		r.HandleFunc(p, adsH)
 	}

@@ -30,5 +30,6 @@ apps/mobile/MaxxPixels-release-*.apk
 apps/mobile/android/app/build 2/
 services/go-monolith/credentials.json
 services/go-monolith/main
+services/go-monolith/all-in-one
 services/go-monolith/tmp/
 services/go-monolith/data/
