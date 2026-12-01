@@ -3608,8 +3608,7 @@ func adminProducersHandler(c *wire.Container) http.HandlerFunc {
 			}
 			studioName := getS("studioName","companyName","studio_name","company_name")
 			producerName := getS("producerName","contactPerson","producer_name","contact_person","fullName")
-			contactEmail := getS("contactEmail","email")
-			_ = contactEmail
+			contactEmail := strings.ToLower(getS("contactEmail","contact_email","email","producerEmail","producer_email"))
 			phone := getS("contactPhone","phone","phoneNumber","mobile","mobileNumber")
 			pan := getS("panNumber","pan_number")
 			aadhar := getS("aadharNumber","aadhaarNumber","aadhar_number")
@@ -3624,33 +3623,36 @@ func adminProducersHandler(c *wire.Container) http.HandlerFunc {
 			revShare := getF("defaultRevenueSharePercentage","revenueSharePercent","revenue_share_percent","revenueShare")
 			if revShare <= 0 { revShare = 70 }
 			if studioName == "" { http.Error(w, "studioName required", 400); return }
-			// generate studio login email: productionname@studio.maxxpixels.com
-			slug := strings.ToLower(studioName)
-			var b strings.Builder
-			prevDash := false
-			for _, ch := range slug {
-				if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') { b.WriteRune(ch); prevDash = false } else if !prevDash { b.WriteByte('-'); prevDash = true }
+			email := contactEmail
+			if email == "" {
+				// Fallback only when no producer email was provided
+				slug := strings.ToLower(studioName)
+				var b strings.Builder
+				prevDash := false
+				for _, ch := range slug {
+					if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') { b.WriteRune(ch); prevDash = false } else if !prevDash { b.WriteByte('-'); prevDash = true }
+				}
+				base := strings.Trim(b.String(), "-")
+				if base == "" { base = "producer" }
+				email = base + "@studio.maxxpixels.com"
+				var existsID int64
+				c.DB.WithContext(ctx).Raw("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", email).Scan(&existsID)
+				if existsID != 0 { email = fmt.Sprintf("%s-%d@studio.maxxpixels.com", base, time.Now().Unix()%10000) }
 			}
-			base := strings.Trim(b.String(), "-")
-			if base == "" { base = "producer" }
-			email := base + "@studio.maxxpixels.com"
-			var existsID int64
-			c.DB.WithContext(ctx).Raw("SELECT id FROM users WHERE email = ?", email).Scan(&existsID)
-			if existsID != 0 { email = fmt.Sprintf("%s-%d@studio.maxxpixels.com", base, time.Now().Unix()%10000) }
 
 			// generate password
 			rawPw := fmt.Sprintf("Maxx#%d", time.Now().UnixNano()%1000000)
 			hash, _ := bcrypt.GenerateFromPassword([]byte(rawPw), bcrypt.DefaultCost)
 			now := time.Now().UTC()
 
-			// create or get user
+			// create or update user with producer's email
 			var userID int64
-			c.DB.WithContext(ctx).Raw("SELECT id FROM users WHERE email = ?", email).Scan(&userID)
+			c.DB.WithContext(ctx).Raw("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", email).Scan(&userID)
 			if userID == 0 {
 				c.DB.WithContext(ctx).Exec(`INSERT INTO users(email,password_hash,full_name,phone,status,created_at,updated_at) VALUES (?,?,?,?, 'ACTIVE',?,?)`, email, string(hash), producerName, phone, now, now)
-				c.DB.WithContext(ctx).Raw("SELECT id FROM users WHERE email = ?", email).Scan(&userID)
+				c.DB.WithContext(ctx).Raw("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", email).Scan(&userID)
 			} else {
-				c.DB.WithContext(ctx).Exec("UPDATE users SET full_name=COALESCE(NULLIF(?,''),full_name), phone=COALESCE(NULLIF(?,''),phone), updated_at=? WHERE id=?", producerName, phone, now, userID)
+				c.DB.WithContext(ctx).Exec("UPDATE users SET password_hash=?, full_name=COALESCE(NULLIF(?,''),full_name), phone=COALESCE(NULLIF(?,''),phone), updated_at=? WHERE id=?", string(hash), producerName, phone, now, userID)
 			}
 
 			// assign ROLE_PRODUCER
@@ -3671,12 +3673,14 @@ func adminProducersHandler(c *wire.Container) http.HandlerFunc {
 				"updated_at": now,
 			}
 			var existingID int64
-			c.DB.WithContext(ctx).Raw("SELECT id FROM producer_profiles WHERE user_id = ? OR email = ? LIMIT 1", userID, email).Scan(&existingID)
+			c.DB.WithContext(ctx).Raw("SELECT id FROM producer_profiles WHERE user_id = ? OR LOWER(email) = LOWER(?) LIMIT 1", userID, email).Scan(&existingID)
 			if existingID > 0 {
-				c.DB.WithContext(ctx).Table("producer_profiles").Where("id = ?", existingID).Updates(profile)
+				cleanProfile := filterToTableColumns(c, "producer_profiles", profile)
+				c.DB.WithContext(ctx).Table("producer_profiles").Where("id = ?", existingID).Updates(cleanProfile)
 			} else {
 				profile["created_at"] = now
-				c.DB.WithContext(ctx).Table("producer_profiles").Create(profile)
+				cleanProfile := filterToTableColumns(c, "producer_profiles", profile)
+				c.DB.WithContext(ctx).Table("producer_profiles").Create(cleanProfile)
 				c.DB.WithContext(ctx).Raw("SELECT id FROM producer_profiles WHERE user_id = ? ORDER BY id DESC LIMIT 1", userID).Scan(&existingID)
 			}
 
