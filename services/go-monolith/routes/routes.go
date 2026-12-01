@@ -49,9 +49,56 @@ type subSchemaInfo struct {
 }
 
 var (
-	subSchemaOnce sync.Once
-	subSchemaData subSchemaInfo
+	subSchemaOnce   sync.Once
+	subSchemaData   subSchemaInfo
+	tableColsMu     sync.RWMutex
+	tableColsCache  = map[string]map[string]bool{}
 )
+
+func getTableColumns(c *wire.Container, table string) map[string]bool {
+	if c == nil || c.DB == nil || table == "" {
+		return nil
+	}
+	tableColsMu.RLock()
+	cached, ok := tableColsCache[table]
+	tableColsMu.RUnlock()
+	if ok {
+		return cached
+	}
+	var cols []string
+	_ = c.DB.Raw(`
+		SELECT column_name FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = ?
+	`, table).Scan(&cols).Error
+	if len(cols) == 0 {
+		return nil
+	}
+	m := make(map[string]bool, len(cols))
+	for _, col := range cols {
+		m[col] = true
+	}
+	tableColsMu.Lock()
+	tableColsCache[table] = m
+	tableColsMu.Unlock()
+	return m
+}
+
+func filterToTableColumns(c *wire.Container, table string, data map[string]interface{}) map[string]interface{} {
+	if data == nil {
+		return data
+	}
+	cols := getTableColumns(c, table)
+	if len(cols) == 0 {
+		return data
+	}
+	filtered := make(map[string]interface{}, len(data))
+	for k, v := range data {
+		if cols[k] {
+			filtered[k] = v
+		}
+	}
+	return filtered
+}
 
 func getSubSchema(c *wire.Container) subSchemaInfo {
 	subSchemaOnce.Do(func() {
@@ -962,6 +1009,28 @@ func makeVideoPlayHandler(c *wire.Container) http.HandlerFunc {
 			// check raw content map for snake_case variants
 			for _, k := range []string{"hls_url","stream_url","video_url","video_asset_id","master_playlist_url","playback_manifest_url"} {
 				if v, ok := content[k].(string); ok && strings.TrimSpace(v) != "" { streamURL = strings.TrimSpace(v); break }
+			}
+		}
+		if streamURL == "" && !isTrailer {
+			var mvRow map[string]interface{}
+			if err := c.DB.WithContext(r.Context()).Table("movies").Where("id = ? OR content_id = ?", contentID, contentID).Take(&mvRow).Error; err == nil && mvRow != nil {
+				for _, k := range []string{"hls_url", "stream_url", "video_url", "master_playlist_url"} {
+					if v, ok := mvRow[k].(string); ok && strings.TrimSpace(v) != "" {
+						streamURL = strings.TrimSpace(v)
+						break
+					}
+				}
+				if streamURL == "" {
+					for _, k := range []string{"bunny_video_guid", "video_asset_id"} {
+						if v, ok := mvRow[k].(string); ok && strings.TrimSpace(v) != "" {
+							guid := strings.TrimSpace(v)
+							if cdn := strings.TrimRight(strings.TrimSpace(os.Getenv("BUNNY_STREAM_CDN_HOSTNAME")), "/"); cdn != "" {
+								streamURL = fmt.Sprintf("https://%s/%s/playlist.m3u8", cdn, guid)
+							}
+							break
+						}
+					}
+				}
 			}
 		}
 
@@ -3018,6 +3087,7 @@ func adminMoviesItemHandler(c *wire.Container) http.HandlerFunc {
 				resolveProducerOnContent(c, body)
 				if _, ok := body["created_at"]; !ok { body["created_at"] = time.Now().UTC() }
 				body["updated_at"] = time.Now().UTC()
+				body = filterToTableColumns(c, "contents", body)
 				if err := c.DB.WithContext(ctx).Table("contents").Create(&body).Error; err != nil { http.Error(w, err.Error(), 500); return }
 				// get inserted id
 				var newID int64
@@ -3163,8 +3233,11 @@ func adminMoviesItemHandler(c *wire.Container) http.HandlerFunc {
 			body = normalizeContentWriteBody(body)
 			resolveProducerOnContent(c, body)
 			body["updated_at"] = time.Now().UTC()
-			if err := c.DB.WithContext(ctx).Table("contents").Where("id = ?", id).Updates(body).Error; err != nil {
-				http.Error(w, err.Error(), 500); return
+			body = filterToTableColumns(c, "contents", body)
+			if len(body) > 0 {
+				if err := c.DB.WithContext(ctx).Table("contents").Where("id = ?", id).Updates(body).Error; err != nil {
+					http.Error(w, err.Error(), 500); return
+				}
 			}
 			syncContentTaxonomies(c, ctx, id, rawBody)
 			syncMoviesTableRow(c, ctx, id, rawBody)
@@ -3237,11 +3310,17 @@ func syncMoviesTableRow(c *wire.Container, ctx context.Context, contentID int64,
 	var count int64
 	c.DB.WithContext(ctx).Table("movies").Where("id = ? OR content_id = ?", contentID, contentID).Count(&count)
 	if count > 0 {
-		_ = c.DB.WithContext(ctx).Table("movies").Where("id = ? OR content_id = ?", contentID, contentID).Updates(upd).Error
+		upd = filterToTableColumns(c, "movies", upd)
+		if len(upd) > 0 {
+			_ = c.DB.WithContext(ctx).Table("movies").Where("id = ? OR content_id = ?", contentID, contentID).Updates(upd).Error
+		}
 	} else {
 		upd["id"] = contentID
 		upd["content_id"] = contentID
-		_ = c.DB.WithContext(ctx).Table("movies").Create(upd).Error
+		upd = filterToTableColumns(c, "movies", upd)
+		if len(upd) > 0 {
+			_ = c.DB.WithContext(ctx).Table("movies").Create(upd).Error
+		}
 	}
 }
 
@@ -3766,6 +3845,7 @@ func adminSeriesRouter(c *wire.Container) http.HandlerFunc {
 				now := time.Now().UTC()
 				if _, ok := body["created_at"]; !ok { body["created_at"] = now }
 				body["updated_at"] = now
+				body = filterToTableColumns(c, "contents", body)
 				if err := c.DB.WithContext(ctx).Table("contents").Create(&body).Error; err != nil { http.Error(w, err.Error(), 500); return }
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(201)
@@ -3793,7 +3873,10 @@ func adminSeriesRouter(c *wire.Container) http.HandlerFunc {
 				delete(body, "id")
 				body = normalizeContentWriteBody(body)
 				body["updated_at"] = time.Now().UTC()
-				if err := c.DB.WithContext(ctx).Table("contents").Where("id = ?", seriesID).Updates(body).Error; err != nil { http.Error(w, err.Error(), 500); return }
+				body = filterToTableColumns(c, "contents", body)
+				if len(body) > 0 {
+					if err := c.DB.WithContext(ctx).Table("contents").Where("id = ?", seriesID).Updates(body).Error; err != nil { http.Error(w, err.Error(), 500); return }
+				}
 				w.Header().Set("Content-Type", "application/json")
 				json.NewEncoder(w).Encode(map[string]interface{}{"id": seriesID, "status": "updated"})
 			case http.MethodDelete:
