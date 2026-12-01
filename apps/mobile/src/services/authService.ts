@@ -2,7 +2,6 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { User, parseUser } from '../types';
 import { ApiClient } from './apiClient';
-import { GraphQLService } from './graphqlService';
 import { setupPushNotifications } from './pushNotificationService';
 
 const SESSION_KEY = 'ott-mobile-session';

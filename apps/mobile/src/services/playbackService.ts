@@ -5,7 +5,6 @@ import { CatalogItem, PlaybackConfig } from '../types';
 import { ApiClient } from './apiClient';
 import { AuthService } from './authService';
 import { AppConfig } from '../core/config';
-import { GraphQLService } from './graphqlService';
 
 export class PlaybackService {
   public static normalizePlaybackUrl(rawUrl?: any): string {

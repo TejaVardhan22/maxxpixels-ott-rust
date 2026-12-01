@@ -891,6 +891,36 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 		w.Header().Set("Content-Type","application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{"languages": rows, "data": rows, "items": rows})
 	}
+	categoriesHandler = func(w http.ResponseWriter, r *http.Request) {
+		rows := make([]map[string]interface{}, 0)
+		c.DB.WithContext(r.Context()).Table("categories").Order("id ASC").Find(&rows)
+		for i := range rows { rows[i] = normalizeContentRow(rows[i]) }
+		w.Header().Set("Content-Type","application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{"categories": rows, "data": rows, "items": rows})
+	}
+	sectionsHandler = func(w http.ResponseWriter, r *http.Request) {
+		secs := make([]map[string]interface{}, 0)
+		c.DB.WithContext(r.Context()).Table("sections").Where("COALESCE(is_active,true)=true").Order("display_order ASC, id ASC").Find(&secs)
+		out := make([]map[string]interface{}, 0, len(secs))
+		for _, s := range secs {
+			sn := normalizeContentRow(s)
+			secID := toInt64(sn["id"])
+			items := make([]map[string]interface{}, 0)
+			c.DB.WithContext(r.Context()).Raw(`
+				SELECT c.* FROM section_items si
+				JOIN contents c ON c.id = si.content_id
+				WHERE si.section_id = ?
+				ORDER BY si.display_order ASC, si.id ASC
+				LIMIT 30
+			`, secID).Scan(&items)
+			for i := range items { items[i] = normalizeContentRow(items[i]) }
+			sn["items"] = items
+			sn["data"] = items
+			out = append(out, sn)
+		}
+		w.Header().Set("Content-Type","application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{"sections": out, "data": out, "items": out})
+	}
 
 	r := http.NewServeMux()
 

@@ -236,46 +236,4 @@ export class ApiClient {
   public static async patchApi(path: string, body?: any, options?: ApiRequestOptions): Promise<any> {
     return this.executeRequest('PATCH', path, body, options);
   }
-
-  public static async executeGraphQL<T = any>(
-    query: string,
-    variables?: Record<string, any>,
-    options?: ApiRequestOptions
-  ): Promise<T> {
-    const url = AppConfig.graphqlUrl;
-    const headers = this.buildHeaders(options, true);
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), options?.timeoutMs || 25000);
-
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ query, variables }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      const json = await response.json();
-      if (json.errors && json.errors.length > 0) {
-        const errorMsg = json.errors[0]?.message || 'GraphQL Query Execution Error';
-        throw new Error(errorMsg);
-      }
-      return json.data as T;
-    } catch (e: any) {
-      clearTimeout(timeoutId);
-      if (e.name === 'AbortError') {
-        throw new Error('GraphQL request timed out. Please check network.');
-      }
-      throw e;
-    }
-  }
-
-  public static async graphqlQuery<T = any>(
-    query: string,
-    variables?: Record<string, any>,
-    options?: ApiRequestOptions
-  ): Promise<T> {
-    return this.executeGraphQL<T>(query, variables, options);
-  }
 }

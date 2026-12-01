@@ -9,7 +9,6 @@ import {
 import { ApiClient } from './apiClient';
 import { AuthService } from './authService';
 import { AppConfig } from '../core/config';
-import { GraphQLService } from './graphqlService';
 
 export interface HomeCatalogResult {
   banners: CatalogItem[];
@@ -22,16 +21,6 @@ export interface HomeCatalogResult {
 
 export class CatalogService {
   public static async getHomeCatalog(typeId: number = 0, lang?: string): Promise<HomeCatalogResult> {
-    // Primary: single round-trip Go GraphQL query (with automatic REST fallback)
-    try {
-      const gqlRes = await GraphQLService.getHomeCatalog(typeId, lang);
-      if (gqlRes && (gqlRes.banners.length > 0 || gqlRes.sections.length > 0 || gqlRes.types.length > 0)) {
-        return gqlRes;
-      }
-    } catch (gqlErr) {
-      console.warn('GraphQL getHomeCatalog fallback to REST:', gqlErr);
-    }
-
     const errors: string[] = [];
     const queryParams: Record<string, any> = {};
     if (typeId > 0) {
@@ -45,8 +34,13 @@ export class CatalogService {
         const result = await ApiClient.getApi(path, {
           queryParams: { ...queryParams, ...(extraParams || {}) },
         });
-        if (!Array.isArray(result)) throw new Error('Invalid catalog response');
-        return result;
+        if (Array.isArray(result)) return result;
+        if (result && typeof result === 'object') {
+          for (const k of ['result','data','items','banners','sections','categories','genres','languages','contentTypes','content_types']) {
+            if (Array.isArray((result as any)[k])) return (result as any)[k];
+          }
+        }
+        throw new Error('Invalid catalog response');
       } catch (error: any) {
         errors.push(error.message || 'Failed to load catalog');
         return [];
@@ -201,17 +195,7 @@ export class CatalogService {
         : itemOrId;
     const cleanId = String(rawId ?? '').trim();
 
-    // Primary: Go GraphQL (fetches detail + nested seasons & episodes in 1 round-trip)
-    try {
-      if (cleanId && cleanId !== '0' && cleanId !== 'NaN' && cleanId !== 'undefined') {
-        const gqlDetail = await GraphQLService.getContentDetail(cleanId);
-        if (gqlDetail) return gqlDetail;
-      }
-    } catch (gqlErr) {
-      console.warn('GraphQL getContentDetail fallback to REST:', gqlErr);
-    }
-
-    // Fallback: Direct REST API fetch
+    // REST API fetch
     try {
       if (cleanId && cleanId !== '0' && cleanId !== 'NaN' && cleanId !== 'undefined') {
         const result = await ApiClient.getApi(`catalog/${encodeURIComponent(cleanId)}`, {
@@ -235,17 +219,7 @@ export class CatalogService {
   public static async searchContent(query: string): Promise<CatalogItem[]> {
     if (!query || query.trim().length === 0) return [];
 
-    // Primary: Go GraphQL search
-    try {
-      const gqlResults = await GraphQLService.searchContent(query.trim(), 25);
-      if (Array.isArray(gqlResults) && gqlResults.length > 0) {
-        return gqlResults;
-      }
-    } catch (gqlErr) {
-      console.warn('GraphQL searchContent fallback to REST:', gqlErr);
-    }
-
-    // Fallback: Direct REST catalog search
+    // REST catalog search
     try {
       const results = await ApiClient.getApi('search', { queryParams: { q: query.trim() } });
       if (Array.isArray(results)) {

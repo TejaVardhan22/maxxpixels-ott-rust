@@ -1,7 +1,6 @@
 import { CatalogItem, SubscriptionPlan, parseSubscriptionPlan } from '../types';
 import { ApiClient } from './apiClient';
 import { AuthService } from './authService';
-import { GraphQLService } from './graphqlService';
 
 export class PaymentService {
   public static async validateCoupon(code: string, amountInPaise: number, planId?: string | number): Promise<number> {

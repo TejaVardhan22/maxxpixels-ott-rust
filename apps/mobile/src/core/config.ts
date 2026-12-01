@@ -13,13 +13,6 @@ export class AppConfig {
     return 'https://api.maxxpixels.com/api/v1';
   }
 
-  public static get graphqlUrl(): string {
-    if (typeof process !== 'undefined' && (process.env as any)?.GRAPHQL_URL) {
-      return (process.env as any).GRAPHQL_URL;
-    }
-    const base = this.apiBaseUrl.replace(/\/api\/v1\/?$/, '').replace(/\/api\/?$/, '');
-    return `${base}/graphql`;
-  }
 
   public static get authServiceUrl(): string {
     if (typeof process !== 'undefined' && (process.env as any)?.AUTH_SERVICE_URL) {
