@@ -151,18 +151,17 @@ const MainLayout: React.FC = () => {
               </div>
             ) : (
               <>
-                <Avatar
-                  shape="square"
+                <img
+                  src="/icon.png"
+                  alt={brandName}
                   style={{
                     width: 34,
                     height: 34,
                     borderRadius: 8,
-                    background: "linear-gradient(135deg, #e50914 0%, #c725a3 100%)",
-                    fontWeight: 800,
+                    objectFit: "cover",
+                    display: "block",
                   }}
-                >
-                  {brandName.charAt(0).toUpperCase()}
-                </Avatar>
+                />
                 <div>
                   <Title level={5} style={{ margin: 0, color: "#ffffff", fontWeight: 800, fontSize: 15, lineHeight: 1.15 }}>
                     {brandName}
