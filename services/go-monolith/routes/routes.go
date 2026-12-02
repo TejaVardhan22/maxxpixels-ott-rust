@@ -2588,6 +2588,48 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	// ============================================================
 	// Home Content
 	// ============================================================
+	homeIntroVideo = func(w http.ResponseWriter, r *http.Request) {
+		var row map[string]interface{}
+		err := c.DB.WithContext(r.Context()).Table("intro_videos").
+			Where("COALESCE(is_active,true) = true").
+			Order("id DESC").Limit(1).Take(&row).Error
+		if err != nil || len(row) == 0 {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]interface{}{"data": nil, "videoUrl": "", "video_url": ""})
+			return
+		}
+		n := normalizeContentRow(row)
+		vurl := ""
+		for _, k := range []string{"videoUrl", "video_url", "hlsUrl", "hls_url", "streamUrl", "stream_url", "url"} {
+			if s, ok := n[k].(string); ok && strings.TrimSpace(s) != "" {
+				vurl = strings.TrimSpace(s)
+				break
+			}
+		}
+		n["videoUrl"] = vurl
+		n["video_url"] = vurl
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{"data": n, "result": n, "videoUrl": vurl, "video_url": vurl, "title": n["title"]})
+	}
+	homePortalBanners = func(w http.ResponseWriter, r *http.Request) {
+		rows := make([]map[string]interface{}, 0)
+		q := c.DB.WithContext(r.Context()).Table("portal_banners").Where("COALESCE(is_active,true) = true")
+		if pk := strings.TrimSpace(r.URL.Query().Get("portalKey")); pk != "" && !strings.EqualFold(pk, "all") {
+			q = q.Where("LOWER(COALESCE(portal_key,'')) = LOWER(?)", pk)
+		}
+		cols := getTableColumns(c, "portal_banners")
+		if cols["display_order"] {
+			q = q.Order("display_order ASC, id ASC")
+		} else {
+			q = q.Order("id ASC")
+		}
+		q.Find(&rows)
+		for i := range rows {
+			rows[i] = normalizeContentRow(rows[i])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{"banners": rows, "data": rows, "items": rows, "result": rows})
+	}
 	r.HandleFunc("/api/v1/home", homeContentList)
 	r.HandleFunc("/api/v1/home/intro-video", homeIntroVideo)
 	r.HandleFunc("/api/v1/home/intro-video/", homeCreateIntroVideo)
@@ -2630,9 +2672,9 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 
 	// IntroVideo v2 (modular)
 	ivh := c.IntroVideoHandler
-	r.HandleFunc("/api/v1/intro-video/active", ivh.GetActive)
-	r.HandleFunc("/api/intro-video/active", ivh.GetActive)
-	r.HandleFunc("/intro-video/active", ivh.GetActive)
+	r.HandleFunc("/api/v1/intro-video/active", homeIntroVideo)
+	r.HandleFunc("/api/intro-video/active", homeIntroVideo)
+	r.HandleFunc("/intro-video/active", homeIntroVideo)
 	r.HandleFunc("/api/v1/intro-video/create", ivh.Create)
 	r.HandleFunc("/api/intro-video/create", ivh.Create)
 	r.HandleFunc("/intro-video/create", ivh.Create)
@@ -2642,9 +2684,9 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 
 	// PortalBanner v2 (modular)
 	pbh := c.PortalBannerHandler
-	r.HandleFunc("/api/v1/portal-banners", pbh.List)
-	r.HandleFunc("/api/portal-banners", pbh.List)
-	r.HandleFunc("/portal-banners", pbh.List)
+	r.HandleFunc("/api/v1/portal-banners", homePortalBanners)
+	r.HandleFunc("/api/portal-banners", homePortalBanners)
+	r.HandleFunc("/portal-banners", homePortalBanners)
 	r.HandleFunc("/api/v1/portal-banners/create", pbh.Create)
 	r.HandleFunc("/api/portal-banners/create", pbh.Create)
 	r.HandleFunc("/portal-banners/create", pbh.Create)

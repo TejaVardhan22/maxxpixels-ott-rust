@@ -19,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react-native';
 import { AppTheme } from '../../core/theme';
+import { AppConfig } from '../../core/config';
 import { ApiClient } from '../../services/apiClient';
 import { AuthService } from '../../services/authService';
 import { Toast } from '../../components/Toast';
@@ -47,12 +48,13 @@ const LOCAL_BANNERS = {
 };
 
 function resolveBannerImage(banner?: PortalBanner): any {
-  const uri = banner?.mobileImageUrl || banner?.imageUrl;
+  const rawUri = banner?.mobileImageUrl || banner?.imageUrl || (banner as any)?.mobile_image_url || (banner as any)?.image_url;
+  const uri = AppConfig.normalizeMediaUrl(rawUri);
   return uri ? { uri } : null;
 }
 
 function matchesPortal(banner: PortalBanner, keys: string[]): boolean {
-  const key = String(banner.portalKey || '').toLowerCase();
+  const key = String(banner.portalKey || (banner as any).portal_key || banner.title || '').toLowerCase();
   return keys.some((candidate) => key === candidate || key.includes(candidate));
 }
 
@@ -67,8 +69,17 @@ export const PortalSelectionScreen: React.FC = () => {
       queryParams: { portalKey: 'all' },
       timeoutMs: 8000,
     })
-      .then((rows: any) => {
-        if (active && Array.isArray(rows)) setBanners(rows);
+      .then((res: any) => {
+        const rows = Array.isArray(res)
+          ? res
+          : Array.isArray(res?.banners)
+          ? res.banners
+          : Array.isArray(res?.data)
+          ? res.data
+          : Array.isArray(res?.items)
+          ? res.items
+          : [];
+        if (active && rows.length > 0) setBanners(rows);
       })
       .catch(() => {
         // Local banner assets remain the fallback when the API is unavailable.

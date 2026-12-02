@@ -1,19 +1,69 @@
 import { AppTheme } from '../../core/theme';
-import React, { useCallback, useEffect, useRef } from 'react';
+import { AppConfig } from '../../core/config';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   StyleSheet,
   TouchableOpacity,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useNavigation } from '@react-navigation/native';
 import Video, { ResizeMode } from 'react-native-video';
 import { useAuth } from '../../context/AuthContext';
 import { AuthService } from '../../services/authService';
+import { ApiClient } from '../../services/apiClient';
+
+const INTRO_VIDEO_CACHE_KEY = '@maxx_intro_video_url';
+const BUNDLED_SPLASH_VIDEO = require('../../assets/videos/splash.mp4');
 
 export const SplashScreen: React.FC = () => {
   const navigation = useNavigation<any>();
   const { user, isLoggedIn, isLoadingSession } = useAuth();
   const hasNavigated = useRef(false);
+  const [remoteVideoUrl, setRemoteVideoUrl] = useState<string | null>(null);
+  const [videoReady, setVideoReady] = useState(false);
+  const [useFallbackVideo, setUseFallbackVideo] = useState(false);
+
+  // Load cached intro video immediately and refresh from backend (/api/v1/home/intro-video)
+  useEffect(() => {
+    let mounted = true;
+    const loadIntroVideo = async () => {
+      try {
+        const cached = await AsyncStorage.getItem(INTRO_VIDEO_CACHE_KEY);
+        if (mounted && cached) {
+          setRemoteVideoUrl(cached);
+          setVideoReady(true);
+        }
+      } catch {}
+
+      try {
+        const res = await ApiClient.getApi('home/intro-video', { timeoutMs: 3500 });
+        const rawUrl =
+          res?.videoUrl ||
+          res?.video_url ||
+          res?.hlsUrl ||
+          res?.hls_url ||
+          res?.data?.videoUrl ||
+          res?.data?.video_url ||
+          '';
+        const normalized = rawUrl ? AppConfig.normalizeMediaUrl(rawUrl) : undefined;
+        if (normalized) {
+          await AsyncStorage.setItem(INTRO_VIDEO_CACHE_KEY, normalized).catch(() => {});
+          if (mounted) setRemoteVideoUrl(normalized);
+        } else {
+          await AsyncStorage.removeItem(INTRO_VIDEO_CACHE_KEY).catch(() => {});
+        }
+      } catch {
+        // Fallback to cached or bundled splash video
+      } finally {
+        if (mounted) setVideoReady(true);
+      }
+    };
+    void loadIntroVideo();
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   const navigateNext = useCallback(() => {
     if (hasNavigated.current || isLoadingSession) return;
@@ -62,30 +112,39 @@ export const SplashScreen: React.FC = () => {
     return () => clearTimeout(timer);
   }, [isLoadingSession, navigateNext]);
 
+  const videoSource =
+    !useFallbackVideo && remoteVideoUrl ? { uri: remoteVideoUrl } : BUNDLED_SPLASH_VIDEO;
+
   return (
     <TouchableOpacity
       activeOpacity={1}
       onPress={navigateNext}
       style={styles.container}
     >
-      <Video
-        source={require('../../assets/videos/splash.mp4')}
-        style={styles.video}
-        resizeMode={ResizeMode.COVER}
-        muted={false}
-        volume={1.0}
-        paused={false}
-        repeat={false}
-        controls={false}
-        playInBackground={false}
-        playWhenInactive={false}
-        ignoreSilentSwitch="obey"
-        onEnd={navigateNext}
-        onError={(error) => {
-          console.warn('Splash Video Error:', error);
-          navigateNext();
-        }}
-      />
+      {videoReady && (
+        <Video
+          source={videoSource}
+          style={styles.video}
+          resizeMode={ResizeMode.COVER}
+          muted={false}
+          volume={1.0}
+          paused={false}
+          repeat={false}
+          controls={false}
+          playInBackground={false}
+          playWhenInactive={false}
+          ignoreSilentSwitch="obey"
+          onEnd={navigateNext}
+          onError={(error) => {
+            console.warn('Splash Video Error:', error);
+            if (!useFallbackVideo && remoteVideoUrl) {
+              setUseFallbackVideo(true);
+            } else {
+              navigateNext();
+            }
+          }}
+        />
+      )}
     </TouchableOpacity>
   );
 };
