@@ -4577,14 +4577,192 @@ func adminProducersHandler(c *wire.Container) http.HandlerFunc {
 			id, _ := strconv.ParseInt(parts[0], 10, 64)
 			row := map[string]interface{}{}
 			if err := c.DB.WithContext(ctx).Table("producer_profiles").Where("id = ?", id).Take(&row).Error; err != nil {
-				http.Error(w, "not found", 404); return
+				// Fallback for ROLE_PRODUCER users without a producer_profiles row yet
+				uRow := map[string]interface{}{}
+				if uErr := c.DB.WithContext(ctx).Table("users").Where("id = ?", id).Take(&uRow).Error; uErr != nil {
+					http.Error(w, "not found", 404); return
+				}
+				row = map[string]interface{}{
+					"id": id, "user_id": id,
+					"company_name": uRow["full_name"], "studio_name": uRow["full_name"],
+					"contact_person": uRow["full_name"], "email": uRow["email"], "phone": uRow["phone"],
+					"status": "APPROVED", "kyc_status": "PENDING", "revenue_share_percent": 70,
+					"created_at": uRow["created_at"],
+				}
 			}
 			row = normalizeContentRow(row)
+			if s, _ := row["studioName"].(string); strings.TrimSpace(s) == "" {
+				if cn, _ := row["companyName"].(string); strings.TrimSpace(cn) != "" { row["studioName"] = cn }
+			}
+			if s, _ := row["producerName"].(string); strings.TrimSpace(s) == "" {
+				if cp, _ := row["contactPerson"].(string); strings.TrimSpace(cp) != "" { row["producerName"] = cp }
+			}
+			if s, _ := row["contactEmail"].(string); strings.TrimSpace(s) == "" {
+				if em, _ := row["email"].(string); strings.TrimSpace(em) != "" { row["contactEmail"] = em }
+			}
+			if s, _ := row["contactPhone"].(string); strings.TrimSpace(s) == "" {
+				if ph, _ := row["phone"].(string); strings.TrimSpace(ph) != "" { row["contactPhone"] = ph }
+			}
 			var contentCount int64
 			c.DB.WithContext(ctx).Table("contents").Where("producer_id = ?", id).Count(&contentCount)
 			row["contentCount"] = contentCount
 			w.Header().Set("Content-Type","application/json")
 			json.NewEncoder(w).Encode(row)
+			return
+		}
+
+		// PUT / PATCH /admin/producers/:id — edit producer onboarding details
+		if len(parts) == 1 && parts[0] != "" && parts[0] != "onboard" && (r.Method == http.MethodPut || r.Method == http.MethodPatch) {
+			id, _ := strconv.ParseInt(parts[0], 10, 64)
+			var body map[string]interface{}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil { http.Error(w, "invalid json", 400); return }
+			hasKey := func(keys ...string) bool {
+				for _, k := range keys { if _, ok := body[k]; ok { return true } }
+				return false
+			}
+			getS := func(keys ...string) string {
+				for _, k := range keys { if v, ok := body[k]; ok && v != nil { s := strings.TrimSpace(fmt.Sprintf("%v", v)); if s != "<nil>" { return s } } }
+				return ""
+			}
+			getF := func(keys ...string) (float64, bool) {
+				for _, k := range keys {
+					if v, ok := body[k]; ok && v != nil {
+						switch t := v.(type) {
+						case float64: return t, true
+						case int: return float64(t), true
+						case int64: return float64(t), true
+						case string:
+							if n, err := strconv.ParseFloat(strings.TrimSpace(t), 64); err == nil { return n, true }
+						}
+					}
+				}
+				return 0, false
+			}
+
+			existing := map[string]interface{}{}
+			hasProfile := c.DB.WithContext(ctx).Table("producer_profiles").Where("id = ?", id).Take(&existing).Error == nil
+			var userID int64
+			if hasProfile {
+				userID = toInt64(existing["user_id"])
+			} else {
+				c.DB.WithContext(ctx).Table("users").Where("id = ?", id).Select("id").Scan(&userID)
+				if userID == 0 {
+					http.Error(w, "producer not found", 404); return
+				}
+			}
+
+			now := time.Now().UTC()
+			updates := map[string]interface{}{"updated_at": now}
+			if hasKey("studioName", "companyName", "studio_name", "company_name") {
+				v := getS("studioName", "companyName", "studio_name", "company_name")
+				updates["company_name"] = v
+				updates["studio_name"] = v
+			}
+			if hasKey("producerName", "contactPerson", "producer_name", "contact_person", "fullName") {
+				v := getS("producerName", "contactPerson", "producer_name", "contact_person", "fullName")
+				updates["contact_person"] = v
+			}
+			newEmail := ""
+			if hasKey("contactEmail", "contact_email", "email") {
+				newEmail = strings.ToLower(getS("contactEmail", "contact_email", "email"))
+				if newEmail != "" {
+					// Ensure email isn't already used by a different user
+					var conflictID int64
+					c.DB.WithContext(ctx).Raw("SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND id <> ? LIMIT 1", newEmail, userID).Scan(&conflictID)
+					if conflictID > 0 {
+						http.Error(w, "email already in use by another account", 409); return
+					}
+					updates["email"] = newEmail
+				}
+			}
+			newPhone := ""
+			if hasKey("contactPhone", "phone", "phoneNumber", "mobile", "mobileNumber") {
+				newPhone = getS("contactPhone", "phone", "phoneNumber", "mobile", "mobileNumber")
+				updates["phone"] = newPhone
+				updates["phone_number"] = newPhone
+			}
+			if hasKey("aadharNumber", "aadhaarNumber", "aadhar_number") {
+				updates["aadhar_number"] = getS("aadharNumber", "aadhaarNumber", "aadhar_number")
+			}
+			if hasKey("panNumber", "pan_number") {
+				updates["pan_number"] = getS("panNumber", "pan_number")
+			}
+			if hasKey("gstNumber", "gst_number") {
+				updates["gst_number"] = getS("gstNumber", "gst_number")
+			}
+			if hasKey("bankName", "bank_name") {
+				updates["bank_name"] = getS("bankName", "bank_name")
+			}
+			if hasKey("bankAccountNumber", "bank_account_number", "accountNumber") {
+				updates["bank_account_number"] = getS("bankAccountNumber", "bank_account_number", "accountNumber")
+			}
+			if hasKey("ifscCode", "ifsc_code", "bankIfsc") {
+				v := getS("ifscCode", "ifsc_code", "bankIfsc")
+				updates["ifsc_code"] = v
+				updates["bank_ifsc"] = v
+			}
+			if hasKey("panDocUrl", "pan_doc_url", "panDocument") {
+				updates["pan_doc_url"] = getS("panDocUrl", "pan_doc_url", "panDocument")
+			}
+			if hasKey("aadharDocUrl", "aadhar_doc_url", "aadhaarDocUrl", "aadharDocument") {
+				updates["aadhar_doc_url"] = getS("aadharDocUrl", "aadhar_doc_url", "aadhaarDocUrl", "aadharDocument")
+			}
+			if hasKey("bankDocUrl", "bank_doc_url", "bankDocument") {
+				updates["bank_doc_url"] = getS("bankDocUrl", "bank_doc_url", "bankDocument")
+			}
+			if hasKey("agreementUrl", "agreement_url", "signedAgreementUrl", "signed_agreement_url", "agreementDocument") {
+				v := getS("agreementUrl", "agreement_url", "signedAgreementUrl", "signed_agreement_url", "agreementDocument")
+				updates["agreement_url"] = v
+				updates["signed_agreement_url"] = v
+			}
+			if revShare, ok := getF("defaultRevenueSharePercentage", "revenueSharePercent", "revenue_share_percent", "revenueShare"); ok {
+				updates["revenue_share"] = revShare
+				updates["revenue_share_percent"] = revShare
+			}
+			if hasKey("status") {
+				if st := strings.ToUpper(getS("status")); st != "" { updates["status"] = st }
+			}
+			if hasKey("kycStatus", "kyc_status") {
+				if ks := strings.ToUpper(getS("kycStatus", "kyc_status")); ks != "" { updates["kyc_status"] = ks }
+			}
+
+			var targetProfileID int64 = id
+			if hasProfile {
+				cleanUpdates := filterToTableColumns(c, "producer_profiles", updates)
+				if err := c.DB.WithContext(ctx).Table("producer_profiles").Where("id = ?", id).Updates(cleanUpdates).Error; err != nil {
+					http.Error(w, "failed to update producer: "+err.Error(), 500); return
+				}
+			} else {
+				updates["user_id"] = userID
+				if _, ok := updates["status"]; !ok { updates["status"] = "APPROVED" }
+				if _, ok := updates["kyc_status"]; !ok { updates["kyc_status"] = "PENDING" }
+				updates["onboarding_status"] = "COMPLETED"
+				updates["is_active"] = true
+				updates["created_at"] = now
+				cleanProfile := filterToTableColumns(c, "producer_profiles", updates)
+				if err := c.DB.WithContext(ctx).Table("producer_profiles").Create(cleanProfile).Error; err != nil {
+					http.Error(w, "failed to create producer profile: "+err.Error(), 500); return
+				}
+				c.DB.WithContext(ctx).Raw("SELECT id FROM producer_profiles WHERE user_id = ? ORDER BY id DESC LIMIT 1", userID).Scan(&targetProfileID)
+			}
+
+			// Keep linked users row in sync (email, full_name, phone)
+			if userID > 0 {
+				userUpdates := map[string]interface{}{"updated_at": now}
+				if newEmail != "" { userUpdates["email"] = newEmail }
+				if v, ok := updates["contact_person"].(string); ok && v != "" { userUpdates["full_name"] = v }
+				if hasKey("contactPhone", "phone", "phoneNumber", "mobile", "mobileNumber") { userUpdates["phone"] = nilIfEmpty(newPhone) }
+				if len(userUpdates) > 1 {
+					cleanUserUpdates := filterToTableColumns(c, "users", userUpdates)
+					_ = c.DB.WithContext(ctx).Table("users").Where("id = ?", userID).Updates(cleanUserUpdates).Error
+				}
+			}
+
+			updated := map[string]interface{}{}
+			_ = c.DB.WithContext(ctx).Table("producer_profiles").Where("id = ?", targetProfileID).Take(&updated).Error
+			updated = normalizeContentRow(updated)
+			w.Header().Set("Content-Type","application/json")
+			json.NewEncoder(w).Encode(updated)
 			return
 		}
 

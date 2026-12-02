@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { Card, Tabs, Table, Button, Space, Tag, message, Typography, Form, Input, Switch, Row, Col, Statistic, Divider, Alert, Drawer, Descriptions, Modal } from "antd";
-import { ReloadOutlined, CheckOutlined, CloseOutlined, SaveOutlined, EyeOutlined, KeyOutlined, CopyOutlined } from "@ant-design/icons";
+import { ReloadOutlined, CheckOutlined, CloseOutlined, SaveOutlined, EyeOutlined, KeyOutlined, CopyOutlined, EditOutlined } from "@ant-design/icons";
 import { apiGet, apiPost, apiPut, extractArray } from "../../providers/api";
 
 const PRODUCER_PORTAL_URL = "https://producer.maxxpixels.com/login";
@@ -164,6 +164,7 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
           render: (_, r) => (
             <Space>
               <Button size="small" icon={<EyeOutlined />} onClick={() => setViewProducer(r)}>View</Button>
+              <Button size="small" icon={<EditOutlined />} onClick={() => navigate(`/admin/producers/${r.id}?edit=1`)}>Edit</Button>
               <Button size="small" icon={<KeyOutlined />} onClick={() => resetProducerPassword(r)}>Reset PW</Button>
               <Button size="small" type="primary" icon={<CheckOutlined />} onClick={async () => { await apiPost(`/admin/producers/${r.id}/approve`, {}); message.success("Producer approved"); load(); }}>Approve</Button>
               <Button size="small" danger icon={<CloseOutlined />} onClick={async () => { await apiPost(`/admin/producers/${r.id}/reject`, { reason: "Incomplete KYC" }); message.info("Producer rejected"); load(); }}>Reject</Button>
@@ -184,6 +185,9 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
       extra={
         viewProducer && (
           <Space>
+            <Button size="small" icon={<EditOutlined />} onClick={() => { const pid = viewProducer.id; setViewProducer(null); navigate(`/admin/producers/${pid}?edit=1`); }}>
+              Edit
+            </Button>
             <Button size="small" icon={<CopyOutlined />} onClick={() => copyProducerLoginDetails(viewProducer.email)} title="Existing passwords are encrypted; use Reset PW & Copy to include a password">
               Copy URL & Email
             </Button>
