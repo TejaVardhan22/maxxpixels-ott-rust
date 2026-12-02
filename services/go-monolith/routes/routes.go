@@ -3147,12 +3147,35 @@ func adminMoviesListHandler(c *wire.Container) http.HandlerFunc {
 
 func syncContentTaxonomies(c *wire.Container, ctx context.Context, contentID int64, body map[string]interface{}) {
 	// categories
-	if raw, ok := body["categories"]; ok {
-		if arr, ok := raw.([]interface{}); ok {
+	// categories (supports "categories" or "category", array or string)
+	rawCats, hasCats := body["categories"]
+	if !hasCats || rawCats == nil {
+		rawCats, hasCats = body["category"]
+	}
+	if hasCats {
+		var catList []interface{}
+		switch t := rawCats.(type) {
+		case []interface{}:
+			catList = t
+		case []string:
+			for _, s := range t { catList = append(catList, s) }
+		case string:
+			for _, s := range strings.Split(t, ",") {
+				if st := strings.TrimSpace(s); st != "" { catList = append(catList, st) }
+			}
+		}
+		if catList != nil {
 			c.DB.WithContext(ctx).Exec("DELETE FROM content_categories WHERE content_id=?", contentID)
-			for _, it := range arr {
+			for _, it := range catList {
 				name := ""
-				switch v := it.(type) { case string: name = v; case map[string]interface{}: name = fmt.Sprintf("%v", firstNonNil(v["name"], v["title"], v["slug"], v["id"])) }
+				switch v := it.(type) {
+				case string:
+					name = v
+				case map[string]interface{}:
+					name = fmt.Sprintf("%v", firstNonNil(v["name"], v["title"], v["slug"], v["id"]))
+				default:
+					name = fmt.Sprintf("%v", v)
+				}
 				name = strings.TrimSpace(name)
 				if name == "" || name == "<nil>" { continue }
 				var catID int64
@@ -3162,13 +3185,35 @@ func syncContentTaxonomies(c *wire.Container, ctx context.Context, contentID int
 			}
 		}
 	}
-	// genres
-	if raw, ok := body["genres"]; ok {
-		if arr, ok := raw.([]interface{}); ok {
+	// genres (supports "genres" or "genre", array or string)
+	rawGens, hasGens := body["genres"]
+	if !hasGens || rawGens == nil {
+		rawGens, hasGens = body["genre"]
+	}
+	if hasGens {
+		var genList []interface{}
+		switch t := rawGens.(type) {
+		case []interface{}:
+			genList = t
+		case []string:
+			for _, s := range t { genList = append(genList, s) }
+		case string:
+			for _, s := range strings.Split(t, ",") {
+				if st := strings.TrimSpace(s); st != "" { genList = append(genList, st) }
+			}
+		}
+		if genList != nil {
 			c.DB.WithContext(ctx).Exec("DELETE FROM content_genres WHERE content_id=?", contentID)
-			for _, it := range arr {
+			for _, it := range genList {
 				name := ""
-				switch v := it.(type) { case string: name = v; case map[string]interface{}: name = fmt.Sprintf("%v", firstNonNil(v["name"], v["title"], v["slug"], v["id"])) }
+				switch v := it.(type) {
+				case string:
+					name = v
+				case map[string]interface{}:
+					name = fmt.Sprintf("%v", firstNonNil(v["name"], v["title"], v["slug"], v["id"]))
+				default:
+					name = fmt.Sprintf("%v", v)
+				}
 				name = strings.TrimSpace(name)
 				if name == "" || name == "<nil>" { continue }
 				var genID int64
@@ -3222,8 +3267,8 @@ func adminMoviesItemHandler(c *wire.Container) http.HandlerFunc {
 				delete(body, "id")
 				rawBody := map[string]interface{}{}
 				for k,v := range body { rawBody[k]=v }
-				body = normalizeContentWriteBody(body)
 				resolveProducerOnContent(c, body)
+				body = normalizeContentWriteBody(body)
 				ensureContentSlug(c, ctx, body)
 				if _, ok := body["created_at"]; !ok { body["created_at"] = time.Now().UTC() }
 				body["updated_at"] = time.Now().UTC()
@@ -3370,8 +3415,8 @@ func adminMoviesItemHandler(c *wire.Container) http.HandlerFunc {
 			delete(body, "id")
 			rawBody := map[string]interface{}{}
 			for k,v := range body { rawBody[k]=v }
-			body = normalizeContentWriteBody(body)
 			resolveProducerOnContent(c, body)
+			body = normalizeContentWriteBody(body)
 			if s, ok := body["slug"].(string); !ok || strings.TrimSpace(s) == "" {
 				delete(body, "slug")
 			}
@@ -3425,8 +3470,22 @@ func adminMoviesItemHandler(c *wire.Container) http.HandlerFunc {
 func syncMoviesTableRow(c *wire.Container, ctx context.Context, contentID int64, raw map[string]interface{}) {
 	pickStr := func(keys ...string) string {
 		for _, k := range keys {
-			if v, ok := raw[k].(string); ok && strings.TrimSpace(v) != "" {
-				return strings.TrimSpace(v)
+			switch v := raw[k].(type) {
+			case string:
+				if strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v)
+				}
+			case []interface{}:
+				if len(v) > 0 {
+					s := strings.TrimSpace(fmt.Sprintf("%v", v[0]))
+					if s != "" && s != "<nil>" {
+						return s
+					}
+				}
+			case []string:
+				if len(v) > 0 && strings.TrimSpace(v[0]) != "" {
+					return strings.TrimSpace(v[0])
+				}
 			}
 		}
 		return ""
@@ -3919,22 +3978,39 @@ func resolveProducerOnContent(c *wire.Container, body map[string]interface{}) {
 		}
 	}
 	// name from producer array or string
-	if _, hasID := body["producer_id"]; !hasID {
-		if v, ok := body["producer"]; ok {
-			var name string
-			switch t := v.(type) {
-			case []interface{}: if len(t)>0 { name = strings.TrimSpace(fmt.Sprintf("%v", t[0])) }
-			case []string: if len(t)>0 { name = strings.TrimSpace(t[0]) }
-			case string: name = strings.TrimSpace(t)
+	for _, pk := range []string{"producer", "productionHouse", "production_house", "productionName", "production_name", "producerName"} {
+		v, ok := body[pk]
+		if !ok {
+			continue
+		}
+		var name string
+		switch t := v.(type) {
+		case []interface{}:
+			if len(t) > 0 {
+				name = strings.TrimSpace(fmt.Sprintf("%v", t[0]))
 			}
-			if name != "" && name != "<nil>" {
+		case []string:
+			if len(t) > 0 {
+				name = strings.TrimSpace(t[0])
+			}
+		case string:
+			name = strings.TrimSpace(t)
+		}
+		if name != "" && name != "<nil>" {
+			body["production_name"] = name
+			if _, hasID := body["producer_id"]; !hasID {
 				var p struct{ ID int64 }
-				c.DB.Table("producer_profiles").Select("id").Where("company_name = ? OR email = ?", name, name).Limit(1).Scan(&p)
-				if p.ID > 0 { body["producer_id"] = p.ID }
-			} else {
-				// explicitly cleared
-				body["producer_id"] = nil
+				c.DB.Table("producer_profiles").Select("id").
+					Where("LOWER(COALESCE(company_name,'')) = LOWER(?) OR LOWER(COALESCE(contact_person,'')) = LOWER(?) OR LOWER(COALESCE(email,'')) = LOWER(?)", name, name, name).
+					Limit(1).Scan(&p)
+				if p.ID > 0 {
+					body["producer_id"] = p.ID
+				}
 			}
+			break
+		} else if pk == "producer" {
+			body["producer_id"] = nil
+			body["production_name"] = nil
 		}
 	}
 	// don't write producer name array into contents table
