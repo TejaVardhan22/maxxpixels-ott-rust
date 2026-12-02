@@ -1044,6 +1044,16 @@ func makeVideoPlayHandler(c *wire.Container) http.HandlerFunc {
 		if streamURL != "" && !isTrailer {
 			resumePos = recordPlaybackStart(c, r.Context(), r, contentID, episodeID, uid, sessionID, body, durSecs)
 		}
+		var adQueue map[string]interface{}
+		var firstVast interface{}
+		adsEnabled := false
+		if !isTrailer {
+			devType := detectClientPlatform(r, body)
+			langCode, _ := cn["originalLanguageCode"].(string)
+			cType, _ := cn["contentType"].(string)
+			adQueue, firstVast, adsEnabled = buildAdQueue(c, r.Context(), contentID, devType, langCode, cType)
+		}
+		showAds := adsEnabled || mode == "AVOD"
 		w.Header().Set("Content-Type","application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"data": map[string]interface{}{
@@ -1056,14 +1066,179 @@ func makeVideoPlayHandler(c *wire.Container) http.HandlerFunc {
 				"isPremium": mode == "SVOD" || mode == "TVOD",
 				"quality": toInt64(body["quality"]),
 				"expires_in": 14400,
-				"show_ads": mode == "AVOD",
-				"showAds": mode == "AVOD",
-				"vast_tag_url": nil,
+				"show_ads": showAds,
+				"showAds": showAds,
+				"vast_tag_url": firstVast,
+				"vastTagUrl": firstVast,
+				"ads": map[string]interface{}{"enabled": adsEnabled, "queue": adQueue},
+				"adQueue": adQueue,
+				"ad_queue": adQueue,
 				"subtitles": []interface{}{},
 				"resume_position_seconds": resumePos,
 				"duration_seconds": durSecs,
 			},
 			"status":"ok",
+		})
+	}
+}
+
+func buildAdQueue(c *wire.Container, ctx context.Context, contentID int64, deviceType, langCode, contentType string) (map[string]interface{}, interface{}, bool) {
+	preRoll := make([]map[string]interface{}, 0)
+	midRoll := make([]map[string]interface{}, 0)
+	postRoll := make([]map[string]interface{}, 0)
+	var firstVast interface{}
+	if c == nil || c.DB == nil {
+		return map[string]interface{}{"pre_roll": preRoll, "mid_roll": midRoll, "post_roll": postRoll}, nil, false
+	}
+
+	rows := make([]map[string]interface{}, 0)
+	_ = c.DB.WithContext(ctx).Table("ad_campaigns").
+		Where("UPPER(COALESCE(status,'ACTIVE')) IN ('ACTIVE','RUNNING','LIVE')").
+		Order("id DESC").Limit(50).Find(&rows).Error
+
+	cdnHost := strings.TrimRight(strings.TrimSpace(os.Getenv("BUNNY_STREAM_CDN_HOSTNAME")), "/")
+	devUpper := strings.ToUpper(strings.TrimSpace(deviceType))
+	langLower := strings.ToLower(strings.TrimSpace(langCode))
+	typeUpper := strings.ToUpper(strings.TrimSpace(contentType))
+
+	for _, row := range rows {
+		n := normalizeContentRow(row)
+		// Respect target impressions cap if set
+		if target := toInt64(n["impressionsTarget"]); target > 0 {
+			if delivered := toInt64(n["impressionsDelivered"]); delivered >= target {
+				continue
+			}
+		}
+		// Optional targeting filters (only skip if explicitly restricted and doesn't match)
+		if td, ok := n["targetDevices"].(string); ok && strings.TrimSpace(td) != "" && !strings.EqualFold(strings.TrimSpace(td), "ALL") && devUpper != "" {
+			if !strings.Contains(strings.ToUpper(td), devUpper) && !(devUpper == "ANDROID" && strings.Contains(strings.ToUpper(td), "MOBILE")) && !(devUpper == "IOS" && strings.Contains(strings.ToUpper(td), "MOBILE")) {
+				continue
+			}
+		}
+		if tl, ok := n["targetLanguage"].(string); ok && strings.TrimSpace(tl) != "" && !strings.EqualFold(strings.TrimSpace(tl), "ALL") && langLower != "" {
+			if !strings.Contains(strings.ToLower(tl), langLower) {
+				continue
+			}
+		}
+		if tc, ok := n["targetContentType"].(string); ok && strings.TrimSpace(tc) != "" && !strings.EqualFold(strings.TrimSpace(tc), "ALL") && typeUpper != "" {
+			if !strings.Contains(strings.ToUpper(tc), typeUpper) {
+				continue
+			}
+		}
+
+		videoURL := ""
+		for _, k := range []string{"videoUrl", "video_url"} {
+			if s, ok := n[k].(string); ok && strings.TrimSpace(s) != "" {
+				videoURL = strings.TrimSpace(s)
+				break
+			}
+		}
+		vastURL := ""
+		for _, k := range []string{"vastTagUrl", "vast_tag_url"} {
+			if s, ok := n[k].(string); ok && strings.TrimSpace(s) != "" {
+				vastURL = strings.TrimSpace(s)
+				break
+			}
+		}
+		if videoURL == "" && cdnHost != "" {
+			for _, k := range []string{"bunnyVideoGuid", "bunny_video_guid", "streamVideoId", "stream_video_id"} {
+				if s, ok := n[k].(string); ok && strings.TrimSpace(s) != "" {
+					videoURL = fmt.Sprintf("https://%s/%s/playlist.m3u8", cdnHost, strings.TrimSpace(s))
+					break
+				}
+			}
+		}
+		if videoURL == "" && vastURL == "" {
+			continue
+		}
+		if vastURL != "" && firstVast == nil {
+			firstVast = vastURL
+		}
+
+		title := fmt.Sprintf("%v", firstNonNil(n["campaignName"], n["name"], n["advertiserName"], "Advertisement"))
+		if title == "<nil>" || strings.TrimSpace(title) == "" {
+			title = "Advertisement"
+		}
+		skipAfter := int64(5)
+		if v := firstNonNil(n["skipOffsetSeconds"], n["skip_offset_seconds"]); v != nil {
+			skipAfter = toInt64(v)
+		}
+		dur := toInt64(firstNonNil(n["durationSeconds"], n["duration_seconds"]))
+		clickURL, _ := firstNonNil(n["clickUrl"], n["click_url"]).(string)
+		adID := toInt64(n["id"])
+
+		item := map[string]interface{}{
+			"id":               adID,
+			"ad_id":            adID,
+			"campaign_id":      adID,
+			"title":            title,
+			"name":             title,
+			"video_url":        videoURL,
+			"videoUrl":         videoURL,
+			"stream_url":       videoURL,
+			"tag_url":          vastURL,
+			"tagUrl":           vastURL,
+			"click_url":        clickURL,
+			"clickUrl":         clickURL,
+			"skip_after":       skipAfter,
+			"skipAfter":        skipAfter,
+			"duration_seconds": dur,
+			"durationSeconds":  dur,
+		}
+
+		breakType := strings.ToUpper(fmt.Sprintf("%v", firstNonNil(n["adBreakType"], n["ad_break_type"], n["adType"], n["ad_type"], "PRE_ROLL")))
+		switch {
+		case strings.Contains(breakType, "MID"):
+			item["time_markers"] = []int{120, 300, 600, 900}
+			midRoll = append(midRoll, item)
+		case strings.Contains(breakType, "POST"):
+			postRoll = append(postRoll, item)
+		default:
+			preRoll = append(preRoll, item)
+		}
+	}
+
+	hasAds := len(preRoll) > 0 || len(midRoll) > 0 || len(postRoll) > 0
+	queue := map[string]interface{}{
+		"enabled":   hasAds,
+		"pre_roll":  preRoll,
+		"mid_roll":  midRoll,
+		"post_roll": postRoll,
+	}
+	return queue, firstVast, hasAds
+}
+
+func publicAdQueueHandler(c *wire.Container) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		contentID, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("video_id")), 10, 64)
+		if contentID == 0 {
+			contentID, _ = strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("content_id")), 10, 64)
+		}
+		devParam := strings.TrimSpace(r.URL.Query().Get("device"))
+		devType := detectClientPlatform(r, map[string]interface{}{"device": devParam})
+		langCode := ""
+		contentType := ""
+		if contentID > 0 {
+			var cr struct {
+				Lang  string `gorm:"column:original_language_code"`
+				CType string `gorm:"column:content_type"`
+			}
+			c.DB.WithContext(ctx).Table("contents").Select("COALESCE(original_language_code,'') as original_language_code, COALESCE(content_type,'') as content_type").Where("id = ?", contentID).Scan(&cr)
+			langCode = cr.Lang
+			contentType = cr.CType
+		}
+		queue, firstVast, hasAds := buildAdQueue(c, ctx, contentID, devType, langCode, contentType)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"enabled":      hasAds,
+			"vast_tag_url": firstVast,
+			"pre_roll":     queue["pre_roll"],
+			"mid_roll":     queue["mid_roll"],
+			"post_roll":    queue["post_roll"],
+			"queue":        queue,
+			"data":         queue,
+			"result":       queue,
 		})
 	}
 }
@@ -2083,12 +2258,10 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 		r.HandleFunc(pfx, adsH)
 		r.HandleFunc(pfx+"/", adsH)
 	}
-	// public ad event ingest for clients
+	// public ad queue and event ingest for clients (Web / Mobile / TV)
+	adQueueH := publicAdQueueHandler(c)
 	for _, p := range []string{"/ads/queue", "/api/ads/queue", "/api/v1/ads/queue"} {
-		r.HandleFunc(p, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"result":[],"data":[],"items":[],"queue":[]}`))
-		})
+		r.HandleFunc(p, adQueueH)
 	}
 	for _, p := range []string{"/ads/events", "/api/ads/events", "/api/v1/ads/events"} {
 		r.HandleFunc(p, adsH)
@@ -5860,6 +6033,11 @@ func adminAdsRouter(c *wire.Container) http.HandlerFunc {
 				delete(body, "id")
 				if _, ok := body["created_at"]; !ok { body["created_at"] = time.Now().UTC() }
 				if err := c.DB.WithContext(ctx).Table("ad_events").Create(&body).Error; err != nil { http.Error(w, err.Error(), 500); return }
+				if et, _ := body["event_type"].(string); strings.EqualFold(et, "IMPRESSION") {
+					if cid := toInt64(firstNonNil(body["campaign_id"], body["campaignId"])); cid > 0 {
+						_ = c.DB.WithContext(ctx).Exec("UPDATE ad_campaigns SET impressions_delivered = COALESCE(impressions_delivered, 0) + 1 WHERE id = ?", cid).Error
+					}
+				}
 				w.Header().Set("Content-Type", "application/json"); w.WriteHeader(201)
 				json.NewEncoder(w).Encode(normalizeContentRow(body))
 				return
