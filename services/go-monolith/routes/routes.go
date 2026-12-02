@@ -3094,7 +3094,7 @@ func adminDashboardHandler(c *wire.Container) http.HandlerFunc {
 				c.DB.WithContext(ctx).Table("payments").Where("status IN ? AND created_at >= ? AND created_at < ?", []string{"SUCCESS","CAPTURED","PAID"}, startDay, endDay).Select("COALESCE(SUM(amount),0)").Scan(&rev)
 				c.DB.WithContext(ctx).Table("users").Where("created_at >= ? AND created_at < ?", startDay, endDay).Count(&newUsers)
 				c.DB.WithContext(ctx).Table("playback_sessions").Where("started_at >= ? AND started_at < ?", startDay, endDay).Count(&streams)
-				c.DB.WithContext(ctx).Table("watch_history").Where("updated_at >= ? AND updated_at < ?", startDay, endDay).Select("COALESCE(SUM(COALESCE(watched_seconds,0)),0)/3600.0").Scan(&watchHrs)
+				c.DB.WithContext(ctx).Table("watch_history").Where("COALESCE(last_watched_at, updated_at) >= ? AND COALESCE(last_watched_at, updated_at) < ?", startDay, endDay).Select("COALESCE(SUM(GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0))),0)/3600.0").Scan(&watchHrs)
 				out = append(out, trend{Label: startDay.Format(labelFmt), Revenue: math.Round(rev*100)/100, Users: newUsers, WatchHours: math.Round(watchHrs*100)/100, Streams: streams})
 			}
 			return out
@@ -3114,7 +3114,7 @@ func adminDashboardHandler(c *wire.Container) http.HandlerFunc {
 				c.DB.WithContext(ctx).Table("payments").Where("status IN ? AND created_at >= ? AND created_at < ?", []string{"SUCCESS","CAPTURED","PAID"}, m, next).Select("COALESCE(SUM(amount),0)").Scan(&rev)
 				c.DB.WithContext(ctx).Table("users").Where("created_at >= ? AND created_at < ?", m, next).Count(&newUsers)
 				c.DB.WithContext(ctx).Table("playback_sessions").Where("started_at >= ? AND started_at < ?", m, next).Count(&streams)
-				c.DB.WithContext(ctx).Table("watch_history").Where("updated_at >= ? AND updated_at < ?", m, next).Select("COALESCE(SUM(COALESCE(watched_seconds,0)),0)/3600.0").Scan(&watchHrs)
+				c.DB.WithContext(ctx).Table("watch_history").Where("COALESCE(last_watched_at, updated_at) >= ? AND COALESCE(last_watched_at, updated_at) < ?", m, next).Select("COALESCE(SUM(GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0))),0)/3600.0").Scan(&watchHrs)
 				out = append(out, trend{Label: m.Format("Jan"), Revenue: math.Round(rev*100)/100, Users: newUsers, WatchHours: math.Round(watchHrs*100)/100, Streams: streams})
 			}
 			return out
@@ -3151,8 +3151,11 @@ func adminDashboardHandler(c *wire.Container) http.HandlerFunc {
 		c.DB.WithContext(ctx).Raw(`
 			SELECT c.id, c.title, COALESCE(c.content_type,'MOVIE') as content_type,
 			       COALESCE(c.view_count,0) as total_views,
-			       COALESCE((SELECT SUM(COALESCE(wh.watched_seconds,0))/3600.0 FROM watch_history wh WHERE wh.content_id=c.id),0) as watch_hours,
-			       0::float as total_revenue,
+			       ROUND(GREATEST(
+			           COALESCE((SELECT SUM(GREATEST(COALESCE(wh.watched_seconds,0), COALESCE(wh.watched_duration_seconds,0), COALESCE(wh.position_seconds,0)))/3600.0 FROM watch_history wh WHERE wh.content_id=c.id), 0),
+			           COALESCE((SELECT SUM(COALESCE(ps.current_position_seconds,0))/3600.0 FROM playback_sessions ps WHERE ps.content_id=c.id), 0)
+			       )::numeric, 2)::float as watch_hours,
+			       COALESCE((SELECT SUM(COALESCE(cp.amount_paid, cp.price, 0)) FROM content_purchases cp WHERE cp.content_id=c.id AND UPPER(COALESCE(cp.status,'ACTIVE')) IN ('ACTIVE','COMPLETED','PAID','SUCCESS')), 0)::float as total_revenue,
 			       COALESCE(c.age_rating, 'U/A 13+') as rating
 			FROM contents c ORDER BY c.view_count DESC NULLS LAST LIMIT 6`).Scan(&topContent)
 

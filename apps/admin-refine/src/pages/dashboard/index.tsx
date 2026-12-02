@@ -486,7 +486,7 @@ const DashboardPage: React.FC = () => {
                 { title: "Title", dataIndex: "title", render: (v) => <strong>{v}</strong> },
                 { title: "Type", dataIndex: "contentType", render: (v) => <Tag color="blue">{v || "MOVIE"}</Tag> },
                 { title: "Views", dataIndex: "totalViews", render: (v) => Number(v || 0).toLocaleString() },
-                { title: "Watch Hrs", dataIndex: "watchHours", render: (v) => `${v || 0} hrs` },
+                { title: "Watch Hrs", dataIndex: "watchHours", render: (v) => `${Number(v || 0).toFixed(2)} hrs` },
                 { title: "Revenue", dataIndex: "totalRevenue", render: (v) => <Text style={{ color: "#52c41a" }}>{fmtCurrency(v)}</Text> },
                 { title: "Rating", dataIndex: "rating", render: (v) => <Tag>{v || "U/A 13+"}</Tag> },
               ]}
