@@ -1,8 +1,28 @@
 import React, { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router";
 import { Card, Descriptions, Table, Tag, Button, Space, Typography, Spin, message, Modal } from "antd";
-import { ArrowLeftOutlined, ReloadOutlined, KeyOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, ReloadOutlined, KeyOutlined, CopyOutlined } from "@ant-design/icons";
 import { apiGet, apiPost, extractArray } from "../../providers/api";
+
+const PRODUCER_PORTAL_URL = "https://producer.maxxpixels.com/login";
+
+const copyProducerLoginDetails = (email?: string, password?: string) => {
+  const lines = [
+    "MaxxPixels Producer Portal Login Details",
+    `Portal URL: ${PRODUCER_PORTAL_URL}`,
+    `Email: ${email || "—"}`,
+  ];
+  if (password) lines.push(`Password: ${password}`);
+  const text = lines.join("\n");
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(
+      () => message.success("Login details copied to clipboard"),
+      () => message.error("Failed to copy login details")
+    );
+  } else {
+    message.info(text);
+  }
+};
 
 export const ProducerDetailPage: React.FC = () => {
   const { id } = useParams();
@@ -32,7 +52,27 @@ export const ProducerDetailPage: React.FC = () => {
     if (!id) return;
     try {
       const res = await apiPost<any>(`/admin/producers/${id}/reset-password`, {});
-      Modal.info({ title: "Producer Password Reset", content: <div><p><b>Email:</b> {res?.email || producer?.email}</p><p><b>New Password:</b> <code>{res?.newPassword}</code></p><p>Share securely with producer.</p></div> });
+      const email = res?.email || producer?.email || "";
+      const newPassword = res?.newPassword || "";
+      Modal.info({
+        title: "Producer Password Reset",
+        width: 480,
+        content: (
+          <Space direction="vertical" size={8} style={{ width: "100%", marginTop: 8 }}>
+            <div><b>Portal URL:</b> <a href={PRODUCER_PORTAL_URL} target="_blank" rel="noreferrer">{PRODUCER_PORTAL_URL}</a></div>
+            <div><b>Email:</b> {email || "—"}</div>
+            <div><b>New Password:</b> <code>{newPassword}</code></div>
+            <Button
+              type="primary"
+              size="small"
+              icon={<CopyOutlined />}
+              onClick={() => copyProducerLoginDetails(email, newPassword)}
+            >
+              Copy All Login Details
+            </Button>
+          </Space>
+        ),
+      });
     } catch (e: any) {
       message.error(e?.message || "Failed to reset password");
     }
@@ -45,7 +85,8 @@ export const ProducerDetailPage: React.FC = () => {
       <Space style={{ marginBottom: 16 }}>
         <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/admin/producers")}>Back to Producers</Button>
         <Button icon={<ReloadOutlined />} onClick={load}>Refresh</Button>
-        <Button icon={<KeyOutlined />} onClick={resetPassword}>Reset Password</Button>
+        <Button icon={<CopyOutlined />} disabled={!producer?.email} onClick={() => copyProducerLoginDetails(producer?.email)}>Copy Login Info</Button>
+        <Button type="primary" icon={<KeyOutlined />} onClick={resetPassword}>Reset Password</Button>
       </Space>
       <Spin spinning={loading}>
         <Card title={`Producer: ${producer?.companyName || producer?.name || producer?.fullName || id || ""}`} style={{ marginBottom: 16 }}>
@@ -55,6 +96,9 @@ export const ProducerDetailPage: React.FC = () => {
               <Descriptions.Item label="Status"><Tag color={producer.status === "APPROVED" || producer.status === "ACTIVE" ? "green" : "orange"}>{producer.status || "—"}</Tag></Descriptions.Item>
               <Descriptions.Item label="Name / Studio">{producer.companyName || producer.name || producer.fullName || "—"}</Descriptions.Item>
               <Descriptions.Item label="Login Email">{producer.email || "—"}</Descriptions.Item>
+              <Descriptions.Item label="Portal Login URL" span={2}>
+                <a href={PRODUCER_PORTAL_URL} target="_blank" rel="noreferrer">{PRODUCER_PORTAL_URL}</a>
+              </Descriptions.Item>
               <Descriptions.Item label="Phone">{producer.phoneNumber || producer.phone || "—"}</Descriptions.Item>
               <Descriptions.Item label="KYC Status">{producer.kycStatus || "—"}</Descriptions.Item>
               <Descriptions.Item label="User ID">{producer.userId || "—"}</Descriptions.Item>

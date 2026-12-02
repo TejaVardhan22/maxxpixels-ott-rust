@@ -76,15 +76,33 @@ export const ProducerOnboardingPage: React.FC = () => {
           style={{ marginBottom: 16 }}
           message={`Producer "${receipt.studioName || receipt.companyName || ""}" Onboarded`}
           description={
-            <Space direction="vertical" size={4}>
-              <Text>Login Email: <strong>{receipt.contactEmail || "—"}</strong></Text>
+            <Space direction="vertical" size={6}>
+              <Text>Portal URL: <a href="https://producer.maxxpixels.com/login" target="_blank" rel="noreferrer"><strong>https://producer.maxxpixels.com/login</strong></a></Text>
+              <Text>Login Email: <strong>{receipt.contactEmail || receipt.email || "—"}</strong></Text>
               {receipt.loginPassword && (
                 <Space>
                   <Text>Provisioned Password: <code>{receipt.loginPassword}</code></Text>
-                  <Button size="small" icon={<CopyOutlined />} onClick={() => { navigator.clipboard?.writeText(receipt.loginPassword); message.success("Password copied"); }}>Copy</Button>
+                  <Button size="small" icon={<CopyOutlined />} onClick={() => { navigator.clipboard?.writeText(receipt.loginPassword); message.success("Password copied"); }}>Copy Password</Button>
                 </Space>
               )}
               <Text>Revenue Share: <strong>{receipt.defaultRevenueSharePercentage ?? 70}%</strong></Text>
+              <Button
+                type="primary"
+                size="small"
+                icon={<CopyOutlined />}
+                onClick={() => {
+                  const lines = [
+                    "MaxxPixels Producer Portal Login Details",
+                    "Portal URL: https://producer.maxxpixels.com/login",
+                    `Email: ${receipt.contactEmail || receipt.email || "—"}`,
+                    ...(receipt.loginPassword ? [`Password: ${receipt.loginPassword}`] : []),
+                  ].join("\n");
+                  navigator.clipboard?.writeText(lines);
+                  message.success("All login details copied to clipboard");
+                }}
+              >
+                Copy All Login Details
+              </Button>
             </Space>
           }
         />

@@ -1,8 +1,28 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { Card, Tabs, Table, Button, Space, Tag, message, Typography, Form, Input, Switch, Row, Col, Statistic, Divider, Alert, Drawer, Descriptions, Modal } from "antd";
-import { ReloadOutlined, CheckOutlined, CloseOutlined, SaveOutlined, EyeOutlined, KeyOutlined } from "@ant-design/icons";
+import { ReloadOutlined, CheckOutlined, CloseOutlined, SaveOutlined, EyeOutlined, KeyOutlined, CopyOutlined } from "@ant-design/icons";
 import { apiGet, apiPost, apiPut, extractArray } from "../../providers/api";
+
+const PRODUCER_PORTAL_URL = "https://producer.maxxpixels.com/login";
+
+const copyProducerLoginDetails = (email?: string, password?: string) => {
+  const lines = [
+    "MaxxPixels Producer Portal Login Details",
+    `Portal URL: ${PRODUCER_PORTAL_URL}`,
+    `Email: ${email || "—"}`,
+  ];
+  if (password) lines.push(`Password: ${password}`);
+  const text = lines.join("\n");
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(
+      () => message.success("Login details copied to clipboard"),
+      () => message.error("Failed to copy login details")
+    );
+  } else {
+    message.info(text);
+  }
+};
 
 export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "agents" }> = ({ defaultTab = "ads" }) => {
   const producersOnly = defaultTab === "producers";
@@ -96,9 +116,29 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
   const resetProducerPassword = async (r: any) => {
     try {
       const res = await apiPost<any>(`/admin/producers/${r.id}/reset-password`, {});
-      message.success(`Password reset for ${res?.email || r.email || "producer"}`);
-      if (res?.newPassword) {
-        Modal.info({ title: "Producer Password Reset", content: <div><p><b>Email:</b> {res.email || r.email}</p><p><b>New Password:</b> <code>{res.newPassword}</code></p><p>Share these login details securely with the producer.</p></div> });
+      const email = res?.email || r.email || "";
+      const newPassword = res?.newPassword || "";
+      message.success(`Password reset for ${email || "producer"}`);
+      if (newPassword) {
+        Modal.info({
+          title: "Producer Password Reset",
+          width: 480,
+          content: (
+            <Space direction="vertical" size={8} style={{ width: "100%", marginTop: 8 }}>
+              <div><b>Portal URL:</b> <a href={PRODUCER_PORTAL_URL} target="_blank" rel="noreferrer">{PRODUCER_PORTAL_URL}</a></div>
+              <div><b>Email:</b> {email || "—"}</div>
+              <div><b>New Password:</b> <code>{newPassword}</code></div>
+              <Button
+                type="primary"
+                size="small"
+                icon={<CopyOutlined />}
+                onClick={() => copyProducerLoginDetails(email, newPassword)}
+              >
+                Copy All Login Details
+              </Button>
+            </Space>
+          ),
+        });
       }
     } catch (e: any) {
       message.error(e?.message || "Failed to reset password");
@@ -134,12 +174,32 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
 
 
   const producerDrawer = (
-    <Drawer title="Producer Details" open={Boolean(viewProducer)} onClose={() => setViewProducer(null)} width={560}>
+    <Drawer
+      title="Producer Details"
+      open={Boolean(viewProducer)}
+      onClose={() => setViewProducer(null)}
+      width={560}
+      extra={
+        viewProducer && (
+          <Space>
+            <Button size="small" icon={<CopyOutlined />} onClick={() => copyProducerLoginDetails(viewProducer.email)}>
+              Copy Login Info
+            </Button>
+            <Button size="small" type="primary" icon={<KeyOutlined />} onClick={() => resetProducerPassword(viewProducer)}>
+              Reset PW
+            </Button>
+          </Space>
+        )
+      }
+    >
       {viewProducer && (
         <Descriptions size="small" column={1} bordered>
           <Descriptions.Item label="ID">{viewProducer.id}</Descriptions.Item>
           <Descriptions.Item label="Name / Studio">{viewProducer.companyName || viewProducer.name || viewProducer.fullName || "—"}</Descriptions.Item>
           <Descriptions.Item label="Login Email">{viewProducer.email || "—"}</Descriptions.Item>
+          <Descriptions.Item label="Portal Login URL">
+            <a href={PRODUCER_PORTAL_URL} target="_blank" rel="noreferrer">{PRODUCER_PORTAL_URL}</a>
+          </Descriptions.Item>
           <Descriptions.Item label="Phone">{viewProducer.phoneNumber || viewProducer.phone || "—"}</Descriptions.Item>
           <Descriptions.Item label="Status">{viewProducer.status || "—"}</Descriptions.Item>
           <Descriptions.Item label="KYC Status">{viewProducer.kycStatus || "—"}</Descriptions.Item>
