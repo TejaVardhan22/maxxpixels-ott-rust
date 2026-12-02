@@ -1039,6 +1039,11 @@ func makeVideoPlayHandler(c *wire.Container) http.HandlerFunc {
 		}
 
 		sessionID := fmt.Sprintf("sess_%d_%d", time.Now().UnixMilli(), time.Now().UnixNano()%1000000)
+		durSecs := toInt64(cn["durationSeconds"])
+		resumePos := int64(0)
+		if streamURL != "" && !isTrailer {
+			resumePos = recordPlaybackStart(c, r.Context(), r, contentID, episodeID, uid, sessionID, body, durSecs)
+		}
 		w.Header().Set("Content-Type","application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"data": map[string]interface{}{
@@ -1055,11 +1060,343 @@ func makeVideoPlayHandler(c *wire.Container) http.HandlerFunc {
 				"showAds": mode == "AVOD",
 				"vast_tag_url": nil,
 				"subtitles": []interface{}{},
-				"resume_position_seconds": 0,
-				"duration_seconds": toInt64(cn["durationSeconds"]),
+				"resume_position_seconds": resumePos,
+				"duration_seconds": durSecs,
 			},
 			"status":"ok",
 		})
+	}
+}
+
+func detectClientPlatform(r *http.Request, body map[string]interface{}) string {
+	for _, k := range []string{"deviceType", "device_type", "platform", "client", "device"} {
+		if v, ok := body[k].(string); ok {
+			s := strings.ToUpper(strings.TrimSpace(v))
+			switch {
+			case s == "" || s == "<NIL>":
+				continue
+			case strings.Contains(s, "ANDROID_TV") || strings.Contains(s, "ANDROIDTV") || s == "TV" || strings.Contains(s, "FIRETV") || strings.Contains(s, "ROKU") || strings.Contains(s, "TIZEN") || strings.Contains(s, "WEBOS"):
+				return "TV"
+			case strings.Contains(s, "IOS") || strings.Contains(s, "IPHONE") || strings.Contains(s, "IPAD"):
+				return "IOS"
+			case strings.Contains(s, "ANDROID"):
+				return "ANDROID"
+			case strings.Contains(s, "WEB") || strings.Contains(s, "BROWSER"):
+				return "WEB"
+			case strings.Contains(s, "MOBILE"):
+				// Fall through to User-Agent check to distinguish Android vs iOS
+			}
+		}
+	}
+	ua := strings.ToLower(r.Header.Get("User-Agent"))
+	switch {
+	case strings.Contains(ua, "android tv") || strings.Contains(ua, "googletv") || strings.Contains(ua, "smart-tv") || strings.Contains(ua, "smarttv") || strings.Contains(ua, "tizen") || strings.Contains(ua, "web0s"):
+		return "TV"
+	case strings.Contains(ua, "iphone") || strings.Contains(ua, "ipad") || strings.Contains(ua, "cfnetwork") || strings.Contains(ua, "darwin"):
+		return "IOS"
+	case strings.Contains(ua, "android") || strings.Contains(ua, "okhttp"):
+		return "ANDROID"
+	default:
+		return "WEB"
+	}
+}
+
+func clientIPFromRequest(r *http.Request) string {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		if idx := strings.Index(xff, ","); idx > 0 {
+			return strings.TrimSpace(xff[:idx])
+		}
+		return xff
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		return xri
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func resolveUserProfileID(c *wire.Container, ctx context.Context, uid int64) int64 {
+	if uid <= 0 {
+		return 0
+	}
+	var pid int64
+	c.DB.WithContext(ctx).Table("profiles").Select("id").Where("user_id = ?", uid).Order("is_default DESC, id ASC").Limit(1).Scan(&pid)
+	return pid
+}
+
+func incrementContentViewDeduped(c *wire.Container, ctx context.Context, r *http.Request, contentID, uid int64, deviceID string) bool {
+	if contentID <= 0 || c == nil || c.DB == nil {
+		return false
+	}
+	viewerKey := ""
+	if uid > 0 {
+		viewerKey = fmt.Sprintf("u:%d", uid)
+	} else if strings.TrimSpace(deviceID) != "" {
+		viewerKey = "d:" + strings.TrimSpace(deviceID)
+	} else {
+		viewerKey = "ip:" + clientIPFromRequest(r)
+	}
+	shouldCount := true
+	if c.Redis != nil {
+		dedupKey := fmt.Sprintf("view:dedup:%d:%s", contentID, viewerKey)
+		if _, exists := c.Redis.Get(ctx, dedupKey); exists {
+			shouldCount = false
+		} else {
+			_ = c.Redis.Set(ctx, dedupKey, "1", 15*time.Minute)
+		}
+	}
+	if shouldCount {
+		_ = c.DB.WithContext(ctx).Exec("UPDATE contents SET view_count = COALESCE(view_count, 0) + 1 WHERE id = ?", contentID).Error
+	}
+	return shouldCount
+}
+
+func upsertWatchHistory(c *wire.Container, ctx context.Context, uid, contentID, episodeID, posSecs, durSecs int64) {
+	if uid <= 0 || contentID <= 0 || c == nil || c.DB == nil {
+		return
+	}
+	pid := resolveUserProfileID(c, ctx, uid)
+	now := time.Now().UTC()
+	var pct float64
+	if durSecs > 0 && posSecs > 0 {
+		pct = math.Min(100, math.Round((float64(posSecs)*10000.0/float64(durSecs)))/100.0)
+	}
+	completed := pct >= 90.0
+
+	var existing struct {
+		ID             int64
+		WatchedSeconds int64
+	}
+	q := c.DB.WithContext(ctx).Table("watch_history").Select("id, COALESCE(watched_seconds, 0) as watched_seconds").Where("user_id = ? AND content_id = ?", uid, contentID)
+	if episodeID > 0 {
+		q = q.Where("episode_id = ?", episodeID)
+	}
+	q.Order("id DESC").Limit(1).Scan(&existing)
+
+	watched := posSecs
+	if existing.WatchedSeconds > watched {
+		watched = existing.WatchedSeconds
+	}
+	row := map[string]interface{}{
+		"position_seconds":         posSecs,
+		"progress_seconds":         posSecs,
+		"watched_seconds":          watched,
+		"watched_duration_seconds": watched,
+		"percentage":               pct,
+		"completed":                completed,
+		"is_completed":             completed,
+		"last_watched_at":          now,
+		"updated_at":               now,
+	}
+	if durSecs > 0 {
+		row["duration_seconds"] = durSecs
+		row["total_duration_seconds"] = durSecs
+	}
+	if existing.ID > 0 {
+		clean := filterToTableColumns(c, "watch_history", row)
+		if len(clean) > 0 {
+			_ = c.DB.WithContext(ctx).Table("watch_history").Where("id = ?", existing.ID).Updates(clean).Error
+		}
+		return
+	}
+	row["user_id"] = uid
+	if pid > 0 {
+		row["profile_id"] = pid
+	}
+	row["content_id"] = contentID
+	if episodeID > 0 {
+		row["episode_id"] = episodeID
+	}
+	row["created_at"] = now
+	clean := filterToTableColumns(c, "watch_history", row)
+	if len(clean) > 0 {
+		_ = c.DB.WithContext(ctx).Table("watch_history").Create(clean).Error
+	}
+}
+
+func recordPlaybackStart(c *wire.Container, ctx context.Context, r *http.Request, contentID, episodeID, uid int64, sessionID string, body map[string]interface{}, durSecs int64) int64 {
+	deviceID := ""
+	for _, k := range []string{"deviceId", "device_id"} {
+		if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
+			deviceID = strings.TrimSpace(v)
+			break
+		}
+	}
+	deviceType := detectClientPlatform(r, body)
+	ip := clientIPFromRequest(r)
+	now := time.Now().UTC()
+
+	// 1. Atomic realtime view_count increment (15m dedup per viewer+content via Redis)
+	incrementContentViewDeduped(c, ctx, r, contentID, uid, deviceID)
+
+	// 2. Create ACTIVE playback_sessions row (tracks client type: WEB/ANDROID/IOS/TV + concurrent streams)
+	pid := resolveUserProfileID(c, ctx, uid)
+	sessRow := map[string]interface{}{
+		"session_id":               sessionID,
+		"session_token":            sessionID,
+		"content_id":               contentID,
+		"device_id":                nilIfEmpty(deviceID),
+		"device_type":              deviceType,
+		"ip_address":               nilIfEmpty(ip),
+		"started_at":               now,
+		"last_heartbeat":           now,
+		"last_heartbeat_at":        now,
+		"current_position_seconds": 0,
+		"total_duration_seconds":   durSecs,
+		"status":                   "ACTIVE",
+		"is_active":                true,
+		"created_at":               now,
+		"updated_at":               now,
+	}
+	if uid > 0 {
+		sessRow["user_id"] = uid
+	}
+	if pid > 0 {
+		sessRow["profile_id"] = pid
+	}
+	if episodeID > 0 {
+		sessRow["episode_id"] = episodeID
+	}
+	cleanSess := filterToTableColumns(c, "playback_sessions", sessRow)
+	if len(cleanSess) > 0 {
+		_ = c.DB.WithContext(ctx).Table("playback_sessions").Create(cleanSess).Error
+	}
+
+	// 3. Read existing resume position & ensure watch_history row exists
+	var resumePos int64
+	if uid > 0 {
+		c.DB.WithContext(ctx).Table("watch_history").
+			Select("COALESCE(position_seconds, 0)").
+			Where("user_id = ? AND content_id = ?", uid, contentID).
+			Order("id DESC").Limit(1).Scan(&resumePos)
+		upsertWatchHistory(c, ctx, uid, contentID, episodeID, resumePos, durSecs)
+	}
+	return resumePos
+}
+
+func makePlaybackHeartbeatHandler(c *wire.Container) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost && r.Method != http.MethodPut {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		ctx := r.Context()
+		uid := getUserIDFromRequest(r)
+		var body map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sessionTok := ""
+		for _, k := range []string{"sessionToken", "session_token", "sessionId", "session_id"} {
+			if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
+				sessionTok = strings.TrimSpace(v)
+				break
+			}
+		}
+		contentID := toInt64(firstNonNil(body["contentId"], body["content_id"], body["video_id"], body["videoId"]))
+		episodeID := toInt64(firstNonNil(body["episodeId"], body["episode_id"]))
+		posSecs := toInt64(firstNonNil(body["currentPositionSeconds"], body["positionSeconds"], body["position_seconds"], body["progressSeconds"], body["progress_seconds"], body["position"]))
+		durSecs := toInt64(firstNonNil(body["totalDurationSeconds"], body["durationSeconds"], body["duration_seconds"], body["duration"]))
+		now := time.Now().UTC()
+
+		if sessionTok != "" {
+			upd := filterToTableColumns(c, "playback_sessions", map[string]interface{}{
+				"last_heartbeat":           now,
+				"last_heartbeat_at":        now,
+				"current_position_seconds": posSecs,
+				"total_duration_seconds":   durSecs,
+				"status":                   "ACTIVE",
+				"is_active":                true,
+				"updated_at":               now,
+			})
+			_ = c.DB.WithContext(ctx).Table("playback_sessions").Where("session_id = ? OR session_token = ?", sessionTok, sessionTok).Updates(upd).Error
+			if contentID == 0 {
+				c.DB.WithContext(ctx).Table("playback_sessions").Select("content_id").Where("session_id = ? OR session_token = ?", sessionTok, sessionTok).Limit(1).Scan(&contentID)
+			}
+		}
+		if uid > 0 && contentID > 0 {
+			upsertWatchHistory(c, ctx, uid, contentID, episodeID, posSecs, durSecs)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "positionSeconds": posSecs})
+	}
+}
+
+func makePlaybackStopHandler(c *wire.Container) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost && r.Method != http.MethodPut {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		ctx := r.Context()
+		uid := getUserIDFromRequest(r)
+		var body map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sessionTok := ""
+		for _, k := range []string{"sessionToken", "session_token", "sessionId", "session_id"} {
+			if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
+				sessionTok = strings.TrimSpace(v)
+				break
+			}
+		}
+		contentID := toInt64(firstNonNil(body["contentId"], body["content_id"], body["video_id"], body["videoId"]))
+		episodeID := toInt64(firstNonNil(body["episodeId"], body["episode_id"]))
+		posSecs := toInt64(firstNonNil(body["positionSeconds"], body["currentPositionSeconds"], body["position_seconds"], body["position"]))
+		durSecs := toInt64(firstNonNil(body["durationSeconds"], body["totalDurationSeconds"], body["duration_seconds"], body["duration"]))
+		now := time.Now().UTC()
+
+		if sessionTok != "" {
+			upd := filterToTableColumns(c, "playback_sessions", map[string]interface{}{
+				"last_heartbeat":           now,
+				"last_heartbeat_at":        now,
+				"current_position_seconds": posSecs,
+				"status":                   "STOPPED",
+				"is_active":                false,
+				"updated_at":               now,
+			})
+			_ = c.DB.WithContext(ctx).Table("playback_sessions").Where("session_id = ? OR session_token = ?", sessionTok, sessionTok).Updates(upd).Error
+			if contentID == 0 {
+				c.DB.WithContext(ctx).Table("playback_sessions").Select("content_id").Where("session_id = ? OR session_token = ?", sessionTok, sessionTok).Limit(1).Scan(&contentID)
+			}
+		}
+		if uid > 0 && contentID > 0 {
+			upsertWatchHistory(c, ctx, uid, contentID, episodeID, posSecs, durSecs)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{"status": "stopped"})
+	}
+}
+
+func makeWatchHistoryUpdateHandler(c *wire.Container) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		ctx := r.Context()
+		uid := getUserIDFromRequest(r)
+		if uid <= 0 {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		var body map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		pathID, _ := strconv.ParseInt(parts[len(parts)-1], 10, 64)
+		contentID := toInt64(firstNonNil(body["contentId"], body["content_id"], body["videoId"], body["video_id"]))
+		if contentID == 0 {
+			contentID = pathID
+		}
+		episodeID := toInt64(firstNonNil(body["episodeId"], body["episode_id"]))
+		posSecs := toInt64(firstNonNil(body["positionSeconds"], body["position_seconds"], body["progressSeconds"], body["progress_seconds"], body["watchedSeconds"], body["watched_seconds"], body["position"]))
+		durSecs := toInt64(firstNonNil(body["durationSeconds"], body["duration_seconds"], body["totalDurationSeconds"], body["duration"]))
+		if contentID > 0 {
+			incrementContentViewDeduped(c, ctx, r, contentID, uid, "")
+			upsertWatchHistory(c, ctx, uid, contentID, episodeID, posSecs, durSecs)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "contentId": contentID, "positionSeconds": posSecs})
 	}
 }
 
@@ -1972,6 +2309,9 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	videoPlayH := makeVideoPlayHandler(c)
 	r.HandleFunc("/api/v1/video/play", videoPlayH)
 	r.HandleFunc("/api/video/play", videoPlayH)
+	playbackHeartbeat = makePlaybackHeartbeatHandler(c)
+	watchHistoryUpdate = makeWatchHistoryUpdateHandler(c)
+	playbackStopH := makePlaybackStopHandler(c)
 	r.HandleFunc("/video/play", videoPlayH)
 	r.HandleFunc("/api/v1/video/", videoPlayH)
 	r.HandleFunc("/api/video/", videoPlayH)
@@ -2043,9 +2383,9 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	r.HandleFunc("/api/v1/playback/sessions", psh.Create)
 	r.HandleFunc("/api/playback/sessions", psh.Create)
 	r.HandleFunc("/playback/sessions", psh.Create)
-	r.HandleFunc("/api/v1/playback/stop", psh.Stop)
-	r.HandleFunc("/api/playback/stop", psh.Stop)
-	r.HandleFunc("/playback/stop", psh.Stop)
+	r.HandleFunc("/api/v1/playback/stop", playbackStopH)
+	r.HandleFunc("/api/playback/stop", playbackStopH)
+	r.HandleFunc("/playback/stop", playbackStopH)
 
 	// Live Channels & Events (modular)
 	lch := c.LiveChannelHandler
@@ -2945,22 +3285,36 @@ func adminAnalyticsLiveHandler(c *wire.Container) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		var concurrent int64
-		c.DB.WithContext(ctx).Table("playback_sessions").Where("UPPER(COALESCE(status,''))='ACTIVE'").Count(&concurrent)
+		c.DB.WithContext(ctx).Table("playback_sessions").
+			Where("UPPER(COALESCE(status,''))='ACTIVE' AND COALESCE(last_heartbeat, started_at) >= NOW() - INTERVAL '5 minutes'").
+			Count(&concurrent)
 		var uniqueViews24h int64
-		c.DB.WithContext(ctx).Table("watch_history").Where("updated_at >= NOW() - INTERVAL '24 hours'").Distinct("user_id").Count(&uniqueViews24h)
+		c.DB.WithContext(ctx).Table("watch_history").Where("COALESCE(last_watched_at, updated_at) >= NOW() - INTERVAL '24 hours'").Distinct("user_id").Count(&uniqueViews24h)
 		streams := make([]map[string]interface{}, 0)
 		c.DB.WithContext(ctx).Table("playback_sessions ps").
-			Select("ps.id, ps.user_id, ps.content_id, COALESCE(c.title,'') as title, COALESCE(ps.status,'') as status, ps.started_at").
+			Select("ps.id, ps.user_id, ps.content_id, COALESCE(c.title,'') as title, COALESCE(ps.device_type,'WEB') as device_type, COALESCE(ps.status,'') as status, ps.started_at, ps.last_heartbeat").
 			Joins("LEFT JOIN contents c ON c.id = ps.content_id").
-			Where("UPPER(COALESCE(ps.status,''))='ACTIVE'").
+			Where("UPPER(COALESCE(ps.status,''))='ACTIVE' AND COALESCE(ps.last_heartbeat, ps.started_at) >= NOW() - INTERVAL '5 minutes'").
 			Order("ps.started_at DESC").Limit(20).Find(&streams)
 		for i := range streams { streams[i] = normalizeContentRow(streams[i]) }
+		clientRows := make([]map[string]interface{}, 0)
+		c.DB.WithContext(ctx).Raw(`
+			SELECT UPPER(COALESCE(NULLIF(device_type,''), 'WEB')) AS client,
+			       COUNT(*) AS total_views,
+			       COUNT(*) FILTER (WHERE started_at >= NOW() - INTERVAL '24 hours') AS views_24h,
+			       COUNT(*) FILTER (WHERE UPPER(COALESCE(status,'')) = 'ACTIVE' AND COALESCE(last_heartbeat, started_at) >= NOW() - INTERVAL '5 minutes') AS active_streams
+			FROM playback_sessions
+			GROUP BY 1
+			ORDER BY total_views DESC
+		`).Scan(&clientRows)
+		for i := range clientRows { clientRows[i] = normalizeContentRow(clientRows[i]) }
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"activeUsers":       concurrent,
 			"activeStreams":     streams,
 			"concurrentStreams": concurrent,
 			"uniqueViews24h":    uniqueViews24h,
+			"viewsByClient":     clientRows,
 			"events":            []interface{}{},
 		})
 	}
