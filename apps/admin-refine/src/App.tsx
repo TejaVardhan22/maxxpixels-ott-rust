@@ -58,6 +58,61 @@ const getUser = () => {
   }
 };
 
+const extractBranding = (res: any) => {
+  const s = res?.settings && typeof res.settings === "object" ? res.settings : res || {};
+  const logo = String(
+    s.darkLogoUrl ||
+      s.dark_logo_url ||
+      s.logoUrl ||
+      s.logo_url ||
+      s.app_logo ||
+      res?.darkLogoUrl ||
+      res?.dark_logo_url ||
+      res?.logoUrl ||
+      res?.logo_url ||
+      ""
+  ).trim();
+  const name = String(
+    s.appShortName ||
+      s.app_short_name ||
+      s.appName ||
+      s.app_name ||
+      res?.appShortName ||
+      res?.appName ||
+      "MaxxPixels"
+  ).trim();
+  const favicon = String(
+    s.faviconUrl ||
+      s.favicon_url ||
+      res?.faviconUrl ||
+      res?.favicon_url ||
+      logo ||
+      ""
+  ).trim();
+  return { logo, name, favicon };
+};
+
+const applyFavicon = (rawUrl: string) => {
+  const url = String(rawUrl || "").trim();
+  if (!url || typeof document === "undefined") return;
+  const href =
+    url.startsWith("http://") || url.startsWith("https://") || url.startsWith("data:") || url.startsWith("/")
+      ? url
+      : `/${url}`;
+
+  // Remove all existing static/dynamic icon links so browsers don't keep static /icon.png
+  document
+    .querySelectorAll("link[rel='icon'], link[rel='shortcut icon'], link[rel='apple-touch-icon']")
+    .forEach((el) => el.parentNode?.removeChild(el));
+
+  for (const rel of ["icon", "shortcut icon", "apple-touch-icon"]) {
+    const link = document.createElement("link");
+    link.rel = rel;
+    link.href = href;
+    document.head.appendChild(link);
+  }
+};
+
 const MainLayout: React.FC = () => {
   const navigate = useNavigate();
   const token = getToken();
@@ -70,24 +125,13 @@ const MainLayout: React.FC = () => {
     const loadBrand = async () => {
       try {
         const res = await apiGet<any>("/settings/public");
-        const s = res?.settings && typeof res.settings === "object" ? res.settings : res || {};
-        const logo = String(s.darkLogoUrl || s.logoUrl || res?.darkLogoUrl || res?.logoUrl || "").trim();
-        const name = String(s.appShortName || s.appName || res?.appName || "MaxxPixels").trim();
-        const favicon = String(s.faviconUrl || res?.faviconUrl || logo || "").trim();
+        const { logo, name, favicon } = extractBranding(res);
         if (logo) {
           setBrandLogo(logo);
           setLogoFailed(false);
         }
         if (name) setBrandName(name);
-        if (favicon) {
-          let link = document.querySelector<HTMLLinkElement>("link[rel~='icon']");
-          if (!link) {
-            link = document.createElement("link");
-            link.rel = "icon";
-            document.head.appendChild(link);
-          }
-          link.href = favicon;
-        }
+        if (favicon) applyFavicon(favicon);
       } catch {
         // ignore branding fetch errors
       }
@@ -214,6 +258,21 @@ const MainLayout: React.FC = () => {
 };
 
 function App() {
+  useEffect(() => {
+    const syncGlobalFavicon = async () => {
+      try {
+        const res = await apiGet<any>("/settings/public");
+        const { favicon } = extractBranding(res);
+        if (favicon) applyFavicon(favicon);
+      } catch {
+        // ignore branding fetch errors
+      }
+    };
+    syncGlobalFavicon();
+    window.addEventListener("branding-updated", syncGlobalFavicon);
+    return () => window.removeEventListener("branding-updated", syncGlobalFavicon);
+  }, []);
+
   return (
     <BrowserRouter>
       <RefineKbarProvider>
