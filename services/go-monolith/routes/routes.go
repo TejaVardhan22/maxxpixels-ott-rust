@@ -3487,6 +3487,27 @@ func normalizeContentRow(row map[string]interface{}) map[string]interface{} {
 	alias("logoImageUrl", "logo_image_url")
 	alias("contentType", "content_type")
 	alias("originalLanguageCode", "original_language_code")
+	if v, ok := out["original_language_code"].(string); ok && strings.TrimSpace(v) != "" {
+		code := strings.TrimSpace(v)
+		langDisplay := map[string]string{
+			"te": "Telugu", "hi": "Hindi", "ta": "Tamil", "kn": "Kannada", "ml": "Malayalam",
+			"mr": "Marathi", "bn": "Bengali", "gu": "Gujarati", "pa": "Punjabi", "or": "Odia",
+			"as": "Assamese", "ur": "Urdu", "bho": "Bhojpuri", "en": "English",
+		}
+		display := code
+		if full, found := langDisplay[strings.ToLower(code)]; found {
+			display = full
+		}
+		if _, exists := out["originalLanguage"]; !exists || out["originalLanguage"] == nil || out["originalLanguage"] == "" {
+			out["originalLanguage"] = display
+		}
+		if _, exists := out["language"]; !exists || out["language"] == nil || out["language"] == "" {
+			out["language"] = display
+		}
+		if _, exists := out["languageName"]; !exists || out["languageName"] == nil || out["languageName"] == "" {
+			out["languageName"] = display
+		}
+	}
 	alias("releaseYear", "release_year")
 	alias("releaseDate", "release_date")
 	alias("durationSeconds", "duration_seconds")
@@ -3962,8 +3983,34 @@ func normalizeContentWriteBody(body map[string]interface{}) map[string]interface
 		{"landscapeImageUrl","landscape_image_url"},{"landscapeUrl","landscape_image_url"},
 		{"backdropUrl","backdrop_url"},{"backdrop_url","backdrop_url"},
 		{"logoImageUrl","logo_image_url"},{"logoUrl","logo_image_url"},{"logo_url","logo_image_url"},
+		{"originalLanguage","original_language_code"},{"original_language","original_language_code"},
+		{"originalLanguageCode","original_language_code"},{"language","original_language_code"},
+		{"languageCode","original_language_code"},{"language_code","original_language_code"},
+		{"languageName","original_language_code"},{"language_name","original_language_code"},{"lang","original_language_code"},
+		{"maturityRating","age_rating"},{"maturity_rating","age_rating"},
 	} {
-		if v, ok := out[m.from]; ok { out[m.to] = v; if m.from != m.to { delete(out, m.from) } }
+		if v, ok := out[m.from]; ok {
+			if s, isStr := v.(string); isStr && strings.TrimSpace(s) == "" {
+				if m.from != m.to { delete(out, m.from) }
+				continue
+			}
+			out[m.to] = v
+			if m.from != m.to { delete(out, m.from) }
+		}
+	}
+	// normalize language full name to standard ISO code (e.g. "Telugu" -> "te")
+	if v, ok := out["original_language_code"].(string); ok {
+		lv := strings.TrimSpace(v)
+		langToCode := map[string]string{
+			"telugu": "te", "hindi": "hi", "tamil": "ta", "kannada": "kn", "malayalam": "ml",
+			"marathi": "mr", "bengali": "bn", "gujarati": "gu", "punjabi": "pa", "odia": "or",
+			"assamese": "as", "urdu": "ur", "bhojpuri": "bho", "english": "en",
+		}
+		if code, found := langToCode[strings.ToLower(lv)]; found {
+			out["original_language_code"] = code
+		} else if lv != "" {
+			out["original_language_code"] = strings.ToLower(lv)
+		}
 	}
 	// if masterPlaylistUrl provided, also fill stream_url/hls_url when empty
 	if mp, ok := out["master_playlist_url"]; ok {
