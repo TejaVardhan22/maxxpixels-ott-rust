@@ -3262,6 +3262,66 @@ func handleSSE(w http.ResponseWriter, r *http.Request, sp *mediastreamer.StreamP
 	}
 }
 
+type deviceBreakdownRow struct {
+	Platform       string  `json:"platform"`
+	Device         string  `json:"device"`
+	Count          int64   `json:"count"`
+	Percentage     float64 `json:"percentage"`
+	ActiveSessions int64   `json:"activeSessions"`
+}
+
+func getDeviceBreakdown(c *wire.Container, ctx context.Context) []deviceBreakdownRow {
+	devCols := getTableColumns(c, "devices")
+	devExpr := "'UNKNOWN'"
+	switch {
+	case devCols["platform"] && devCols["device_type"]:
+		devExpr = "UPPER(COALESCE(NULLIF(TRIM(platform),''), NULLIF(TRIM(device_type),''), 'UNKNOWN'))"
+	case devCols["platform"]:
+		devExpr = "UPPER(COALESCE(NULLIF(TRIM(platform),''), 'UNKNOWN'))"
+	case devCols["device_type"]:
+		devExpr = "UPPER(COALESCE(NULLIF(TRIM(device_type),''), 'UNKNOWN'))"
+	}
+
+	type rawRow struct {
+		Platform string `gorm:"column:platform"`
+		Count    int64  `gorm:"column:count"`
+	}
+	raw := make([]rawRow, 0)
+	_ = c.DB.WithContext(ctx).Raw(`
+		SELECT platform, SUM(cnt)::bigint AS count FROM (
+			SELECT ` + devExpr + ` AS platform, COUNT(*) AS cnt FROM devices GROUP BY 1
+			UNION ALL
+			SELECT UPPER(COALESCE(NULLIF(TRIM(device_type),''), 'WEB')) AS platform, COUNT(*) AS cnt FROM playback_sessions GROUP BY 1
+		) t
+		GROUP BY platform
+		ORDER BY count DESC
+		LIMIT 6
+	`).Scan(&raw).Error
+
+	var total int64
+	for _, r := range raw {
+		total += r.Count
+	}
+	out := make([]deviceBreakdownRow, 0, len(raw))
+	for _, r := range raw {
+		if r.Count <= 0 {
+			continue
+		}
+		pct := 0.0
+		if total > 0 {
+			pct = math.Round(float64(r.Count)*10000.0/float64(total)) / 100.0
+		}
+		out = append(out, deviceBreakdownRow{
+			Platform:       r.Platform,
+			Device:         r.Platform,
+			Count:          r.Count,
+			Percentage:     pct,
+			ActiveSessions: r.Count,
+		})
+	}
+	return out
+}
+
 func whTimeExpr(c *wire.Container, alias string) string {
 	cols := getTableColumns(c, "watch_history")
 	p := ""
@@ -3358,35 +3418,8 @@ func adminDashboardHandler(c *wire.Container) http.HandlerFunc {
 			return out
 		}()
 
-		// Device breakdown - real DB data (supports devices.platform or devices.device_type, fallback playback_sessions)
-		type devRow struct {
-			Platform string  `json:"platform"`
-			Count    int64   `json:"count"`
-			Percent  float64 `json:"percentage"`
-		}
-		var devRows []devRow
-		var totalDev int64
-		devCols := getTableColumns(c, "devices")
-		devCol := ""
-		if devCols["platform"] {
-			devCol = "platform"
-		} else if devCols["device_type"] {
-			devCol = "device_type"
-		}
-		if devCol != "" {
-			c.DB.WithContext(ctx).Table("devices").Count(&totalDev)
-			c.DB.WithContext(ctx).Table("devices").Select("UPPER(COALESCE(NULLIF("+devCol+",''),'UNKNOWN')) as platform, COUNT(*) as count").Group("1").Order("count DESC").Limit(6).Scan(&devRows)
-		}
-		if len(devRows) == 0 {
-			c.DB.WithContext(ctx).Table("playback_sessions").Count(&totalDev)
-			c.DB.WithContext(ctx).Table("playback_sessions").Select("UPPER(COALESCE(NULLIF(device_type,''),'WEB')) as platform, COUNT(*) as count").Group("1").Order("count DESC").Limit(6).Scan(&devRows)
-		}
-		for i := range devRows {
-			if totalDev > 0 { devRows[i].Percent = math.Round(float64(devRows[i].Count)*100/float64(totalDev)*100)/100 } else { devRows[i].Percent = 0 }
-		}
-		if len(devRows) == 0 {
-			devRows = []devRow{{Platform: "No data", Count: 0, Percent: 0}}
-		}
+		// Device breakdown - combined devices + playback_sessions
+		devRows := getDeviceBreakdown(c, ctx)
 
 		// Top content
 		type topRow struct {
@@ -7362,21 +7395,8 @@ func adminAnalyticsHandler(c *wire.Container) http.HandlerFunc {
 			return out
 		}()
 
-		// device breakdown (supports devices.platform or devices.device_type, fallback playback_sessions)
-		type devRow struct { Platform string `json:"platform"`; Count int64 `json:"count"`; Percentage float64 `json:"percentage"`; ActiveSessions int64 `json:"activeSessions"` }
-		var devRows []devRow; var totalDev int64
-		devCols := getTableColumns(c, "devices")
-		devCol := ""
-		if devCols["platform"] { devCol = "platform" } else if devCols["device_type"] { devCol = "device_type" }
-		if devCol != "" {
-			c.DB.WithContext(ctx).Table("devices").Count(&totalDev)
-			c.DB.WithContext(ctx).Table("devices").Select("UPPER(COALESCE(NULLIF("+devCol+",''),'UNKNOWN')) as platform, COUNT(*) as count").Group("1").Order("count DESC").Limit(6).Scan(&devRows)
-		}
-		if len(devRows) == 0 {
-			c.DB.WithContext(ctx).Table("playback_sessions").Count(&totalDev)
-			c.DB.WithContext(ctx).Table("playback_sessions").Select("UPPER(COALESCE(NULLIF(device_type,''),'WEB')) as platform, COUNT(*) as count").Group("1").Order("count DESC").Limit(6).Scan(&devRows)
-		}
-		for i := range devRows { if totalDev>0 { devRows[i].Percentage = math.Round(float64(devRows[i].Count)*100/float64(totalDev)*100)/100 }; devRows[i].ActiveSessions = devRows[i].Count }
+		// device breakdown - combined devices + playback_sessions
+		devRows := getDeviceBreakdown(c, ctx)
 
 		// top content (avoid non-existent c.is_ads_enabled column)
 		type topRow struct { ID int64 `json:"id"`; Title string `json:"title"`; ContentType string `json:"contentType"`; TotalViews int64 `json:"totalViews"`; UniqueViews int64 `json:"uniqueViews"`; WatchHours float64 `json:"watchHours"`; TotalRevenue float64 `json:"totalRevenue"`; AdsEligible bool `json:"adsEligible"` }
