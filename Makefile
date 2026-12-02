@@ -1,7 +1,8 @@
-.PHONY: deploy up down build logs ps health check-db tools-up local-up local-down restart-api restart-games restart-web restart-admin env-combine env-check
+.PHONY: deploy up down build logs ps health check-db tools-up local-up local-down restart-api restart-games restart-web restart-admin sentry-up sentry-down sentry-bootstrap env-combine env-check
 
 COMPOSE := docker compose
 LOCAL_COMPOSE := docker compose -f docker-compose.yml -f docker-compose.local.yml
+SENTRY_LOCAL_COMPOSE := docker compose -f docker-compose.yml -f docker-compose.local.yml -f docker-compose.sentry.yml
 
 local-up:
 	$(LOCAL_COMPOSE) up -d --build
@@ -41,6 +42,18 @@ restart-web:
 
 restart-admin:
 	$(COMPOSE) up -d --build admin
+
+sentry-up:
+	docker exec maxx-postgres-local psql -U postgres -tc "SELECT 1 FROM pg_database WHERE datname = 'glitchtip'" | grep -q 1 || docker exec maxx-postgres-local psql -U postgres -c "CREATE DATABASE glitchtip;"
+	$(SENTRY_LOCAL_COMPOSE) run --rm sentry-migrate
+	$(SENTRY_LOCAL_COMPOSE) up -d sentry-web sentry-worker
+
+sentry-down:
+	$(SENTRY_LOCAL_COMPOSE) stop sentry-web sentry-worker || true
+	$(SENTRY_LOCAL_COMPOSE) rm -f sentry-web sentry-worker sentry-migrate || true
+
+sentry-bootstrap:
+	docker exec -i maxx-sentry-web ./manage.py shell < infra/sentry/bootstrap.py
 
 check-db:
 	@docker run --rm --add-host=host.docker.internal:host-gateway alpine:3.20 \

@@ -1,3 +1,5 @@
+import { captureAdminException } from "./sentry";
+
 export const API_BASE = import.meta.env.VITE_API_URL || "/api/v1";
 export const TOKEN_KEY = "admin_token";
 export const USER_KEY = "admin_user";
@@ -30,12 +32,26 @@ export async function apiRequest<T = any>(
     ...((options.headers as Record<string, string>) || {}),
   };
 
-  const res = await fetch(resolveUrl(path), { ...options, headers });
+  let res: Response;
+  try {
+    res = await fetch(resolveUrl(path), { ...options, headers });
+  } catch (err) {
+    captureAdminException(err, { path, method: options.method || "GET" });
+    throw err;
+  }
   if (res.status === 401) {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
-    if (!window.location.pathname.includes("/login")) {
-      window.location.href = "/login";
+    const isProducerRoute =
+      window.location.pathname.startsWith("/producer") &&
+      !window.location.hostname.toLowerCase().startsWith("producer.");
+    const loginPath = isProducerRoute ? "/producer/login" : "/login";
+    if (
+      window.location.pathname !== loginPath &&
+      window.location.pathname !== "/login" &&
+      window.location.pathname !== "/producer/login"
+    ) {
+      window.location.href = loginPath;
     }
     throw new Error("Unauthorized");
   }
@@ -49,7 +65,15 @@ export async function apiRequest<T = any>(
     json = { message: isHtml ? `Backend gateway error (HTTP ${res.status})` : trimmed };
   }
   if (!res.ok) {
-    throw new Error(json?.message || json?.error || `HTTP ${res.status}`);
+    const err = new Error(json?.message || json?.error || `HTTP ${res.status}`);
+    if (res.status >= 500) {
+      captureAdminException(err, {
+        path,
+        method: options.method || "GET",
+        status: res.status,
+      });
+    }
+    throw err;
   }
   return (json?.data !== undefined ? json.data : json?.result !== undefined ? json.result : json) as T;
 }

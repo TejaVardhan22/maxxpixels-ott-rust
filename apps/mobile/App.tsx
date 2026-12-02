@@ -19,6 +19,7 @@ import { AuthProvider } from './src/context/AuthContext';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { SweetAlertContainer, SweetAlert } from './src/components/SweetAlert';
 import { ToastContainer } from './src/components/Toast';
+import { ApiClient } from './src/services/apiClient';
 import { ErrorTracker } from './src/services/errorTrackerService';
 import {
   checkInitialNotification,
@@ -312,6 +313,7 @@ function App() {
 
   useEffect(() => {
     ErrorTracker.init();
+    ApiClient.setErrorReporter((err, ctx) => ErrorTracker.recordError(err, ctx));
     AdMobService.init().catch(() => {});
     checkMaintenance().catch(() => {});
 
@@ -409,10 +411,14 @@ function App() {
             ref={navigationRef}
             linking={linking}
             onReady={() => {
+              ErrorTracker.setCurrentScreen(navigationRef.getCurrentRoute()?.name);
               if (pendingPushOpenRef.current) {
                 pendingPushOpenRef.current = false;
                 navigateToNotificationsFromPush();
               }
+            }}
+            onStateChange={() => {
+              ErrorTracker.setCurrentScreen(navigationRef.getCurrentRoute()?.name);
             }}
           >
             <StatusBar barStyle="light-content" />

@@ -387,10 +387,15 @@ func (h *LiveChannelHandler) List(w http.ResponseWriter, r *http.Request) {
 	if err != nil { http.Error(w, err.Error(), 500); return }
 	out := make([]map[string]interface{}, len(channels))
 	for i, c := range channels {
-		out[i] = map[string]interface{}{"id": c.ID, "name": c.Name, "slug": c.Slug, "stream_url": c.StreamUrl, "status": c.Status, "logo_url": c.LogoUrl}
+		out[i] = map[string]interface{}{
+			"id": c.ID, "name": c.Name, "slug": c.Slug,
+			"stream_url": c.StreamUrl, "streamUrl": c.StreamUrl,
+			"hls_stream_url": c.HlsStreamUrl, "hlsStreamUrl": c.HlsStreamUrl,
+			"status": c.Status, "logo_url": c.LogoUrl, "logoUrl": c.LogoUrl,
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{"channels": out})
+	json.NewEncoder(w).Encode(map[string]interface{}{"channels": out, "data": out, "result": out})
 }
 
 func (h *LiveChannelHandler) Create(w http.ResponseWriter, r *http.Request) {
@@ -525,6 +530,12 @@ func (h *ProducerV2Handler) Create(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { http.Error(w, "method not allowed", 405); return }
 	var pp models.ProducerProfile
 	if err := json.NewDecoder(r.Body).Decode(&pp); err != nil { http.Error(w, "invalid JSON", 400); return }
+	if pp.UserId <= 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": "valid userId is required", "message": "valid userId is required"})
+		return
+	}
 	id, err := h.producerService.Create(r.Context(), &pp)
 	if err != nil { http.Error(w, err.Error(), 500); return }
 	w.Header().Set("Content-Type", "application/json"); w.WriteHeader(201)

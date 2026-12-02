@@ -211,9 +211,12 @@ class MaxxRepository(
             val res = api.getMySubscription()
             val obj = JsonParsers.unwrapObject(res)
             if (obj != null) {
+                val subStatus = JsonParsers.str(obj, "status")
                 val active = JsonParsers.int(obj, "is_buy", "isBuy") == 1 ||
                     JsonParsers.bool(obj, "isSubscribed", "is_subscribed") ||
-                    JsonParsers.str(obj, "status").equals("ACTIVE", true)
+                    subStatus.equals("ACTIVE", true) ||
+                    subStatus.equals("TRIALING", true) ||
+                    subStatus.equals("AUTHENTICATED", true)
                 val pkg = JsonParsers.str(obj, "package_name", "packageName", "planName", "plan_name")
                     .ifBlank { if (active) "VIP Membership" else "Free" }
                 val exp = JsonParsers.str(obj, "expiryDate", "expiry_date", "endDate", "end_date")

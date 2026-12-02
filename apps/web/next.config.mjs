@@ -1,5 +1,5 @@
 function normalizeApiBackend(raw) {
-  const fallback = 'http://127.0.0.1:8080';
+  const fallback = 'http://127.0.0.1:8081';
   const value = (raw || fallback).replace(/\/+$/, '');
   return value;
 }
@@ -23,6 +23,9 @@ const nextConfig = {
   reactStrictMode: true,
   compress: true,
   productionBrowserSourceMaps: false,
+  experimental: {
+    instrumentationHook: true,
+  },
   images: {
     unoptimized: true,
     formats: ['image/avif', 'image/webp'],
@@ -140,7 +143,7 @@ const nextConfig = {
     ];
   },
   async rewrites() {
-    const backendOrigin = backendOriginFromApi(process.env.API_BACKEND_URL || 'http://127.0.0.1:8080');
+    const backendOrigin = backendOriginFromApi(process.env.API_BACKEND_URL || 'http://127.0.0.1:8081');
     return [
       {
         source: '/api/v1/:path*',
@@ -195,7 +198,7 @@ function buildImageRemotePatterns() {
     { protocol: 'https', hostname: 'i.picsum.photos', pathname: '/**' },
     { protocol: 'http', hostname: '127.0.0.1', port: '8000', pathname: '/**' },
     { protocol: 'http', hostname: 'localhost', port: '8000', pathname: '/**' },
-    { protocol: 'http', hostname: '127.0.0.1', port: '8080', pathname: '/**' },
+    { protocol: 'http', hostname: '127.0.0.1', port: '8081', pathname: '/**' },
     { protocol: 'http', hostname: 'localhost', port: '8082', pathname: '/**' },
     { protocol: 'http', hostname: 'localhost', port: '8000', pathname: '/**' },
     { protocol: 'http', hostname: '127.0.0.1', port: '3000', pathname: '/**' },

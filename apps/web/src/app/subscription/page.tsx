@@ -247,8 +247,18 @@ function loadRazorpay(): Promise<boolean> {
 
       const orderId = rzpOrderId || order?.id || order?.order_id || order?.orderId;
       const keyId = order?.key_id || order?.keyId || order?.key || order?.razorpay_key;
-      const orderAmountINR = order?.amount !== undefined ? (Number(order.amount) > 1000 ? Number(order.amount) / 100 : Number(order.amount)) : price;
-      const amountInPaise = Math.round(orderAmountINR * 100);
+      const orderAmountINR =
+        order?.amountInRupees !== undefined && order?.amountInRupees !== null
+          ? Number(order.amountInRupees)
+          : order?.finalAmount !== undefined && order?.finalAmount !== null
+          ? Number(order.finalAmount)
+          : order?.amount !== undefined && order?.amount !== null
+          ? Number(order.amount) / 100
+          : price;
+      const amountInPaise =
+        order?.amount !== undefined && order?.amount !== null && order?.amountInRupees !== undefined
+          ? Math.round(Number(order.amount))
+          : Math.round(orderAmountINR * 100);
 
       // If order is 100% free / discounted or already marked SUCCESS by backend
       if (price <= 0 || orderAmountINR <= 0 || Number(order?.amountInRupees ?? 1) <= 0 || order?.isFree === true || order?.status === 'SUCCESS' || order?.provider === 'COUPON_100_PERCENT') {

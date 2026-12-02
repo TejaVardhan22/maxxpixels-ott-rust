@@ -87,10 +87,10 @@ export const adApi = {
     const mapEntry = (entry: any): AdEntry => ({
       placement_id: Number(entry?.placement_id ?? 0) || 0,
       ad_id: entry?.id ?? entry?.ad_id ?? '',
-      video_url: '',
+      video_url: entry?.video_url || entry?.videoUrl || entry?.media_url || entry?.mediaUrl || '',
       tag_url: entry?.tag_url || entry?.tagUrl || payload.fallback_vast_url || undefined,
       thumbnail: entry?.thumbnail ?? null,
-      duration: Number(entry?.duration ?? 0) || 30,
+      duration: Number(entry?.duration_seconds ?? entry?.durationSeconds ?? entry?.duration ?? 0) || 30,
       skip_after:
         entry?.skip_after === null || entry?.skip_after === undefined
           ? 5

@@ -3,11 +3,14 @@ package httpx
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"gorm.io/gorm"
 )
 
@@ -16,6 +19,7 @@ type statusWriter struct {
 	status int
 }
 func (w *statusWriter) WriteHeader(code int) { w.status = code; w.ResponseWriter.WriteHeader(code) }
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func AuditMiddleware(db *gorm.DB) func(http.Handler) http.Handler {
 	_ = db.Exec(`CREATE TABLE IF NOT EXISTS admin_activity_logs (
@@ -47,12 +51,49 @@ func AuditMiddleware(db *gorm.DB) func(http.Handler) http.Handler {
 				if p == "admin" && i+1 < len(parts) { module = parts[i+1]; break }
 			}
 			actor := r.Header.Get("X-Admin-Email")
-			if actor == "" { actor = r.Header.Get("X-User-Email") }
+			if actor == "" {
+				actor = r.Header.Get("X-User-Email")
+			}
+			actorID := ""
+			if authz := strings.TrimSpace(r.Header.Get("Authorization")); len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
+				tokStr := strings.TrimSpace(authz[7:])
+				secret := os.Getenv("JWT_SECRET")
+				if secret == "" {
+					secret = "maxxpixels-dev-secret"
+				}
+				tok, err := jwt.Parse(tokStr, func(t *jwt.Token) (interface{}, error) {
+					if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+						return nil, fmt.Errorf("unexpected signing method")
+					}
+					return []byte(secret), nil
+				})
+				if err == nil && tok != nil && tok.Valid {
+					if claims, ok := tok.Claims.(jwt.MapClaims); ok {
+						if actor == "" {
+							if em, ok := claims["email"].(string); ok {
+								actor = em
+							}
+						}
+						for _, k := range []string{"user_id", "userId", "uid", "sub", "id"} {
+							if v, ok := claims[k]; ok && v != nil {
+								actorID = strings.TrimSpace(fmt.Sprintf("%v", v))
+								if actorID != "" && actorID != "<nil>" && actorID != "0" {
+									break
+								}
+							}
+						}
+					}
+				}
+			}
 			ip := r.Header.Get("X-Forwarded-For")
-			if ip == "" { ip = r.RemoteAddr }
+			if ip == "" {
+				ip = r.RemoteAddr
+			}
 			sanitized := sanitizeBody(body)
-			db.Exec(`INSERT INTO admin_activity_logs(action,module,method,path,status,latency_ms,actor_email,ip,user_agent,request_body,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,NOW())`,
-				action, module, r.Method, r.URL.Path, sw.status, time.Since(start).Milliseconds(), actor, ip, r.UserAgent(), sanitized)
+			if db != nil {
+				db.Exec(`INSERT INTO admin_activity_logs(action,module,method,path,status,latency_ms,actor_email,actor_id,ip,user_agent,request_body,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,NOW())`,
+					action, module, r.Method, r.URL.Path, sw.status, time.Since(start).Milliseconds(), actor, actorID, ip, r.UserAgent(), sanitized)
+			}
 		})
 	}
 }

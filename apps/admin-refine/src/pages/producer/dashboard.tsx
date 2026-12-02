@@ -63,7 +63,7 @@ export default function ProducerDashboardPage() {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20, gap: 12, flexWrap: "wrap" }}>
         <div>
           <Title level={3} style={{ color: token.colorText, margin: 0 }}>Producer Dashboard</Title>
-          <Text type="secondary">{profile.companyName || profile.email || "Studio"} {profile.email ? `• ${profile.email}` : ""}</Text>
+          <Text type="secondary">{profile.studioName || profile.companyName || profile.email || "Studio"} {profile.email ? `• ${profile.email}` : ""}</Text>
         </div>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={() => load(selectedContentId)}>Refresh</Button>

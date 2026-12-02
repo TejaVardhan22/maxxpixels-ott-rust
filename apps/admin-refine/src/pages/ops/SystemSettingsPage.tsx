@@ -54,6 +54,11 @@ function coerceSettings(raw: Record<string, any>): Record<string, any> {
     logoUrl: ["logoUrl", "APP_LOGO_URL", "appLogoUrl", "logo_url"],
     darkLogoUrl: ["darkLogoUrl", "DARK_LOGO_URL", "dark_logo_url"],
     maintenanceMode: ["maintenanceMode", "MAINTENANCE_MODE_ENABLED", "maintenanceModeEnabled"],
+    admob_enabled: ["admob_enabled", "admobEnabled"],
+    admob_test_mode: ["admob_test_mode", "admobTestMode"],
+    admob_banner_id: ["admob_banner_id", "admobBannerId"],
+    admob_interstitial_id: ["admob_interstitial_id", "admobInterstitialId"],
+    admob_rewarded_id: ["admob_rewarded_id", "admobRewardedId"],
   };
   for (const [target, keys] of Object.entries(aliases)) {
     if (normalized[target] === undefined || normalized[target] === null || normalized[target] === "") {
@@ -69,11 +74,11 @@ function coerceSettings(raw: Record<string, any>): Record<string, any> {
     normalized.maintenanceMode =
       normalized.maintenanceMode.toLowerCase() === "true" || normalized.maintenanceMode === "1";
   }
-  if (typeof normalized.admobEnabled === "boolean") {
-    normalized.admobEnabled = normalized.admobEnabled ? "true" : "false";
+  if (typeof normalized.admob_enabled === "boolean") {
+    normalized.admob_enabled = normalized.admob_enabled ? "true" : "false";
   }
-  if (typeof normalized.admobTestMode === "boolean") {
-    normalized.admobTestMode = normalized.admobTestMode ? "true" : "false";
+  if (typeof normalized.admob_test_mode === "boolean") {
+    normalized.admob_test_mode = normalized.admob_test_mode ? "true" : "false";
   }
   return normalized;
 }
@@ -91,8 +96,8 @@ export const SystemSettingsPage: React.FC = () => {
 
   const appName = Form.useWatch("appName", form);
   const maintenanceMode = Form.useWatch("maintenanceMode", form);
-  const admobEnabled = Form.useWatch("admobEnabled", form);
-  const admobTestMode = Form.useWatch("admobTestMode", form);
+  const admobEnabled = Form.useWatch("admob_enabled", form);
+  const admobTestMode = Form.useWatch("admob_test_mode", form);
   const logoUrl = Form.useWatch("logoUrl", form);
   const darkLogoUrl = Form.useWatch("darkLogoUrl", form);
 
@@ -107,8 +112,8 @@ export const SystemSettingsPage: React.FC = () => {
             : res
           : {};
       form.setFieldsValue({
-        admobEnabled: "false",
-        admobTestMode: "false",
+        admob_enabled: "false",
+        admob_test_mode: "false",
         maintenanceMode: false,
         ...coerceSettings(raw),
       });
@@ -448,7 +453,7 @@ export const SystemSettingsPage: React.FC = () => {
                   <Card title="Google AdMob (Mobile App)">
                     <Row gutter={16}>
                       <Col xs={24} md={12}>
-                        <Form.Item name="admobEnabled" label="AdMob Status" rules={[{ required: true }]}>
+                        <Form.Item name="admob_enabled" label="AdMob Status" rules={[{ required: true }]}>
                           <Select
                             options={[
                               { value: "true", label: "🟢 Active (Serve Live In-App Ads)" },
@@ -458,7 +463,7 @@ export const SystemSettingsPage: React.FC = () => {
                         </Form.Item>
                       </Col>
                       <Col xs={24} md={12}>
-                        <Form.Item name="admobTestMode" label="AdMob Mode (Live vs. Test Ads)">
+                        <Form.Item name="admob_test_mode" label="AdMob Mode (Live vs. Test Ads)">
                           <Select
                             options={[
                               { value: "false", label: "🚀 Production Mode (Real Ad Units)" },
@@ -468,17 +473,17 @@ export const SystemSettingsPage: React.FC = () => {
                         </Form.Item>
                       </Col>
                       <Col xs={24} md={12}>
-                        <Form.Item name="admobBannerId" label="Banner Ad Unit ID">
+                        <Form.Item name="admob_banner_id" label="Banner Ad Unit ID">
                           <Input placeholder="ca-app-pub-XXXXXXXXXXXXXXXX/XXXXXXXXXX" />
                         </Form.Item>
                       </Col>
                       <Col xs={24} md={12}>
-                        <Form.Item name="admobInterstitialId" label="Interstitial Ad Unit ID">
+                        <Form.Item name="admob_interstitial_id" label="Interstitial Ad Unit ID">
                           <Input placeholder="ca-app-pub-XXXXXXXXXXXXXXXX/XXXXXXXXXX" />
                         </Form.Item>
                       </Col>
                       <Col xs={24} md={12}>
-                        <Form.Item name="admobRewardedId" label="Rewarded Video Ad Unit ID">
+                        <Form.Item name="admob_rewarded_id" label="Rewarded Video Ad Unit ID">
                           <Input placeholder="ca-app-pub-XXXXXXXXXXXXXXXX/XXXXXXXXXX" />
                         </Form.Item>
                       </Col>

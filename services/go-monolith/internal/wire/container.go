@@ -1,148 +1,203 @@
 package wire
 
 import (
+	"context"
 	"time"
 
+	"github.com/maxxpixels/go-monolith/internal/controller"
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/internal/handler"
-	"github.com/maxxpixels/go-monolith/internal/media-streamer"
+	mediastreamer "github.com/maxxpixels/go-monolith/internal/media-streamer"
+	"github.com/maxxpixels/go-monolith/internal/notification"
 	"github.com/maxxpixels/go-monolith/internal/repository"
 	"github.com/maxxpixels/go-monolith/internal/service"
 	"github.com/maxxpixels/go-monolith/internal/worker"
+	"github.com/maxxpixels/go-monolith/pkg/async"
 	"github.com/maxxpixels/go-monolith/pkg/auth"
-	"github.com/maxxpixels/go-monolith/internal/notification"
 	"github.com/maxxpixels/go-monolith/pkg/cache"
 	"github.com/maxxpixels/go-monolith/pkg/config"
 	"github.com/maxxpixels/go-monolith/pkg/kafka"
 	"gorm.io/gorm"
 )
 
-// Container holds all wired services, handlers, and background workers.
-// It enforces dependency direction: handlers -> services -> repositories -> DB.
+// Container holds all wired repositories, services, controllers, handlers, and background workers.
+// Dependency direction: routes -> controller -> service -> repository -> GORM DB / external clients.
 type Container struct {
-	// --- Config ---
-	Cfg          *config.AppConfig
-	DB           *gorm.DB
-	TokenManager *auth.TokenManager
+	// --- Config & Core Infra ---
+	Cfg             *config.AppConfig
+	DB              *gorm.DB
+	TokenManager    *auth.TokenManager
+	AsyncDispatcher *async.Dispatcher
+	SchemaHelper    *repository.SchemaHelper
 
-	// --- Repositories (GORM implementations) ---
-	ContentRepo         repositories.ContentRepository
-	BannerRepo          repositories.BannerRepository
-	UserRepo            repositories.UserRepository
-	TaxRepo             repositories.TaxonomyRepository
-	SeriesRepo          repositories.SeriesRepository
-	SeasonRepo          repositories.SeasonRepository
-	EpisodeRepo         repositories.EpisodeRepository
-	DeviceRepo          repositories.DeviceRepository
-	ProfileRepo         repositories.ProfileRepository
-	RefreshTokenRepo    repositories.RefreshTokenRepository
-	PaymentRepo         repositories.PaymentRepository
-	PaymentOrderRepo    repositories.PaymentOrderRepository
-	CouponRepo          repositories.CouponRepository
-	SubscriptionRepo    repositories.SubscriptionRepository
-	TVODProductRepo     repositories.TVODProductRepository
-	ContentPurchaseRepo repositories.ContentPurchaseRepository
-	PlaybackSessionRepo repositories.PlaybackSessionRepository
-	UserInteractionRepo repositories.UserInteractionRepository
-	WatchlistRepo       repositories.WatchlistRepository
-	LiveChannelRepo     repositories.LiveChannelRepository
-	LiveEventRepo       repositories.LiveEventRepository
-	AdCampaignRepo      repositories.AdCampaignRepository
-	AdPlacementRepo     repositories.AdPlacementRepository
-	AdEventRepo         repositories.AdEventRepository
-	ProducerProfileRepo repositories.ProducerProfileRepository
-	MarketingAgentRepo  repositories.MarketingAgentRepository
-	IntroVideoRepo      repositories.IntroVideoRepository
-	PortalBannerRepo    repositories.PortalBannerRepository
-	LegalPageRepo       repositories.LegalPageRepository
-	PageRepo            repositories.PageRepository
-	SectionRepo         repositories.SectionRepository
-	SystemSettingRepo   repositories.SystemSettingRepository
-	ContentViewEventRepo repositories.ContentViewEventRepository
-	AdProviderRepo       repositories.AdProviderRepository
-	CastMemberRepo       repositories.CastMemberRepository
-	ContentLanguageRepo  repositories.ContentLanguageRepository
-	DRMRuleRepo          repositories.DRMRuleRepository
+	// --- Domain Repositories (GORM ORM) ---
+	AuthAccountRepo   repositories.AuthAccountRepository
+	CatalogAdminRepo  repositories.CatalogAdminRepository
+	PlaybackAdminRepo repositories.PlaybackAdminRepository
+	CommerceAdminRepo repositories.CommerceAdminRepository
+	AdsAdminRepo      repositories.AdsAdminRepository
+	ProducerAdminRepo repositories.ProducerAdminRepository
+	AnalyticsAdminRepo repositories.AnalyticsAdminRepository
+	SettingsAdminRepo repositories.SettingsAdminRepository
+	AdminOpsRepo      repositories.AdminOpsRepository
+
+	// --- Existing Repositories (GORM implementations) ---
+	ContentRepo            repositories.ContentRepository
+	BannerRepo             repositories.BannerRepository
+	UserRepo               repositories.UserRepository
+	TaxRepo                repositories.TaxonomyRepository
+	SeriesRepo             repositories.SeriesRepository
+	SeasonRepo             repositories.SeasonRepository
+	EpisodeRepo            repositories.EpisodeRepository
+	DeviceRepo             repositories.DeviceRepository
+	ProfileRepo            repositories.ProfileRepository
+	RefreshTokenRepo       repositories.RefreshTokenRepository
+	PaymentRepo            repositories.PaymentRepository
+	PaymentOrderRepo       repositories.PaymentOrderRepository
+	CouponRepo             repositories.CouponRepository
+	SubscriptionRepo       repositories.SubscriptionRepository
+	TVODProductRepo        repositories.TVODProductRepository
+	ContentPurchaseRepo    repositories.ContentPurchaseRepository
+	PlaybackSessionRepo    repositories.PlaybackSessionRepository
+	UserInteractionRepo    repositories.UserInteractionRepository
+	WatchlistRepo          repositories.WatchlistRepository
+	LiveChannelRepo        repositories.LiveChannelRepository
+	LiveEventRepo          repositories.LiveEventRepository
+	AdCampaignRepo         repositories.AdCampaignRepository
+	AdPlacementRepo        repositories.AdPlacementRepository
+	AdEventRepo            repositories.AdEventRepository
+	ProducerProfileRepo    repositories.ProducerProfileRepository
+	MarketingAgentRepo     repositories.MarketingAgentRepository
+	IntroVideoRepo         repositories.IntroVideoRepository
+	PortalBannerRepo       repositories.PortalBannerRepository
+	LegalPageRepo          repositories.LegalPageRepository
+	PageRepo               repositories.PageRepository
+	SectionRepo            repositories.SectionRepository
+	SystemSettingRepo      repositories.SystemSettingRepository
+	ContentViewEventRepo   repositories.ContentViewEventRepository
+	AdProviderRepo         repositories.AdProviderRepository
+	CastMemberRepo         repositories.CastMemberRepository
+	ContentLanguageRepo    repositories.ContentLanguageRepository
+	DRMRuleRepo            repositories.DRMRuleRepository
 	ProducerSubmissionRepo repositories.ProducerSubmissionRepository
-	SectionItemRepo      repositories.SectionItemRepository
-	SettingAuditLogRepo  repositories.SettingAuditLogRepository
-	UserNotificationRepo repositories.UserNotificationRepository
-	UserReferralRepo     repositories.UserReferralRepository
-	UserRoleRepo         repositories.UserRoleRepository
-	WatchHistoryRepo     repositories.WatchHistoryRepository
+	SectionItemRepo        repositories.SectionItemRepository
+	SettingAuditLogRepo    repositories.SettingAuditLogRepository
+	UserNotificationRepo   repositories.UserNotificationRepository
+	UserReferralRepo       repositories.UserReferralRepository
+	UserRoleRepo           repositories.UserRoleRepository
+	WatchHistoryRepo       repositories.WatchHistoryRepository
 
-	// --- Services (business logic + transactions) ---
-	ContentService      *service.ContentService
-	BannerService       *service.BannerService
-	UserService         *service.UserService
-	SeriesService       *service.SeriesService
-	DeviceService       *service.DeviceService
-	ProfileService      *service.ProfileService
-	RefreshTokenService *service.RefreshTokenService
-	SubscriptionService *service.SubscriptionService
-	CouponService       *service.CouponService
-	TVODService         *service.TVODService
+	// --- Domain Services (pure business logic + errgroup concurrency) ---
+	AuthDomainService      *service.AuthDomainService
+	CatalogDomainService   *service.CatalogDomainService
+	PlaybackDomainService  *service.PlaybackDomainService
+	CommerceDomainService  *service.CommerceDomainService
+	AdsDomainService       *service.AdsDomainService
+	ProducerDomainService  *service.ProducerDomainService
+	AnalyticsDomainService *service.AnalyticsDomainService
+	SettingsDomainService  *service.SettingsDomainService
+	AdminOpsDomainService  *service.AdminOpsDomainService
+
+	// --- Existing Modular Services ---
+	ContentService         *service.ContentService
+	BannerService          *service.BannerService
+	UserService            *service.UserService
+	SeriesService          *service.SeriesService
+	DeviceService          *service.DeviceService
+	ProfileService         *service.ProfileService
+	RefreshTokenService    *service.RefreshTokenService
+	SubscriptionService    *service.SubscriptionService
+	CouponService          *service.CouponService
+	TVODService            *service.TVODService
 	ContentPurchaseService *service.ContentPurchaseService
 	PlaybackSessionService *service.PlaybackSessionService
-	WatchlistService    *service.WatchlistService
-	LiveChannelService  *service.LiveChannelService
-	LiveEventService    *service.LiveEventService
-	AdService           *service.AdService
-	ProducerService     *service.ProducerService
-	MarketingService    *service.MarketingService
-	IntroVideoService   *service.IntroVideoService
-	PortalBannerService *service.PortalBannerService
-	SystemSettingService *service.SystemSettingService
-	AnalyticsService    *service.AnalyticsService
+	WatchlistService       *service.WatchlistService
+	LiveChannelService     *service.LiveChannelService
+	LiveEventService       *service.LiveEventService
+	AdService              *service.AdService
+	ProducerService        *service.ProducerService
+	MarketingService       *service.MarketingService
+	IntroVideoService      *service.IntroVideoService
+	PortalBannerService    *service.PortalBannerService
+	SystemSettingService   *service.SystemSettingService
+	AnalyticsService       *service.AnalyticsService
 
-	// --- Handlers (thin HTTP layer) ---
-	ContentHandler      *handler.ContentHandler
-	BannerHandler       *handler.BannerHandler
-	UserHandler         *handler.UserHandler
-	SeriesHandler       *handler.SeriesHandler
-	DeviceHandler       *handler.DeviceHandler
-	ProfileV2Handler    *handler.ProfileV2Handler
-	SubscriptionV2Handler *handler.SubscriptionV2Handler
-	CouponV2Handler     *handler.CouponV2Handler
-	TVODHandler         *handler.TVODHandler
+	// --- Controllers (thin HTTP layer) ---
+	AuthController      *controller.AuthController
+	CatalogController   *controller.CatalogController
+	PlaybackController  *controller.PlaybackController
+	CommerceController  *controller.CommerceController
+	AdsController       *controller.AdsController
+	ProducerController  *controller.ProducerController
+	AnalyticsController *controller.AnalyticsController
+	SettingsController  *controller.SettingsController
+	AdminOpsController  *controller.AdminOpsController
+	MediaController     *controller.MediaController
+
+	// --- Existing Modular Handlers ---
+	ContentHandler         *handler.ContentHandler
+	BannerHandler          *handler.BannerHandler
+	UserHandler            *handler.UserHandler
+	SeriesHandler          *handler.SeriesHandler
+	DeviceHandler          *handler.DeviceHandler
+	ProfileV2Handler       *handler.ProfileV2Handler
+	SubscriptionV2Handler  *handler.SubscriptionV2Handler
+	CouponV2Handler        *handler.CouponV2Handler
+	TVODHandler            *handler.TVODHandler
 	ContentPurchaseHandler *handler.ContentPurchaseHandler
 	PlaybackSessionHandler *handler.PlaybackSessionHandler
-	WatchlistV2Handler  *handler.WatchlistV2Handler
-	LiveChannelHandler  *handler.LiveChannelHandler
-	LiveEventHandler    *handler.LiveEventHandler
-	AdHandler           *handler.AdHandler
-	ProducerV2Handler   *handler.ProducerV2Handler
-	MarketingV2Handler  *handler.MarketingV2Handler
-	IntroVideoHandler   *handler.IntroVideoHandler
-	PortalBannerHandler *handler.PortalBannerHandler
-	SystemSettingHandler *handler.SystemSettingHandler
-	AnalyticsV2Handler  *handler.AnalyticsV2Handler
+	WatchlistV2Handler     *handler.WatchlistV2Handler
+	LiveChannelHandler     *handler.LiveChannelHandler
+	LiveEventHandler       *handler.LiveEventHandler
+	AdHandler              *handler.AdHandler
+	ProducerV2Handler      *handler.ProducerV2Handler
+	MarketingV2Handler     *handler.MarketingV2Handler
+	IntroVideoHandler      *handler.IntroVideoHandler
+	PortalBannerHandler    *handler.PortalBannerHandler
+	SystemSettingHandler   *handler.SystemSettingHandler
+	AnalyticsV2Handler     *handler.AnalyticsV2Handler
 
 	// --- Background workers (goroutine-based) ---
-	NotificationWorker      *worker.NotificationWorker
-	AnalyticsWorker         *worker.AnalyticsWorker
-	BillingWorker           *worker.BillingWorker
-	EventWorker             *worker.EventWorker
-	ScheduledPublishWorker  *worker.ScheduledPublishWorker
-	BackupWorker            *worker.BackupWorker
+	NotificationWorker     *worker.NotificationWorker
+	AnalyticsWorker        *worker.AnalyticsWorker
+	BillingWorker          *worker.BillingWorker
+	EventWorker            *worker.EventWorker
+	ScheduledPublishWorker *worker.ScheduledPublishWorker
+	BackupWorker           *worker.BackupWorker
+	ViewCountWorker        *worker.ViewCountWorker
 
-	// --- Media Streamer (Google Drive to Bunny.net Stream) ---
+	// --- Media Streamer & Notifications ---
 	StreamPipeline *mediastreamer.StreamPipeline
 	BunnyClient    *mediastreamer.BunnyStreamClient
+	FCM            *notification.FCMClient
+	Email          *notification.EmailSender
+	Kafka          *kafka.Publisher
+	Redis          *cache.Store
 
-	// --- Notifications ---
-	FCM *notification.FCMClient
-	Email *notification.EmailSender
-	Kafka *kafka.Publisher
-	Redis *cache.Store
-
-	// --- Storage Handler (file uploads to local disk) ---
+	// --- Storage Handler ---
 	StorageHandler *handler.StorageHandler
 }
 
-// NewContainer builds the full dependency graph from a GORM DB.
+// NewContainer builds the full dependency graph from a GORM DB and configuration.
 func NewContainer(db *gorm.DB, cfg *config.AppConfig, kafkaPublisher *kafka.Publisher, redisStore *cache.Store) *Container {
-	// --- Repositories ---
+	if cfg == nil {
+		cfg = &config.AppConfig{JWTSecret: "maxxpixels-dev-secret"}
+	}
+	asyncDispatcher := async.NewDispatcher(32)
+	schemaHelper := repository.NewSchemaHelper(db)
+
+	// --- Domain Repositories ---
+	authAccountRepo := repository.NewAuthAccountGormRepository(db, schemaHelper)
+	catalogAdminRepo := repository.NewCatalogAdminGormRepository(db, schemaHelper)
+	playbackAdminRepo := repository.NewPlaybackAdminGormRepository(db, schemaHelper)
+	commerceAdminRepo := repository.NewCommerceAdminGormRepository(db, schemaHelper)
+	adsAdminRepo := repository.NewAdsAdminGormRepository(db)
+	producerAdminRepo := repository.NewProducerAdminGormRepository(db, schemaHelper)
+	analyticsAdminRepo := repository.NewAnalyticsAdminGormRepository(db, schemaHelper)
+	settingsAdminRepo := repository.NewSettingsAdminGormRepository(db, schemaHelper)
+	adminOpsRepo := repository.NewAdminOpsGormRepository(db, schemaHelper)
+
+	// --- Existing Modular Repositories ---
 	contentRepo := repository.NewGormContentRepository(db)
 	bannerRepo := repository.NewGormBannerRepository(db)
 	userRepo := repository.NewGormUserRepository(db)
@@ -188,7 +243,26 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, kafkaPublisher *kafka.Publ
 	userRoleRepo := repository.NewGormUserRoleRepository(db)
 	watchHistoryRepo := repository.NewGormWatchHistoryRepository(db)
 
-	// --- Services ---
+	// --- Auth, Media & Notification Clients ---
+	tokenManager := auth.NewTokenManager(cfg.JWTSecret, 24*time.Hour, 30*24*time.Hour)
+	bunnyClient := mediastreamer.NewBunnyStreamClient(cfg)
+	streamPipeline := mediastreamer.NewStreamPipeline(bunnyClient)
+	storageHandler := handler.NewStorageHandler(cfg, bunnyClient)
+	fcmClient := notification.NewFCMClient(cfg.FirebaseCredentialsPath)
+	emailSender := notification.NewEmailSender(cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUser, cfg.SMTPPass, cfg.SMTPFrom, cfg.SMTPFromName)
+
+	// --- Domain Services ---
+	adsDomainSvc := service.NewAdsDomainService(adsAdminRepo)
+	authDomainSvc := service.NewAuthDomainService(authAccountRepo, tokenManager, redisStore, storageHandler, asyncDispatcher)
+	catalogDomainSvc := service.NewCatalogDomainService(catalogAdminRepo, emailSender, kafkaPublisher, asyncDispatcher)
+	playbackDomainSvc := service.NewPlaybackDomainService(playbackAdminRepo, adsDomainSvc, redisStore)
+	commerceDomainSvc := service.NewCommerceDomainService(commerceAdminRepo, cfg, emailSender, kafkaPublisher, asyncDispatcher)
+	producerDomainSvc := service.NewProducerDomainService(producerAdminRepo, emailSender, kafkaPublisher, asyncDispatcher)
+	analyticsDomainSvc := service.NewAnalyticsDomainService(analyticsAdminRepo, asyncDispatcher)
+	settingsDomainSvc := service.NewSettingsDomainService(settingsAdminRepo, redisStore, asyncDispatcher)
+	adminOpsDomainSvc := service.NewAdminOpsDomainService(adminOpsRepo, db, cfg, fcmClient, emailSender, asyncDispatcher)
+
+	// --- Existing Modular Services ---
 	contentService := service.NewContentService(contentRepo, db)
 	bannerService := service.NewBannerService(bannerRepo, db)
 	userService := service.NewUserService(userRepo, db)
@@ -212,10 +286,19 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, kafkaPublisher *kafka.Publ
 	systemSettingService := service.NewSystemSettingService(systemSettingRepo, db)
 	analyticsService := service.NewAnalyticsService(contentViewEventRepo, db)
 
-	// --- Auth ---
-	tokenManager := auth.NewTokenManager(cfg.JWTSecret, 24*time.Hour, 30*24*time.Hour)
+	// --- Controllers ---
+	authCtrl := controller.NewAuthController(authDomainSvc, cfg.JWTSecret)
+	catalogCtrl := controller.NewCatalogController(catalogDomainSvc)
+	playbackCtrl := controller.NewPlaybackController(playbackDomainSvc, cfg.JWTSecret)
+	commerceCtrl := controller.NewCommerceController(commerceDomainSvc, cfg.JWTSecret)
+	adsCtrl := controller.NewAdsController(adsDomainSvc)
+	producerCtrl := controller.NewProducerController(producerDomainSvc, cfg.JWTSecret)
+	analyticsCtrl := controller.NewAnalyticsController(analyticsDomainSvc)
+	settingsCtrl := controller.NewSettingsController(settingsDomainSvc)
+	adminOpsCtrl := controller.NewAdminOpsController(adminOpsDomainSvc, cfg.JWTSecret)
+	mediaCtrl := controller.NewMediaController(streamPipeline, asyncDispatcher)
 
-	// --- Handlers ---
+	// --- Existing Modular Handlers ---
 	contentHandler := handler.NewContentHandler(contentService)
 	bannerHandler := handler.NewBannerHandler(bannerService)
 	userHandler := handler.NewUserHandler(userService, tokenManager)
@@ -244,117 +327,144 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, kafkaPublisher *kafka.Publ
 	billingWorker := worker.NewBillingWorker()
 	eventWorker := worker.NewEventWorker()
 	scheduledPublishWorker := worker.NewScheduledPublishWorker(db)
+	backupWorker := worker.NewBackupWorker(db, cfg)
+	viewCountWorker := worker.NewViewCountWorker(db, redisStore)
 
-	// --- Media Streamer ---
-	bunnyClient := mediastreamer.NewBunnyStreamClient(cfg)
-	streamPipeline := mediastreamer.NewStreamPipeline(bunnyClient)
+	return &Container{
+		Cfg:             cfg,
+		DB:              db,
+		TokenManager:    tokenManager,
+		AsyncDispatcher: asyncDispatcher,
+		SchemaHelper:    schemaHelper,
 
-	// --- Storage Handler ---
-	storageHandler := handler.NewStorageHandler(cfg, bunnyClient)
+		AuthAccountRepo:    authAccountRepo,
+		CatalogAdminRepo:   catalogAdminRepo,
+		PlaybackAdminRepo:  playbackAdminRepo,
+		CommerceAdminRepo:  commerceAdminRepo,
+		AdsAdminRepo:       adsAdminRepo,
+		ProducerAdminRepo:  producerAdminRepo,
+		AnalyticsAdminRepo: analyticsAdminRepo,
+		SettingsAdminRepo:  settingsAdminRepo,
+		AdminOpsRepo:       adminOpsRepo,
 
-	fcmClient := notification.NewFCMClient(cfg.FirebaseCredentialsPath)
-	emailSender := notification.NewEmailSender(cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUser, cfg.SMTPPass, cfg.SMTPFrom, cfg.SMTPFromName)
-
-	c := &Container{
-		Cfg:          cfg,
-		DB:           db,
-		TokenManager: tokenManager,
-
-		ContentRepo:         contentRepo,
-		BannerRepo:          bannerRepo,
-		UserRepo:            userRepo,
-		TaxRepo:             taxRepo,
-		SeriesRepo:          seriesRepo,
-		SeasonRepo:          seasonRepo,
-		EpisodeRepo:         episodeRepo,
-		DeviceRepo:          deviceRepo,
-		ProfileRepo:         profileRepo,
-		RefreshTokenRepo:    refreshTokenRepo,
-		PaymentRepo:         paymentRepo,
-		PaymentOrderRepo:    paymentOrderRepo,
-		CouponRepo:          couponRepo,
-		SubscriptionRepo:    subscriptionRepo,
-		TVODProductRepo:     tvodProductRepo,
-		ContentPurchaseRepo: contentPurchaseRepo,
-		PlaybackSessionRepo: playbackSessionRepo,
-		UserInteractionRepo: userInteractionRepo,
-		WatchlistRepo:       watchlistRepo,
-		LiveChannelRepo:     liveChannelRepo,
-		LiveEventRepo:       liveEventRepo,
-		AdCampaignRepo:      adCampaignRepo,
-		AdPlacementRepo:     adPlacementRepo,
-		AdEventRepo:         adEventRepo,
-		ProducerProfileRepo: producerProfileRepo,
-		MarketingAgentRepo:  marketingAgentRepo,
-		IntroVideoRepo:      introVideoRepo,
-		PortalBannerRepo:    portalBannerRepo,
-		LegalPageRepo:       legalPageRepo,
-		PageRepo:            pageRepo,
-		SectionRepo:         sectionRepo,
-		SystemSettingRepo:   systemSettingRepo,
-		ContentViewEventRepo: contentViewEventRepo,
-		AdProviderRepo:       adProviderRepo,
-		CastMemberRepo:       castMemberRepo,
-		ContentLanguageRepo:  contentLanguageRepo,
-		DRMRuleRepo:          drmRuleRepo,
+		ContentRepo:            contentRepo,
+		BannerRepo:             bannerRepo,
+		UserRepo:               userRepo,
+		TaxRepo:                taxRepo,
+		SeriesRepo:             seriesRepo,
+		SeasonRepo:             seasonRepo,
+		EpisodeRepo:            episodeRepo,
+		DeviceRepo:             deviceRepo,
+		ProfileRepo:            profileRepo,
+		RefreshTokenRepo:       refreshTokenRepo,
+		PaymentRepo:            paymentRepo,
+		PaymentOrderRepo:       paymentOrderRepo,
+		CouponRepo:             couponRepo,
+		SubscriptionRepo:       subscriptionRepo,
+		TVODProductRepo:        tvodProductRepo,
+		ContentPurchaseRepo:    contentPurchaseRepo,
+		PlaybackSessionRepo:    playbackSessionRepo,
+		UserInteractionRepo:    userInteractionRepo,
+		WatchlistRepo:          watchlistRepo,
+		LiveChannelRepo:        liveChannelRepo,
+		LiveEventRepo:          liveEventRepo,
+		AdCampaignRepo:         adCampaignRepo,
+		AdPlacementRepo:        adPlacementRepo,
+		AdEventRepo:            adEventRepo,
+		ProducerProfileRepo:    producerProfileRepo,
+		MarketingAgentRepo:     marketingAgentRepo,
+		IntroVideoRepo:         introVideoRepo,
+		PortalBannerRepo:       portalBannerRepo,
+		LegalPageRepo:          legalPageRepo,
+		PageRepo:               pageRepo,
+		SectionRepo:            sectionRepo,
+		SystemSettingRepo:      systemSettingRepo,
+		ContentViewEventRepo:   contentViewEventRepo,
+		AdProviderRepo:         adProviderRepo,
+		CastMemberRepo:         castMemberRepo,
+		ContentLanguageRepo:    contentLanguageRepo,
+		DRMRuleRepo:            drmRuleRepo,
 		ProducerSubmissionRepo: producerSubmissionRepo,
-		SectionItemRepo:      sectionItemRepo,
-		SettingAuditLogRepo:  settingAuditLogRepo,
-		UserNotificationRepo: userNotificationRepo,
-		UserReferralRepo:     userReferralRepo,
-		UserRoleRepo:         userRoleRepo,
-		WatchHistoryRepo:     watchHistoryRepo,
+		SectionItemRepo:        sectionItemRepo,
+		SettingAuditLogRepo:    settingAuditLogRepo,
+		UserNotificationRepo:   userNotificationRepo,
+		UserReferralRepo:       userReferralRepo,
+		UserRoleRepo:           userRoleRepo,
+		WatchHistoryRepo:       watchHistoryRepo,
 
-		ContentService:      contentService,
-		BannerService:       bannerService,
-		UserService:         userService,
-		SeriesService:       seriesService,
-		DeviceService:       deviceService,
-		ProfileService:      profileService,
-		RefreshTokenService: refreshTokenService,
-		SubscriptionService: subscriptionService,
-		CouponService:       couponService,
-		TVODService:         tvodService,
+		AuthDomainService:      authDomainSvc,
+		CatalogDomainService:   catalogDomainSvc,
+		PlaybackDomainService:  playbackDomainSvc,
+		CommerceDomainService:  commerceDomainSvc,
+		AdsDomainService:       adsDomainSvc,
+		ProducerDomainService:  producerDomainSvc,
+		AnalyticsDomainService: analyticsDomainSvc,
+		SettingsDomainService:  settingsDomainSvc,
+		AdminOpsDomainService:  adminOpsDomainSvc,
+
+		ContentService:         contentService,
+		BannerService:          bannerService,
+		UserService:            userService,
+		SeriesService:          seriesService,
+		DeviceService:          deviceService,
+		ProfileService:         profileService,
+		RefreshTokenService:    refreshTokenService,
+		SubscriptionService:    subscriptionService,
+		CouponService:          couponService,
+		TVODService:            tvodService,
 		ContentPurchaseService: contentPurchaseService,
 		PlaybackSessionService: playbackSessionService,
-		WatchlistService:    watchlistService,
-		LiveChannelService:  liveChannelService,
-		LiveEventService:    liveEventService,
-		AdService:           adService,
-		ProducerService:     producerService,
-		MarketingService:    marketingService,
-		IntroVideoService:   introVideoService,
-		PortalBannerService: portalBannerService,
-		SystemSettingService: systemSettingService,
-		AnalyticsService:    analyticsService,
+		WatchlistService:       watchlistService,
+		LiveChannelService:     liveChannelService,
+		LiveEventService:       liveEventService,
+		AdService:              adService,
+		ProducerService:        producerService,
+		MarketingService:       marketingService,
+		IntroVideoService:      introVideoService,
+		PortalBannerService:    portalBannerService,
+		SystemSettingService:   systemSettingService,
+		AnalyticsService:       analyticsService,
 
-		ContentHandler:      contentHandler,
-		BannerHandler:       bannerHandler,
-		UserHandler:         userHandler,
-		SeriesHandler:       seriesHandler,
-		DeviceHandler:       deviceHandler,
-		ProfileV2Handler:    profileV2Handler,
-		SubscriptionV2Handler: subscriptionV2Handler,
-		CouponV2Handler:     couponV2Handler,
-		TVODHandler:         tvodHandler,
+		AuthController:      authCtrl,
+		CatalogController:   catalogCtrl,
+		PlaybackController:  playbackCtrl,
+		CommerceController:  commerceCtrl,
+		AdsController:       adsCtrl,
+		ProducerController:  producerCtrl,
+		AnalyticsController: analyticsCtrl,
+		SettingsController:  settingsCtrl,
+		AdminOpsController:  adminOpsCtrl,
+		MediaController:     mediaCtrl,
+
+		ContentHandler:         contentHandler,
+		BannerHandler:          bannerHandler,
+		UserHandler:            userHandler,
+		SeriesHandler:          seriesHandler,
+		DeviceHandler:          deviceHandler,
+		ProfileV2Handler:       profileV2Handler,
+		SubscriptionV2Handler:  subscriptionV2Handler,
+		CouponV2Handler:        couponV2Handler,
+		TVODHandler:            tvodHandler,
 		ContentPurchaseHandler: contentPurchaseHandler,
 		PlaybackSessionHandler: playbackSessionHandler,
-		WatchlistV2Handler:  watchlistV2Handler,
-		LiveChannelHandler:  liveChannelHandler,
-		LiveEventHandler:    liveEventHandler,
-		AdHandler:           adHandler,
-		ProducerV2Handler:   producerV2Handler,
-		MarketingV2Handler:  marketingV2Handler,
-		IntroVideoHandler:   introVideoHandler,
-		PortalBannerHandler: portalBannerHandler,
-		SystemSettingHandler: systemSettingHandler,
-		AnalyticsV2Handler:  analyticsV2Handler,
+		WatchlistV2Handler:     watchlistV2Handler,
+		LiveChannelHandler:     liveChannelHandler,
+		LiveEventHandler:       liveEventHandler,
+		AdHandler:              adHandler,
+		ProducerV2Handler:      producerV2Handler,
+		MarketingV2Handler:     marketingV2Handler,
+		IntroVideoHandler:      introVideoHandler,
+		PortalBannerHandler:    portalBannerHandler,
+		SystemSettingHandler:   systemSettingHandler,
+		AnalyticsV2Handler:     analyticsV2Handler,
 
 		NotificationWorker:     notificationWorker,
 		AnalyticsWorker:        analyticsWorker,
 		BillingWorker:          billingWorker,
 		EventWorker:            eventWorker,
 		ScheduledPublishWorker: scheduledPublishWorker,
+		BackupWorker:           backupWorker,
+		ViewCountWorker:        viewCountWorker,
 
 		StreamPipeline: streamPipeline,
 		BunnyClient:    bunnyClient,
@@ -364,8 +474,6 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, kafkaPublisher *kafka.Publ
 		Redis:          redisStore,
 		StorageHandler: storageHandler,
 	}
-	c.BackupWorker = worker.NewBackupWorker(db, cfg)
-	return c
 }
 
 // StartWorkers launches all background goroutine workers.
@@ -375,15 +483,30 @@ func (c *Container) StartWorkers() {
 	c.BillingWorker.Start()
 	c.EventWorker.Start()
 	c.ScheduledPublishWorker.Start()
-	if c.BackupWorker != nil { c.BackupWorker.Start() }
+	if c.BackupWorker != nil {
+		c.BackupWorker.Start()
+	}
+	if c.ViewCountWorker != nil {
+		c.ViewCountWorker.Start()
+	}
 }
 
-// StopWorkers gracefully shuts down all background workers.
+// StopWorkers gracefully shuts down all background workers and drains in-flight async tasks.
 func (c *Container) StopWorkers() {
+	if c.ViewCountWorker != nil {
+		c.ViewCountWorker.Stop()
+	}
 	c.NotificationWorker.Stop()
 	c.AnalyticsWorker.Stop()
 	c.BillingWorker.Stop()
 	c.EventWorker.Stop()
 	c.ScheduledPublishWorker.Stop()
-	if c.BackupWorker != nil { c.BackupWorker.Stop() }
+	if c.BackupWorker != nil {
+		c.BackupWorker.Stop()
+	}
+	if c.AsyncDispatcher != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = c.AsyncDispatcher.Shutdown(ctx)
+	}
 }

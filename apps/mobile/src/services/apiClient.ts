@@ -12,6 +12,13 @@ export class ApiClient {
   private static userTokenGetter?: () => string | undefined;
   private static sessionRefresher?: () => Promise<boolean>;
   private static unauthorizedHandler?: () => void | Promise<void>;
+  private static errorReporter?: (error: any, context: { action?: string; extra?: Record<string, any> }) => void;
+
+  public static setErrorReporter(
+    reporter: (error: any, context: { action?: string; extra?: Record<string, any> }) => void
+  ) {
+    this.errorReporter = reporter;
+  }
 
   public static setSessionRefresher(refresher: () => Promise<boolean>) {
     this.sessionRefresher = refresher;
@@ -152,6 +159,8 @@ export class ApiClient {
         let errorMsg = `API request failed with HTTP ${response.status}`;
         if (payload && typeof payload === 'object') {
           errorMsg = payload.message || payload.error || payload.errors || errorMsg;
+        } else if (typeof payload === 'string' && payload.trim().length > 0) {
+          errorMsg = payload.trim();
         }
         if (typeof errorMsg === 'string') {
           const lower = errorMsg.toLowerCase();
@@ -182,6 +191,12 @@ export class ApiClient {
         const err: any = new Error(typeof errorMsg === 'string' ? errorMsg : JSON.stringify(errorMsg));
         err.status = response.status;
         err.payload = payload;
+        if (response.status >= 500) {
+          this.errorReporter?.(err, {
+            action: 'API_HTTP_5XX',
+            extra: { method, path, status: response.status },
+          });
+        }
         throw err;
       }
 
@@ -211,7 +226,18 @@ export class ApiClient {
     } catch (e: any) {
       clearTimeout(timeoutId);
       if (e.name === 'AbortError') {
-        throw new Error('Request timed out. Please verify server connection.');
+        const timeoutErr = new Error('Request timed out. Please verify server connection.');
+        this.errorReporter?.(timeoutErr, {
+          action: 'API_TIMEOUT',
+          extra: { method, path },
+        });
+        throw timeoutErr;
+      }
+      if (!e?.status) {
+        this.errorReporter?.(e, {
+          action: 'API_NETWORK_ERROR',
+          extra: { method, path },
+        });
       }
       throw new Error(e.message || 'Network request failed');
     }

@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"time"
@@ -82,6 +83,9 @@ func Created(w http.ResponseWriter, data any, message ...string) {
 }
 
 func Error(w http.ResponseWriter, status int, message string, code ...string) {
+	if status >= http.StatusInternalServerError && message != "" {
+		AttachError(w, fmt.Errorf("HTTP %d: %s", status, message))
+	}
 	c := ""
 	if len(code) > 0 {
 		c = code[0]

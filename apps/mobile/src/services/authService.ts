@@ -541,12 +541,14 @@ class AuthServiceClass {
       const result = await ApiClient.getApi('payments/my-subscription', { userToken: this._authToken });
       const sub = Array.isArray(result) ? result[0] : (result?.data || result?.subscription || result);
       if (sub) {
+        const subStatusUpper = String(sub.status || sub.subscription?.status || '').toUpperCase();
         const isBuy =
           Number(sub.is_buy ?? sub.isBuy) === 1 ||
           sub.isSubscribed === true ||
           sub.is_subscribed === true ||
-          sub.status === 'ACTIVE' ||
-          sub.subscription?.status === 'ACTIVE'
+          subStatusUpper === 'ACTIVE' ||
+          subStatusUpper === 'TRIALING' ||
+          subStatusUpper === 'AUTHENTICATED'
             ? 1
             : 0;
         const packageName =

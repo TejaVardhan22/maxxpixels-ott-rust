@@ -139,10 +139,12 @@ func (h *ContentHandler) GetContent(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(c)
 }
 
-// ListContent handles GET /api/v1/content?page=1&size=20&type=MOVIE.
+// ListContent handles GET /api/v1/content?page=1&size=20&type=MOVIE, /search, /content/trending, /content/shorts.
 func (h *ContentHandler) ListContent(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", 405)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": "method not allowed", "message": "method not allowed"})
 		return
 	}
 
@@ -155,50 +157,94 @@ func (h *ContentHandler) ListContent(w http.ResponseWriter, r *http.Request) {
 		size = 20
 	}
 
+	pathLower := strings.ToLower(strings.TrimRight(r.URL.Path, "/"))
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	if status == "" && !strings.Contains(pathLower, "/admin") {
+		status = "PUBLISHED"
+	}
+	contentType := strings.TrimSpace(r.URL.Query().Get("type"))
+	if contentType == "" {
+		contentType = strings.TrimSpace(r.URL.Query().Get("contentType"))
+	}
+	var isTrending *bool
+	if strings.HasSuffix(pathLower, "/trending") {
+		t := true
+		isTrending = &t
+	} else if strings.HasSuffix(pathLower, "/shorts") && contentType == "" {
+		contentType = "SHORT"
+	}
+	searchQ := r.URL.Query().Get("q")
+	if searchQ == "" {
+		searchQ = r.URL.Query().Get("query")
+	}
+
 	opts := repositories.ListContentOpts{
 		Page:        page,
 		Size:        size,
-		ContentType: r.URL.Query().Get("type"),
-		Status:      r.URL.Query().Get("status"),
-		Search:      r.URL.Query().Get("q"),
+		ContentType: contentType,
+		Status:      status,
+		IsTrending:  isTrending,
+		Search:      searchQ,
 		OrderBy:     r.URL.Query().Get("order_by"),
 		Language:    r.URL.Query().Get("language"),
 	}
 
 	items, total, err := h.contentService.ListContent(r.Context(), opts)
 	if err != nil {
-		http.Error(w, err.Error(), 500)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": err.Error(), "message": err.Error()})
 		return
 	}
 
 	out := make([]map[string]interface{}, len(items))
 	for i, c := range items {
 		out[i] = map[string]interface{}{
-			"id":                c.ID,
-			"title":             c.Title,
-			"slug":              c.Slug,
-			"content_type":      c.ContentType,
-			"status":            c.Status,
-			"poster_url":        c.PosterUrl,
-			"landscape_image_url": c.LandscapeImageUrl,
-			"banner_image_url":  c.BannerImageUrl,
-			"is_featured":       c.IsFeatured,
-			"is_trending":       c.IsTrending,
-			"is_premium":       c.IsPremium,
+			"id":                     c.ID,
+			"title":                  c.Title,
+			"slug":                   c.Slug,
+			"description":            c.Description,
+			"content_type":           c.ContentType,
+			"contentType":            c.ContentType,
+			"status":                 c.Status,
+			"poster_url":             c.PosterUrl,
+			"posterUrl":              c.PosterUrl,
+			"landscape_image_url":    c.LandscapeImageUrl,
+			"landscapeImageUrl":      c.LandscapeImageUrl,
+			"banner_image_url":       c.BannerImageUrl,
+			"bannerImageUrl":         c.BannerImageUrl,
+			"trailer_url":            c.TrailerUrl,
+			"trailerUrl":             c.TrailerUrl,
+			"is_featured":            c.IsFeatured,
+			"isFeatured":             c.IsFeatured,
+			"is_trending":            c.IsTrending,
+			"isTrending":             c.IsTrending,
+			"is_premium":             c.IsPremium,
+			"isPremium":              c.IsPremium,
 			"original_language_code": c.OriginalLanguageCode,
-			"age_rating":        c.AgeRating,
-			"duration_seconds":  c.DurationSeconds,
-			"release_year":      c.ReleaseYear,
-			"access_type":       c.AccessType,
-			"monetization":      c.Monetization,
-			"view_count":        c.ViewCount,
-			"created_at":        c.CreatedAt,
+			"originalLanguageCode":   c.OriginalLanguageCode,
+			"age_rating":             c.AgeRating,
+			"ageRating":              c.AgeRating,
+			"duration_seconds":       c.DurationSeconds,
+			"durationSeconds":        c.DurationSeconds,
+			"release_year":           c.ReleaseYear,
+			"releaseYear":            c.ReleaseYear,
+			"access_type":            c.AccessType,
+			"accessType":             c.AccessType,
+			"monetization":           c.Monetization,
+			"view_count":             c.ViewCount,
+			"viewCount":              c.ViewCount,
+			"created_at":             c.CreatedAt,
+			"createdAt":              c.CreatedAt,
 		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"content":        out,
+		"data":           out,
+		"result":         out,
+		"items":          out,
 		"page":           page,
 		"size":           size,
 		"total_elements": total,

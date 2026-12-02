@@ -13,6 +13,7 @@
     "@refinedev/react-hook-form": "^5.0.4",
     "@refinedev/react-router": "^2.0.4",
     "@refinedev/rest": "^2.1.1",
+    "@sentry/react": "^11.23.0",
     "@tanstack/react-query": "^5.108.4",
     "antd": "^6.7.2",
     "lucide-react": "^1.82.0",

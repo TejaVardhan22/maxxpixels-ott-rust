@@ -52,13 +52,13 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
       setPerf(perfRes || {});
       const s = (settingsRes as any)?.settings || settingsRes || {};
       form.setFieldsValue({
-        admob_enabled: String(s.admob_enabled ?? "false") === "true",
-        admob_test_mode: String(s.admob_test_mode ?? "false") === "true",
-        admob_app_id: s.admob_app_id || "",
-        admob_banner_id: s.admob_banner_id || "",
-        admob_interstitial_id: s.admob_interstitial_id || "",
-        admob_rewarded_id: s.admob_rewarded_id || "",
-        admob_native_id: s.admob_native_id || "",
+        admob_enabled: String(s.admob_enabled ?? s.admobEnabled ?? "false") === "true",
+        admob_test_mode: String(s.admob_test_mode ?? s.admobTestMode ?? "false") === "true",
+        admob_app_id: s.admob_app_id || s.admobAppId || "",
+        admob_banner_id: s.admob_banner_id || s.admobBannerId || "",
+        admob_interstitial_id: s.admob_interstitial_id || s.admobInterstitialId || "",
+        admob_rewarded_id: s.admob_rewarded_id || s.admobRewardedId || "",
+        admob_native_id: s.admob_native_id || s.admobNativeId || "",
         meta_enabled: String(s.meta_enabled ?? "false") === "true",
         meta_app_id: s.meta_app_id || "",
         meta_placement_banner: s.meta_placement_banner || "",

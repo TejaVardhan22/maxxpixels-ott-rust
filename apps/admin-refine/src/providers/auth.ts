@@ -1,5 +1,6 @@
 import type { AuthProvider } from "@refinedev/core";
 import { API_BASE, TOKEN_KEY, USER_KEY } from "./api";
+import { captureAdminException, syncAdminSentryUser } from "./sentry";
 
 export const authProvider: AuthProvider = {
   login: async ({ email, password }) => {
@@ -12,6 +13,12 @@ export const authProvider: AuthProvider = {
 
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status >= 500) {
+          captureAdminException(new Error(body?.message || `Admin login HTTP ${res.status}`), {
+            source: "admin-auth-login",
+            status: res.status,
+          });
+        }
         return {
           success: false,
           error: { message: body?.message || "Invalid email or password", name: "LoginError" },
@@ -25,6 +32,7 @@ export const authProvider: AuthProvider = {
       if (token) {
         localStorage.setItem(TOKEN_KEY, token);
         localStorage.setItem(USER_KEY, JSON.stringify(user));
+        syncAdminSentryUser();
         return { success: true, redirectTo: "/dashboard" };
       }
 
@@ -33,6 +41,7 @@ export const authProvider: AuthProvider = {
         error: { message: "No token received from server", name: "LoginError" },
       };
     } catch (error: any) {
+      captureAdminException(error, { source: "admin-auth-login-network" });
       return {
         success: false,
         error: { message: error?.message ?? "Login failed", name: "LoginError" },
@@ -43,6 +52,7 @@ export const authProvider: AuthProvider = {
   logout: async () => {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
+    syncAdminSentryUser();
     return { success: true, redirectTo: "/login" };
   },
 
@@ -81,7 +91,11 @@ export const authProvider: AuthProvider = {
     if (error?.status === 401 || error?.status === 403) {
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(USER_KEY);
+      syncAdminSentryUser();
       return { error, logout: true, redirectTo: "/login" };
+    }
+    if (error?.status !== 404) {
+      captureAdminException(error, { source: "refine.authProvider.onError", status: error?.status });
     }
     return { error };
   },

@@ -42,6 +42,31 @@ type ApiClient = {
   delete<T>(path: string, config?: RequestConfig): Promise<ApiResponse<T>>;
 };
 
+export type ApiErrorContext = {
+  method: string;
+  path: string;
+  status?: number;
+  kind: 'http_5xx' | 'timeout' | 'network' | 'envelope_5xx';
+  responseBody?: unknown;
+};
+
+let _apiErrorReporter: ((error: Error, context: ApiErrorContext) => void) | null = null;
+
+export function setApiErrorReporter(
+  reporter: ((error: Error, context: ApiErrorContext) => void) | null,
+): void {
+  _apiErrorReporter = reporter;
+}
+
+function reportApiError(error: Error, context: ApiErrorContext): void {
+  try {
+    (error as { __sentryReported?: boolean }).__sentryReported = true;
+    _apiErrorReporter?.(error, context);
+  } catch {
+    // never let telemetry break API requests
+  }
+}
+
 let client: ApiClient | null = null;
 
 // Per-user JWT token - set after login, cleared on logout
@@ -176,18 +201,41 @@ async function performRequest<T>(
         firstErrorMessage(envelope?.errors) ||
         firstErrorMessage(envelope) ||
         `Request failed with status ${response.status}`;
-      throw new OttApiError(String(message), response.status, envelope);
+      const apiErr = new OttApiError(String(message), response.status, envelope);
+      if (response.status >= 500) {
+        reportApiError(apiErr, {
+          method: mappedMethod,
+          path: mappedPath,
+          status: response.status,
+          kind: 'http_5xx',
+          responseBody: envelope,
+        });
+      }
+      throw apiErr;
     }
 
     return { data: body, status: response.status };
   } catch (err) {
     if (err instanceof OttApiError) throw err;
     if ((err as { name?: string }).name === 'AbortError') {
-      throw new OttApiError(`Request timed out after ${timeoutMs}ms`, 408);
+      const timeoutErr = new OttApiError(`Request timed out after ${timeoutMs}ms`, 408);
+      reportApiError(timeoutErr, {
+        method: mappedMethod,
+        path: mappedPath,
+        status: 408,
+        kind: 'timeout',
+      });
+      throw timeoutErr;
     }
-    throw normalizeAxiosError({
+    const normalized = normalizeAxiosError({
       message: err instanceof Error ? err.message : 'Request failed',
     });
+    reportApiError(normalized, {
+      method: mappedMethod,
+      path: mappedPath,
+      kind: 'network',
+    });
+    throw normalized;
   } finally {
     clearTimeout(timeoutId);
   }
@@ -235,7 +283,17 @@ function normalizeDataResponse<T>(resData: any): T {
         : Array.isArray(body.errors) && typeof body.errors[0] === 'string'
           ? body.errors[0]
           : 'Request failed');
-    throw new OttApiError(String(message), body.status, resData);
+    const envErr = new OttApiError(String(message), body.status, resData);
+    if (body.status >= 500) {
+      reportApiError(envErr, {
+        method: 'RESPONSE',
+        path: 'envelope',
+        status: body.status,
+        kind: 'envelope_5xx',
+        responseBody: resData,
+      });
+    }
+    throw envErr;
   }
 
   // Handle PagedResponse nested in data or result

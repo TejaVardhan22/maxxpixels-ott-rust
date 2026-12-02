@@ -88,18 +88,25 @@ export default function RentButton({
         price: price,
         validity_hours: rentDay * 24,
       });
-      const order = orderRes.result as unknown as {
-        id: string;
-        amount: number;
-        currency: string;
-        key_id: string;
+      const rawOrder = Array.isArray(orderRes.result)
+        ? orderRes.result[0]
+        : (orderRes.result ?? (orderRes as any).data ?? orderRes);
+      const order = rawOrder as {
+        id?: string;
+        orderId?: string;
+        order_id?: string;
+        amount?: number;
+        amountInRupees?: number;
+        currency?: string;
+        key_id?: string;
+        keyId?: string;
       };
 
       await new Promise<void>((resolve, reject) => {
         const checkout = new window.Razorpay({
-          key: order.key_id,
-          order_id: order.id,
-          amount: order.amount,
+          key: order.key_id || order.keyId || '',
+          order_id: order.id || order.orderId || order.order_id || '',
+          amount: order.amount ?? Math.round(Number(order.amountInRupees ?? price) * 100),
           currency: order.currency ?? 'INR',
           name: 'MaxxPixels Rental',
           description: `${title} · ${rentDay} day${rentDay === 1 ? '' : 's'}`,

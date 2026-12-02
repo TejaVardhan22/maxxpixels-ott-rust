@@ -806,6 +806,9 @@ type User struct {
 	EmailVerified  bool      `gorm:"column:email_verified;default:false" json:"emailVerified,omitempty"`
 	PhoneVerified  bool      `gorm:"column:phone_verified;default:false" json:"phoneVerified,omitempty"`
 	AvatarURL      *string   `gorm:"column:avatar_url;type:varchar(1000)" json:"avatarUrl,omitempty"`
+	DateOfBirth    *string   `gorm:"column:date_of_birth;type:varchar(50)" json:"dateOfBirth,omitempty"`
+	Profession     *string   `gorm:"column:profession;type:varchar(120)" json:"profession,omitempty"`
+	Pincode        *string   `gorm:"column:pincode;type:varchar(20)" json:"pincode,omitempty"`
 	LastLoginAt    *time.Time `gorm:"column:last_login_at" json:"lastLoginAt,omitempty"`
 	CreatedAt      time.Time `gorm:"column:created_at;default:now()" json:"createdAt,omitempty"`
 	UpdatedAt      time.Time `gorm:"column:updated_at;default:now()" json:"updatedAt,omitempty"`
@@ -831,6 +834,16 @@ type Watchlist struct {
 }
 
 func (Watchlist) TableName() string { return "watchlist" }
+
+type AnalyticsEvent struct {
+	ID           int64     `gorm:"column:id;primaryKey;autoIncrement" json:"id,omitempty"`
+	ContentID    int64     `gorm:"column:content_id;index" json:"contentId,omitempty"`
+	ContentTitle string    `gorm:"column:content_title;type:varchar(500)" json:"contentTitle,omitempty"`
+	EventType    string    `gorm:"column:event_type;type:varchar(100)" json:"eventType,omitempty"`
+	CreatedAt    time.Time `gorm:"column:created_at;default:now()" json:"createdAt,omitempty"`
+}
+
+func (AnalyticsEvent) TableName() string { return "analytics_events" }
 
 type ContentViewEvent struct {
 	EventID   string    `gorm:"column:event_id;primaryKey;type:text" json:"eventId,omitempty"`

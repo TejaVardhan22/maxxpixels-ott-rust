@@ -35,6 +35,10 @@ func (r *cacheRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
+func (r *cacheRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
 // CacheMiddleware caches GET 200 responses for selected public/performance paths in Redis.
 func CacheMiddleware(store CacheStore) func(http.Handler) http.Handler {
 	ttlFor := func(path string) (time.Duration, bool) {
@@ -72,8 +76,12 @@ func CacheMiddleware(store CacheStore) func(http.Handler) http.Handler {
 				return
 			}
 
+			cleanPath := strings.Trim(strings.ReplaceAll(strings.ToLower(r.URL.Path), "/", "_"), "_")
+			if cleanPath == "" {
+				cleanPath = "root"
+			}
 			h := sha1.Sum([]byte(r.URL.Path + "?" + r.URL.RawQuery))
-			key := "cache:" + hex.EncodeToString(h[:])
+			key := "cache:" + cleanPath + ":" + hex.EncodeToString(h[:])
 			if cached, hit := store.Get(r.Context(), key); hit && cached != "" {
 				w.Header().Set("X-Cache", "HIT")
 				w.Header().Set("Content-Type", "application/json")

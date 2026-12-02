@@ -1,0 +1,1031 @@
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
+	"gorm.io/gorm"
+)
+
+type catalogAdminGormRepo struct {
+	db     *gorm.DB
+	schema *SchemaHelper
+}
+
+// NewCatalogAdminGormRepository creates a GORM-backed CatalogAdminRepository.
+func NewCatalogAdminGormRepository(db *gorm.DB, schema *SchemaHelper) repositories.CatalogAdminRepository {
+	return &catalogAdminGormRepo{db: db, schema: schema}
+}
+
+func (r *catalogAdminGormRepo) ListPublicTaxonomies(ctx context.Context, table string, activeOnly bool) ([]map[string]interface{}, error) {
+	rows := make([]map[string]interface{}, 0)
+	q := r.db.WithContext(ctx).Table(table)
+	if activeOnly {
+		q = q.Where("COALESCE(is_active,true)=true")
+	}
+	cols := r.schema.TableColumns(table)
+	switch {
+	case cols["id"]:
+		q = q.Order("id ASC")
+	case cols["name"]:
+		q = q.Order("name ASC")
+	case cols["code"]:
+		q = q.Order("code ASC")
+	default:
+		q = q.Order("id ASC")
+	}
+	if err := q.Find(&rows).Error; err != nil {
+		return rows, err
+	}
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+		if rows[i]["id"] == nil && rows[i]["code"] != nil {
+			rows[i]["id"] = rows[i]["code"]
+		}
+	}
+	return rows, nil
+}
+
+func (r *catalogAdminGormRepo) ListPublicSectionsWithItems(ctx context.Context) ([]map[string]interface{}, error) {
+	secs := make([]map[string]interface{}, 0)
+	r.db.WithContext(ctx).Table("sections").Where("COALESCE(is_active,true)=true").Order("display_order ASC, id ASC").Find(&secs)
+	out := make([]map[string]interface{}, 0, len(secs))
+	for _, s := range secs {
+		sn := NormalizeRow(s)
+		secID := ToInt64(sn["id"])
+		items := make([]map[string]interface{}, 0)
+		r.db.WithContext(ctx).Raw(`
+			SELECT c.* FROM section_items si
+			JOIN contents c ON c.id = si.content_id
+			WHERE si.section_id = ?
+			ORDER BY si.display_order ASC, si.id ASC
+			LIMIT 30
+		`, secID).Scan(&items)
+		for i := range items {
+			items[i] = NormalizeRow(items[i])
+		}
+		sn["items"] = items
+		sn["data"] = items
+		out = append(out, sn)
+	}
+	return out, nil
+}
+
+func (r *catalogAdminGormRepo) ListPublishedByLanguage(ctx context.Context, where string, args []interface{}) ([]map[string]interface{}, error) {
+	rows := make([]map[string]interface{}, 0)
+	q := r.db.WithContext(ctx).Table("contents").Where("UPPER(COALESCE(status,'PUBLISHED'))='PUBLISHED'")
+	if where != "" && where != "1=1" {
+		q = q.Where(where, args...)
+	}
+	err := q.Order("created_at DESC").Limit(200).Find(&rows).Error
+	out := make([]map[string]interface{}, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, NormalizeRow(row))
+	}
+	return out, err
+}
+
+func (r *catalogAdminGormRepo) GetActiveIntroVideo(ctx context.Context) (map[string]interface{}, error) {
+	var row map[string]interface{}
+	err := r.db.WithContext(ctx).Table("intro_videos").
+		Where("COALESCE(is_active,true) = true").
+		Order("id DESC").Limit(1).Take(&row).Error
+	if err != nil || len(row) == 0 {
+		return nil, err
+	}
+	return NormalizeRow(row), nil
+}
+
+func (r *catalogAdminGormRepo) ListActivePortalBanners(ctx context.Context, portalKey string) ([]map[string]interface{}, error) {
+	rows := make([]map[string]interface{}, 0)
+	q := r.db.WithContext(ctx).Table("portal_banners").Where("COALESCE(is_active,true) = true")
+	if pk := strings.TrimSpace(portalKey); pk != "" && !strings.EqualFold(pk, "all") {
+		q = q.Where("LOWER(COALESCE(portal_key,'')) = LOWER(?)", pk)
+	}
+	cols := r.schema.TableColumns("portal_banners")
+	if cols["display_order"] {
+		q = q.Order("display_order ASC, id ASC")
+	} else {
+		q = q.Order("id ASC")
+	}
+	err := q.Find(&rows).Error
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+	}
+	return rows, err
+}
+
+func (r *catalogAdminGormRepo) ListLegalPages(ctx context.Context) ([]map[string]interface{}, error) {
+	rows := make([]map[string]interface{}, 0)
+	if err := r.db.WithContext(ctx).Table("legal_pages").Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+	}
+	return rows, nil
+}
+
+func (r *catalogAdminGormRepo) GetLegalPageBySlug(ctx context.Context, slug string) (map[string]interface{}, error) {
+	var row map[string]interface{}
+	err := r.db.WithContext(ctx).Table("legal_pages").Where("LOWER(slug) = LOWER(?) OR id::text = ?", slug, slug).Take(&row).Error
+	if err != nil {
+		return nil, err
+	}
+	return NormalizeRow(row), nil
+}
+
+func (r *catalogAdminGormRepo) ListPublicBanners(ctx context.Context, activeOnly bool, platform string) ([]map[string]interface{}, error) {
+	rows := make([]map[string]interface{}, 0)
+	q := r.db.WithContext(ctx).Table("banners b").
+		Select("b.*, COALESCE(c.original_language_code,'') as original_language_code, COALESCE(c.content_type,'') as content_type, COALESCE(c.slug,'') as content_slug").
+		Joins("LEFT JOIN contents c ON c.id = b.content_id")
+	if activeOnly {
+		q = q.Where("COALESCE(b.is_active,true) = true")
+	}
+	if p := strings.TrimSpace(platform); p != "" && !strings.EqualFold(p, "ALL") {
+		cols := r.schema.TableColumns("banners")
+		if cols["platform"] {
+			q = q.Where("COALESCE(NULLIF(UPPER(b.platform),''),'ALL') IN ('ALL', UPPER(?))", p)
+		}
+	}
+	if err := q.Order("b.display_order ASC, b.id DESC").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+	}
+	return rows, nil
+}
+
+func (r *catalogAdminGormRepo) GetPublicCatalogDetail(ctx context.Context, idOrSlug string, bunnyCDNHost string) (map[string]interface{}, error) {
+	id, err := strconv.ParseInt(strings.TrimSpace(idOrSlug), 10, 64)
+	if err != nil || id <= 0 {
+		r.db.WithContext(ctx).Table("contents").Select("id").Where("LOWER(slug) = LOWER(?)", strings.TrimSpace(idOrSlug)).Limit(1).Scan(&id)
+	}
+	if id <= 0 {
+		return nil, fmt.Errorf("content not found")
+	}
+	out, err := r.GetAdminMovie(ctx, id, bunnyCDNHost)
+	if err != nil {
+		return nil, err
+	}
+	if cj, ok := out["castJson"].(string); ok && strings.TrimSpace(cj) != "" {
+		var castArr []interface{}
+		if json.Unmarshal([]byte(cj), &castArr) == nil {
+			out["cast"] = castArr
+		}
+	}
+	if subJSON, ok := out["subtitlesJson"].(string); ok && strings.TrimSpace(subJSON) != "" {
+		var subs []interface{}
+		if json.Unmarshal([]byte(subJSON), &subs) == nil {
+			out["subtitles"] = subs
+		}
+	}
+	seasons, sErr := r.ListSeasons(ctx, id)
+	if sErr == nil && len(seasons) > 0 {
+		for si := range seasons {
+			sid := ToInt64(seasons[si]["id"])
+			if sid > 0 {
+				eps, _ := r.ListEpisodes(ctx, sid)
+				seasons[si]["episodes"] = eps
+			}
+		}
+		out["seasons"] = seasons
+	}
+	return out, nil
+}
+
+func (r *catalogAdminGormRepo) ListPublicCategoryContent(ctx context.Context, categoryIDOrSlug string) ([]map[string]interface{}, error) {
+	rows := make([]map[string]interface{}, 0)
+	key := strings.TrimSpace(categoryIDOrSlug)
+	if key == "" {
+		return rows, nil
+	}
+	q := r.db.WithContext(ctx).Table("contents c").
+		Select("c.*").
+		Joins("JOIN content_categories cc ON cc.content_id = c.id").
+		Joins("LEFT JOIN categories cat ON cat.id = cc.category_id").
+		Where("UPPER(COALESCE(c.status,'PUBLISHED')) = 'PUBLISHED'")
+	if numID, err := strconv.ParseInt(key, 10, 64); err == nil && numID > 0 {
+		q = q.Where("cc.category_id = ?", numID)
+	} else {
+		q = q.Where("LOWER(COALESCE(cat.slug,'')) = LOWER(?) OR LOWER(COALESCE(cat.name,'')) = LOWER(?)", key, key)
+	}
+	if err := q.Order("c.created_at DESC, c.id DESC").Limit(100).Scan(&rows).Error; err != nil {
+		return rows, err
+	}
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+	}
+	return rows, nil
+}
+
+func (r *catalogAdminGormRepo) ListAdminMovies(ctx context.Context, contentType string, size, offset int) ([]map[string]interface{}, int64, error) {
+	q := r.db.WithContext(ctx).Table("contents")
+	if contentType != "" && contentType != "ALL" {
+		q = q.Where("UPPER(COALESCE(content_type,'')) = ? OR UPPER(COALESCE(type,'')) = ?", contentType, contentType)
+	}
+	var total int64
+	q.Count(&total)
+
+	var rows []map[string]interface{}
+	q2 := r.db.WithContext(ctx).Table("contents")
+	if contentType != "" && contentType != "ALL" {
+		q2 = q2.Where("UPPER(COALESCE(content_type,'')) = ? OR UPPER(COALESCE(type,'')) = ?", contentType, contentType)
+	}
+	if err := q2.Order("created_at DESC NULLS LAST, id DESC").Limit(size).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	if rows == nil {
+		rows = make([]map[string]interface{}, 0)
+	}
+	for i, row := range rows {
+		rows[i] = NormalizeRow(row)
+	}
+	return rows, total, nil
+}
+
+func (r *catalogAdminGormRepo) GetAdminMovie(ctx context.Context, id int64, bunnyCDNHost string) (map[string]interface{}, error) {
+	var row map[string]interface{}
+	if err := r.db.WithContext(ctx).Table("contents").Where("id = ?", id).Take(&row).Error; err != nil {
+		return nil, err
+	}
+	out := NormalizeRow(row)
+	var mvRow map[string]interface{}
+	if err := r.db.WithContext(ctx).Table("movies").Where("id = ? OR content_id = ?", id, id).Take(&mvRow).Error; err == nil && mvRow != nil {
+		mv := NormalizeRow(mvRow)
+		pickStr := func(m map[string]interface{}, keys ...string) string {
+			for _, k := range keys {
+				if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v)
+				}
+			}
+			return ""
+		}
+		guid := pickStr(mv, "bunnyVideoGuid", "bunny_video_guid", "videoAssetId", "video_asset_id")
+		if guid == "" {
+			guid = pickStr(out, "bunnyVideoGuid", "bunny_video_guid", "videoAssetId", "video_asset_id")
+		}
+		hls := pickStr(mv, "hlsUrl", "hls_url", "streamUrl", "stream_url", "videoUrl", "video_url", "masterPlaylistUrl", "master_playlist_url")
+		if hls == "" {
+			hls = pickStr(out, "masterPlaylistUrl", "master_playlist_url", "hlsUrl", "hls_url", "streamUrl", "stream_url", "videoUrl", "video_url")
+		}
+		if hls == "" && guid != "" && bunnyCDNHost != "" {
+			hls = fmt.Sprintf("https://%s/%s/playlist.m3u8", strings.TrimRight(bunnyCDNHost, "/"), guid)
+		}
+		if hls != "" {
+			out["masterPlaylistUrl"] = hls
+			out["hlsUrl"] = hls
+			out["streamUrl"] = hls
+			out["videoUrl"] = hls
+		}
+		if guid != "" {
+			out["bunnyVideoGuid"] = guid
+			out["videoAssetId"] = guid
+		}
+		if ph := pickStr(mv, "productionHouse", "production_house"); ph != "" {
+			out["productionHouse"] = ph
+			if out["producer"] == nil || out["producer"] == "" {
+				out["producer"] = ph
+			}
+			if out["productionName"] == nil || out["productionName"] == "" {
+				out["productionName"] = ph
+			}
+		}
+		if out["durationSeconds"] == nil && mv["durationSeconds"] != nil {
+			out["durationSeconds"] = mv["durationSeconds"]
+		}
+		if out["durationMinutes"] == nil && mv["durationMinutes"] != nil {
+			out["durationMinutes"] = mv["durationMinutes"]
+		}
+	}
+	for _, bk := range []string{"bannerImageUrl", "landscapeImageUrl", "backdropUrl", "bannerUrl"} {
+		if v, ok := out[bk].(string); ok && strings.TrimSpace(v) != "" {
+			out["bannerUrl"] = v
+			out["bannerImageUrl"] = v
+			out["landscapeUrl"] = v
+			out["landscapeImageUrl"] = v
+			out["backdropUrl"] = v
+			break
+		}
+	}
+	var catRows []map[string]interface{}
+	r.db.WithContext(ctx).Table("content_categories cc").Select("COALESCE(c.name, cc.category_id::text) as name, cc.category_id as id").Joins("LEFT JOIN categories c ON c.id=cc.category_id").Where("cc.content_id = ?", id).Scan(&catRows)
+	cats := make([]string, 0, len(catRows))
+	for _, cr := range catRows {
+		if n, ok := cr["name"].(string); ok && n != "" {
+			cats = append(cats, n)
+		}
+	}
+	out["categories"] = cats
+	out["category"] = cats
+
+	var genRows []map[string]interface{}
+	r.db.WithContext(ctx).Table("content_genres cg").Select("COALESCE(g.name, cg.genre_id::text) as name, cg.genre_id as id").Joins("LEFT JOIN genres g ON g.id=cg.genre_id").Where("cg.content_id = ?", id).Scan(&genRows)
+	gens := make([]string, 0, len(genRows))
+	for _, gr := range genRows {
+		if n, ok := gr["name"].(string); ok && n != "" {
+			gens = append(gens, n)
+		}
+	}
+	out["genres"] = gens
+
+	if pid := ToInt64(out["producerId"]); pid > 0 {
+		var pr map[string]interface{}
+		if err := r.db.WithContext(ctx).Table("producer_profiles").Where("id=?", pid).Take(&pr).Error; err == nil {
+			pn := NormalizeRow(pr)
+			pname := fmt.Sprintf("%v", FirstNonNil(pn["companyName"], pn["productionName"], pn["contactPerson"], pn["name"]))
+			if pname == "<nil>" {
+				pname = ""
+			}
+			if pname != "" {
+				out["producer"] = pname
+				out["producerName"] = pname
+				out["productionName"] = pname
+				out["productionHouse"] = pname
+			}
+			if v, ok := pn["email"].(string); ok && v != "" {
+				out["producerEmail"] = v
+			}
+			if v, ok := pn["phone"].(string); ok && v != "" {
+				out["producerContactPhone"] = v
+			}
+		}
+	}
+	if p, _ := out["producer"].(string); strings.TrimSpace(p) == "" {
+		for _, pk := range []string{"productionHouse", "productionName", "producerName"} {
+			if v, ok := out[pk].(string); ok && strings.TrimSpace(v) != "" {
+				out["producer"] = v
+				out["producerName"] = v
+				out["productionHouse"] = v
+				out["productionName"] = v
+				break
+			}
+		}
+	}
+	for _, jf := range []struct{ src, dst string }{
+		{"cast_json", "cast"}, {"castJson", "cast"},
+		{"audio_tracks_json", "audioTracks"}, {"audioTracksJson", "audioTracks"},
+		{"subtitles_json", "subtitles"}, {"subtitlesJson", "subtitles"},
+		{"content_warnings", "contentWarnings"}, {"contentWarnings", "contentWarnings"},
+		{"quality_badges", "qualityBadges"}, {"qualityBadges", "qualityBadges"},
+	} {
+		if out[jf.dst] != nil {
+			continue
+		}
+		if s, ok := out[jf.src].(string); ok && strings.TrimSpace(s) != "" {
+			var parsed interface{}
+			if json.Unmarshal([]byte(s), &parsed) == nil {
+				out[jf.dst] = parsed
+			}
+		}
+	}
+	return out, nil
+}
+
+func (r *catalogAdminGormRepo) ensureSlug(ctx context.Context, body map[string]interface{}) {
+	slug, _ := body["slug"].(string)
+	slug = strings.TrimSpace(slug)
+	if slug == "" {
+		title, _ := body["title"].(string)
+		title = strings.ToLower(strings.TrimSpace(title))
+		var b strings.Builder
+		prevDash := false
+		for _, ch := range title {
+			if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+				b.WriteRune(ch)
+				prevDash = false
+			} else if !prevDash && b.Len() > 0 {
+				b.WriteByte('-')
+				prevDash = true
+			}
+		}
+		slug = strings.Trim(b.String(), "-")
+		if slug == "" {
+			slug = fmt.Sprintf("content-%d", time.Now().Unix())
+		}
+	}
+	var cnt int64
+	r.db.WithContext(ctx).Table("contents").Where("slug = ?", slug).Count(&cnt)
+	if cnt > 0 {
+		slug = fmt.Sprintf("%s-%d", slug, time.Now().Unix()%100000)
+	}
+	body["slug"] = slug
+}
+
+func (r *catalogAdminGormRepo) syncTaxonomies(ctx context.Context, contentID int64, body map[string]interface{}) {
+	rawCats, hasCats := body["categories"]
+	if !hasCats || rawCats == nil {
+		rawCats, hasCats = body["category"]
+	}
+	if hasCats {
+		var catList []interface{}
+		switch t := rawCats.(type) {
+		case []interface{}:
+			catList = t
+		case []string:
+			for _, s := range t {
+				catList = append(catList, s)
+			}
+		case string:
+			for _, s := range strings.Split(t, ",") {
+				if st := strings.TrimSpace(s); st != "" {
+					catList = append(catList, st)
+				}
+			}
+		}
+		if catList != nil {
+			r.db.WithContext(ctx).Exec("DELETE FROM content_categories WHERE content_id=?", contentID)
+			for _, it := range catList {
+				var name string
+				switch v := it.(type) {
+				case string:
+					name = v
+				case map[string]interface{}:
+					name = fmt.Sprintf("%v", FirstNonNil(v["name"], v["title"], v["slug"], v["id"]))
+				default:
+					name = fmt.Sprintf("%v", v)
+				}
+				name = strings.TrimSpace(name)
+				if name == "" || name == "<nil>" {
+					continue
+				}
+				var catID int64
+				r.db.WithContext(ctx).Table("categories").Select("id").Where("LOWER(name)=LOWER(?) OR LOWER(COALESCE(slug,''))=LOWER(?)", name, name).Limit(1).Scan(&catID)
+				if catID == 0 {
+					r.db.WithContext(ctx).Table("categories").Select("id").Where("id::text=?", name).Limit(1).Scan(&catID)
+				}
+				if catID > 0 {
+					r.db.WithContext(ctx).Exec("INSERT INTO content_categories(content_id,category_id) VALUES (?,?) ON CONFLICT DO NOTHING", contentID, catID)
+				}
+			}
+		}
+	}
+
+	rawGens, hasGens := body["genres"]
+	if !hasGens || rawGens == nil {
+		rawGens, hasGens = body["genre"]
+	}
+	if hasGens {
+		var genList []interface{}
+		switch t := rawGens.(type) {
+		case []interface{}:
+			genList = t
+		case []string:
+			for _, s := range t {
+				genList = append(genList, s)
+			}
+		case string:
+			for _, s := range strings.Split(t, ",") {
+				if st := strings.TrimSpace(s); st != "" {
+					genList = append(genList, st)
+				}
+			}
+		}
+		if genList != nil {
+			r.db.WithContext(ctx).Exec("DELETE FROM content_genres WHERE content_id=?", contentID)
+			for _, it := range genList {
+				var name string
+				switch v := it.(type) {
+				case string:
+					name = v
+				case map[string]interface{}:
+					name = fmt.Sprintf("%v", FirstNonNil(v["name"], v["title"], v["slug"], v["id"]))
+				default:
+					name = fmt.Sprintf("%v", v)
+				}
+				name = strings.TrimSpace(name)
+				if name == "" || name == "<nil>" {
+					continue
+				}
+				var genID int64
+				r.db.WithContext(ctx).Table("genres").Select("id").Where("LOWER(name)=LOWER(?) OR LOWER(COALESCE(slug,''))=LOWER(?)", name, name).Limit(1).Scan(&genID)
+				if genID == 0 {
+					r.db.WithContext(ctx).Table("genres").Select("id").Where("id::text=?", name).Limit(1).Scan(&genID)
+				}
+				if genID > 0 {
+					r.db.WithContext(ctx).Exec("INSERT INTO content_genres(content_id,genre_id) VALUES (?,?) ON CONFLICT DO NOTHING", contentID, genID)
+				}
+			}
+		}
+	}
+}
+
+func (r *catalogAdminGormRepo) syncMoviesRow(ctx context.Context, contentID int64, raw map[string]interface{}) {
+	pickStr := func(keys ...string) string {
+		for _, k := range keys {
+			switch v := raw[k].(type) {
+			case string:
+				if strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v)
+				}
+			case []interface{}:
+				if len(v) > 0 {
+					s := strings.TrimSpace(fmt.Sprintf("%v", v[0]))
+					if s != "" && s != "<nil>" {
+						return s
+					}
+				}
+			case []string:
+				if len(v) > 0 && strings.TrimSpace(v[0]) != "" {
+					return strings.TrimSpace(v[0])
+				}
+			}
+		}
+		return ""
+	}
+	hls := pickStr("masterPlaylistUrl", "master_playlist_url", "hlsUrl", "hls_url", "streamUrl", "stream_url", "videoUrl", "video_url")
+	guid := pickStr("bunnyVideoGuid", "bunny_video_guid", "videoAssetId", "video_asset_id", "bunnyVideoId")
+	prod := pickStr("producer", "productionHouse", "production_house", "productionName", "production_name")
+	if hls == "" && guid == "" && prod == "" {
+		return
+	}
+	upd := map[string]interface{}{}
+	if hls != "" {
+		upd["hls_url"] = hls
+		upd["stream_url"] = hls
+		upd["video_url"] = hls
+	}
+	if guid != "" {
+		upd["bunny_video_guid"] = guid
+		upd["video_asset_id"] = guid
+	}
+	if prod != "" {
+		upd["production_house"] = prod
+	}
+	var count int64
+	r.db.WithContext(ctx).Table("movies").Where("id = ? OR content_id = ?", contentID, contentID).Count(&count)
+	if count > 0 {
+		upd = r.schema.FilterColumns("movies", upd)
+		if len(upd) > 0 {
+			_ = r.db.WithContext(ctx).Table("movies").Where("id = ? OR content_id = ?", contentID, contentID).Updates(upd).Error
+		}
+	} else {
+		upd["id"] = contentID
+		upd["content_id"] = contentID
+		upd = r.schema.FilterColumns("movies", upd)
+		if len(upd) > 0 {
+			_ = r.db.WithContext(ctx).Table("movies").Create(upd).Error
+		}
+	}
+}
+
+func (r *catalogAdminGormRepo) CreateAdminMovie(ctx context.Context, normalizedBody, rawBody map[string]interface{}) (map[string]interface{}, int64, error) {
+	r.ensureSlug(ctx, normalizedBody)
+	if _, ok := normalizedBody["created_at"]; !ok {
+		normalizedBody["created_at"] = time.Now().UTC()
+	}
+	normalizedBody["updated_at"] = time.Now().UTC()
+	clean := r.schema.FilterColumns("contents", normalizedBody)
+	if err := r.db.WithContext(ctx).Table("contents").Create(&clean).Error; err != nil {
+		return nil, 0, err
+	}
+	var newID int64
+	if v, ok := clean["id"]; ok {
+		newID = ToInt64(v)
+	}
+	if newID == 0 {
+		r.db.WithContext(ctx).Table("contents").Select("id").Where("title=? AND created_at=?", clean["title"], clean["created_at"]).Order("id DESC").Limit(1).Scan(&newID)
+	}
+	if newID > 0 {
+		r.syncTaxonomies(ctx, newID, rawBody)
+		r.syncMoviesRow(ctx, newID, rawBody)
+	}
+	return clean, newID, nil
+}
+
+func (r *catalogAdminGormRepo) UpdateAdminMovie(ctx context.Context, id int64, normalizedBody, rawBody map[string]interface{}) error {
+	if s, ok := normalizedBody["slug"].(string); !ok || strings.TrimSpace(s) == "" {
+		delete(normalizedBody, "slug")
+	}
+	normalizedBody["updated_at"] = time.Now().UTC()
+	clean := r.schema.FilterColumns("contents", normalizedBody)
+	if len(clean) > 0 {
+		if err := r.db.WithContext(ctx).Table("contents").Where("id = ?", id).Updates(clean).Error; err != nil {
+			return err
+		}
+	}
+	r.syncTaxonomies(ctx, id, rawBody)
+	r.syncMoviesRow(ctx, id, rawBody)
+	return nil
+}
+
+func (r *catalogAdminGormRepo) DeleteContent(ctx context.Context, id int64) error {
+	return r.db.WithContext(ctx).Table("contents").Where("id = ?", id).Delete(nil).Error
+}
+
+func (r *catalogAdminGormRepo) ResolveProducerIDByName(ctx context.Context, name string) int64 {
+	var p struct{ ID int64 }
+	r.db.WithContext(ctx).Table("producer_profiles").Select("id").
+		Where("LOWER(COALESCE(company_name,'')) = LOWER(?) OR LOWER(COALESCE(contact_person,'')) = LOWER(?) OR LOWER(COALESCE(email,'')) = LOWER(?)", name, name, name).
+		Limit(1).Scan(&p)
+	return p.ID
+}
+
+func (r *catalogAdminGormRepo) GetPublishedContentNotificationTarget(ctx context.Context, contentID int64) (string, int64, string) {
+	var info struct {
+		Title      string
+		ProducerID int64
+	}
+	r.db.WithContext(ctx).Table("contents").Select("title, producer_id").Where("id = ?", contentID).Scan(&info)
+	var pEmail string
+	if info.ProducerID > 0 {
+		r.db.WithContext(ctx).Table("producer_profiles").Select("email").Where("id = ?", info.ProducerID).Scan(&pEmail)
+	}
+	return info.Title, info.ProducerID, pEmail
+}
+
+func (r *catalogAdminGormRepo) RecordNotificationHistory(ctx context.Context, channel, target, title, body, status, response string) {
+	recordNotificationHistoryRow(ctx, r.db, channel, target, title, body, status, response)
+}
+
+func (r *catalogAdminGormRepo) ListSeries(ctx context.Context) ([]map[string]interface{}, error) {
+	var rows []map[string]interface{}
+	q := r.db.WithContext(ctx).Table("contents").Where("UPPER(COALESCE(content_type,''))='SERIES' OR UPPER(COALESCE(type,''))='SERIES'")
+	if err := q.Order("created_at DESC NULLS LAST, id DESC").Limit(200).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		rows = []map[string]interface{}{}
+	}
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+	}
+	return rows, nil
+}
+
+func (r *catalogAdminGormRepo) CreateSeries(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
+	r.ensureSlug(ctx, body)
+	body["content_type"] = "SERIES"
+	body["type"] = "SERIES"
+	if _, ok := body["status"]; !ok {
+		body["status"] = "PUBLISHED"
+	}
+	now := time.Now().UTC()
+	if _, ok := body["created_at"]; !ok {
+		body["created_at"] = now
+	}
+	body["updated_at"] = now
+	clean := r.schema.FilterColumns("contents", body)
+	if err := r.db.WithContext(ctx).Table("contents").Create(&clean).Error; err != nil {
+		return nil, err
+	}
+	var createdID int64
+	if slug, ok := clean["slug"].(string); ok && slug != "" {
+		_ = r.db.WithContext(ctx).Table("contents").Select("id").Where("slug = ?", slug).Order("id DESC").Limit(1).Scan(&createdID).Error
+	}
+	if createdID == 0 {
+		if title, ok := clean["title"].(string); ok && title != "" {
+			_ = r.db.WithContext(ctx).Table("contents").Select("id").Where("title = ?", title).Order("id DESC").Limit(1).Scan(&createdID).Error
+		}
+	}
+	if createdID > 0 {
+		clean["id"] = createdID
+	}
+	return NormalizeRow(clean), nil
+}
+
+func (r *catalogAdminGormRepo) GetSeries(ctx context.Context, id int64) (map[string]interface{}, error) {
+	var row map[string]interface{}
+	if err := r.db.WithContext(ctx).Table("contents").Where("id = ?", id).First(&row).Error; err != nil {
+		return nil, err
+	}
+	return NormalizeRow(row), nil
+}
+
+func (r *catalogAdminGormRepo) UpdateSeries(ctx context.Context, id int64, body map[string]interface{}) error {
+	body["updated_at"] = time.Now().UTC()
+	clean := r.schema.FilterColumns("contents", body)
+	if len(clean) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Table("contents").Where("id = ?", id).Updates(clean).Error
+}
+
+func (r *catalogAdminGormRepo) DeleteSeriesCascade(ctx context.Context, id int64) error {
+	_ = r.db.WithContext(ctx).Table("episodes").Where("season_id IN (?)", r.db.Table("seasons").Select("id").Where("series_id = ?", id)).Delete(nil).Error
+	_ = r.db.WithContext(ctx).Table("seasons").Where("series_id = ?", id).Delete(nil).Error
+	return r.db.WithContext(ctx).Table("contents").Where("id = ?", id).Delete(nil).Error
+}
+
+func (r *catalogAdminGormRepo) ListSeasons(ctx context.Context, seriesID int64) ([]map[string]interface{}, error) {
+	rows := make([]map[string]interface{}, 0)
+	if err := r.db.WithContext(ctx).Table("seasons").Where("series_id = ?", seriesID).Order("season_number ASC, id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+	}
+	return rows, nil
+}
+
+func (r *catalogAdminGormRepo) CreateSeason(ctx context.Context, seriesID int64, body map[string]interface{}) (map[string]interface{}, error) {
+	body["series_id"] = seriesID
+	if _, ok := body["created_at"]; !ok {
+		body["created_at"] = time.Now().UTC()
+	}
+	body["updated_at"] = time.Now().UTC()
+	if s, ok := body["release_date"].(string); ok && strings.TrimSpace(s) == "" {
+		body["release_date"] = nil
+	}
+	clean := r.schema.FilterColumns("seasons", body)
+	if err := r.db.WithContext(ctx).Table("seasons").Create(&clean).Error; err != nil {
+		return nil, err
+	}
+	var seasonID int64
+	_ = r.db.WithContext(ctx).Table("seasons").Select("id").Where("series_id = ?", seriesID).Order("id DESC").Limit(1).Scan(&seasonID).Error
+	if seasonID > 0 {
+		clean["id"] = seasonID
+	}
+	return NormalizeRow(clean), nil
+}
+
+func (r *catalogAdminGormRepo) UpdateSeason(ctx context.Context, seriesID, seasonID int64, body map[string]interface{}) error {
+	body["updated_at"] = time.Now().UTC()
+	if s, ok := body["release_date"].(string); ok && strings.TrimSpace(s) == "" {
+		body["release_date"] = nil
+	}
+	clean := r.schema.FilterColumns("seasons", body)
+	return r.db.WithContext(ctx).Table("seasons").Where("id = ? AND series_id = ?", seasonID, seriesID).Updates(clean).Error
+}
+
+func (r *catalogAdminGormRepo) DeleteSeasonCascade(ctx context.Context, seriesID, seasonID int64) error {
+	_ = r.db.WithContext(ctx).Table("episodes").Where("season_id = ?", seasonID).Delete(nil).Error
+	return r.db.WithContext(ctx).Table("seasons").Where("id = ? AND series_id = ?", seasonID, seriesID).Delete(nil).Error
+}
+
+func (r *catalogAdminGormRepo) ListEpisodes(ctx context.Context, seasonID int64) ([]map[string]interface{}, error) {
+	rows := make([]map[string]interface{}, 0)
+	if err := r.db.WithContext(ctx).Table("episodes").Where("season_id = ?", seasonID).Order("episode_number ASC, id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+	}
+	return rows, nil
+}
+
+func (r *catalogAdminGormRepo) CreateEpisode(ctx context.Context, seasonID int64, body map[string]interface{}) (map[string]interface{}, error) {
+	body["season_id"] = seasonID
+	if _, ok := body["created_at"]; !ok {
+		body["created_at"] = time.Now().UTC()
+	}
+	body["updated_at"] = time.Now().UTC()
+	if err := r.db.WithContext(ctx).Table("episodes").Create(&body).Error; err != nil {
+		return nil, err
+	}
+	return NormalizeRow(body), nil
+}
+
+func (r *catalogAdminGormRepo) UpdateEpisode(ctx context.Context, seasonID, episodeID int64, body map[string]interface{}) error {
+	body["updated_at"] = time.Now().UTC()
+	return r.db.WithContext(ctx).Table("episodes").Where("id = ? AND season_id = ?", episodeID, seasonID).Updates(body).Error
+}
+
+func (r *catalogAdminGormRepo) DeleteEpisode(ctx context.Context, seasonID, episodeID int64) error {
+	return r.db.WithContext(ctx).Table("episodes").Where("id = ? AND season_id = ?", episodeID, seasonID).Delete(nil).Error
+}
+
+func (r *catalogAdminGormRepo) normalizeTaxonomyBody(table string, body map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(body))
+	for k, v := range body {
+		out[CamelToSnake(k)] = v
+	}
+	if table == "languages" {
+		if v, ok := out["code"].(string); ok {
+			out["code"] = strings.ToLower(strings.TrimSpace(v))
+		}
+		if _, hasCode := out["code"]; !hasCode {
+			if v, ok := out["id"].(string); ok && strings.TrimSpace(v) != "" {
+				out["code"] = strings.ToLower(strings.TrimSpace(v))
+			}
+		}
+	}
+	return r.schema.FilterColumns(table, out)
+}
+
+func (r *catalogAdminGormRepo) resolveTaxonomyWhere(table, idField, idStr string) (string, interface{}, bool) {
+	cols := r.schema.TableColumns(table)
+	useCode := table == "languages" && !cols["id"] && cols["code"]
+	if !useCode && cols[idField] {
+		if numID, err := strconv.ParseInt(idStr, 10, 64); err == nil {
+			return idField + " = ?", numID, true
+		}
+		if cols["code"] {
+			return "LOWER(code) = LOWER(?)", idStr, true
+		}
+		return "", nil, false
+	}
+	if cols["code"] {
+		return "LOWER(code) = LOWER(?)", idStr, true
+	}
+	return "", nil, false
+}
+
+func (r *catalogAdminGormRepo) ListTaxonomy(ctx context.Context, table string) ([]map[string]interface{}, error) {
+	return r.ListPublicTaxonomies(ctx, table, false)
+}
+
+func (r *catalogAdminGormRepo) GetTaxonomyItem(ctx context.Context, table, idField, idStr string) (map[string]interface{}, error) {
+	wc, wa, ok := r.resolveTaxonomyWhere(table, idField, idStr)
+	if !ok {
+		return nil, fmt.Errorf("invalid id")
+	}
+	var row map[string]interface{}
+	if err := r.db.WithContext(ctx).Table(table).Where(wc, wa).First(&row).Error; err != nil {
+		return nil, err
+	}
+	row = NormalizeRow(row)
+	if row["id"] == nil && row["code"] != nil {
+		row["id"] = row["code"]
+	}
+	return row, nil
+}
+
+func (r *catalogAdminGormRepo) CreateTaxonomy(ctx context.Context, table string, body map[string]interface{}) (map[string]interface{}, error) {
+	cols := r.schema.TableColumns(table)
+	if cols["id"] {
+		delete(body, "id")
+	}
+	now := time.Now().UTC()
+	body["created_at"] = now
+	body["updated_at"] = now
+	clean := r.normalizeTaxonomyBody(table, body)
+	if len(clean) == 0 {
+		return nil, fmt.Errorf("empty payload")
+	}
+	if err := r.db.WithContext(ctx).Table(table).Create(&clean).Error; err != nil {
+		return nil, err
+	}
+	resp := NormalizeRow(clean)
+	if resp["id"] == nil && resp["code"] != nil {
+		resp["id"] = resp["code"]
+	}
+	return resp, nil
+}
+
+func (r *catalogAdminGormRepo) UpdateTaxonomy(ctx context.Context, table, idField, idStr string, body map[string]interface{}) (interface{}, error) {
+	wc, wa, ok := r.resolveTaxonomyWhere(table, idField, idStr)
+	if !ok {
+		return nil, fmt.Errorf("invalid id")
+	}
+	delete(body, "id")
+	body["updated_at"] = time.Now().UTC()
+	clean := r.normalizeTaxonomyBody(table, body)
+	if len(clean) > 0 {
+		if err := r.db.WithContext(ctx).Table(table).Where(wc, wa).Updates(clean).Error; err != nil {
+			return nil, err
+		}
+	}
+	return wa, nil
+}
+
+func (r *catalogAdminGormRepo) DeleteTaxonomy(ctx context.Context, table, idField, idStr string) (interface{}, error) {
+	wc, wa, ok := r.resolveTaxonomyWhere(table, idField, idStr)
+	if !ok {
+		return nil, fmt.Errorf("invalid id")
+	}
+	if err := r.db.WithContext(ctx).Table(table).Where(wc, wa).Delete(nil).Error; err != nil {
+		return nil, err
+	}
+	return wa, nil
+}
+
+func (r *catalogAdminGormRepo) ListCastMembers(ctx context.Context) ([]map[string]interface{}, error) {
+	rows := make([]map[string]interface{}, 0)
+	err := r.db.WithContext(ctx).Table("cast_members").Order("id DESC").Find(&rows).Error
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+	}
+	return rows, err
+}
+
+func (r *catalogAdminGormRepo) CreateCastMember(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
+	now := time.Now().UTC()
+	body["created_at"] = now
+	body["updated_at"] = now
+	clean := r.schema.FilterColumns("cast_members", body)
+	err := r.db.WithContext(ctx).Table("cast_members").Create(clean).Error
+	return NormalizeRow(clean), err
+}
+
+func (r *catalogAdminGormRepo) UpdateCastMember(ctx context.Context, id int64, body map[string]interface{}) error {
+	body["updated_at"] = time.Now().UTC()
+	clean := r.schema.FilterColumns("cast_members", body)
+	return r.db.WithContext(ctx).Table("cast_members").Where("id = ?", id).Updates(clean).Error
+}
+
+func (r *catalogAdminGormRepo) DeleteCastMember(ctx context.Context, id int64) error {
+	return r.db.WithContext(ctx).Table("cast_members").Where("id = ?", id).Delete(nil).Error
+}
+
+func (r *catalogAdminGormRepo) ListTableRows(ctx context.Context, table, orderBy string) ([]map[string]interface{}, error) {
+	rows := make([]map[string]interface{}, 0)
+	q := r.db.WithContext(ctx).Table(table)
+	if orderBy != "" {
+		q = q.Order(orderBy)
+	}
+	if err := q.Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+		if table == "sections" {
+			sid := ToInt64(rows[i]["id"])
+			if sid > 0 {
+				var cnt int64
+				r.db.WithContext(ctx).Table("section_items").Where("section_id = ?", sid).Count(&cnt)
+				rows[i]["itemCount"] = cnt
+			}
+			if v, ok := rows[i]["isActive"]; ok && rows[i]["active"] == nil {
+				rows[i]["active"] = v
+			}
+		}
+	}
+	return rows, nil
+}
+
+func (r *catalogAdminGormRepo) CreateTableRow(ctx context.Context, table string, body map[string]interface{}) (map[string]interface{}, error) {
+	delete(body, "id")
+	now := time.Now().UTC()
+	if _, ok := body["created_at"]; !ok {
+		body["created_at"] = now
+	}
+	body["updated_at"] = now
+	clean := r.schema.FilterColumns(table, body)
+	if err := r.db.WithContext(ctx).Table(table).Create(clean).Error; err != nil {
+		return nil, err
+	}
+	return NormalizeRow(clean), nil
+}
+
+func (r *catalogAdminGormRepo) UpdateTableRow(ctx context.Context, table string, id int64, body map[string]interface{}) error {
+	delete(body, "id")
+	body["updated_at"] = time.Now().UTC()
+	clean := r.schema.FilterColumns(table, body)
+	if len(clean) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Table(table).Where("id = ?", id).Updates(clean).Error
+}
+
+func (r *catalogAdminGormRepo) DeleteTableRow(ctx context.Context, table string, id int64) error {
+	return r.db.WithContext(ctx).Table(table).Where("id = ?", id).Delete(nil).Error
+}
+
+func (r *catalogAdminGormRepo) ListSectionItems(ctx context.Context, sectionID int64) ([]map[string]interface{}, error) {
+	rows := make([]map[string]interface{}, 0)
+	err := r.db.WithContext(ctx).Table("section_items").Where("section_id = ?", sectionID).Order("display_order ASC, id ASC").Find(&rows).Error
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+	}
+	return rows, err
+}
+
+func (r *catalogAdminGormRepo) AddSectionItem(ctx context.Context, sectionID int64, body map[string]interface{}) (map[string]interface{}, error) {
+	body["section_id"] = sectionID
+	if _, ok := body["created_at"]; !ok {
+		body["created_at"] = time.Now().UTC()
+	}
+	if err := r.db.WithContext(ctx).Table("section_items").Create(&body).Error; err != nil {
+		return nil, err
+	}
+	return NormalizeRow(body), nil
+}
+
+func (r *catalogAdminGormRepo) RemoveSectionItem(ctx context.Context, sectionID, itemID int64) error {
+	return r.db.WithContext(ctx).Table("section_items").Where("id = ? AND section_id = ?", itemID, sectionID).Delete(nil).Error
+}
+
+func (r *catalogAdminGormRepo) ActivateIntroVideo(ctx context.Context, id int64) error {
+	_ = r.db.WithContext(ctx).Table("intro_videos").Where("id <> ?", id).Update("is_active", false).Error
+	return r.db.WithContext(ctx).Table("intro_videos").Where("id = ?", id).Update("is_active", true).Error
+}
+
+func (r *catalogAdminGormRepo) UpdateLegalPage(ctx context.Context, key string, body map[string]interface{}) error {
+	delete(body, "id")
+	body["updated_at"] = time.Now().UTC()
+	q := r.db.WithContext(ctx).Table("legal_pages")
+	if id, err := strconv.ParseInt(key, 10, 64); err == nil {
+		q = q.Where("id = ?", id)
+	} else {
+		q = q.Where("slug = ?", key)
+	}
+	return q.Updates(body).Error
+}
+
+func (r *catalogAdminGormRepo) DeleteLegalPage(ctx context.Context, key string) error {
+	q := r.db.WithContext(ctx).Table("legal_pages")
+	if id, err := strconv.ParseInt(key, 10, 64); err == nil {
+		q = q.Where("id = ?", id)
+	} else {
+		q = q.Where("slug = ?", key)
+	}
+	return q.Delete(nil).Error
+}

@@ -99,7 +99,7 @@ export class PaymentService {
         {
           plan_id: Number(params.planId) || params.planId,
           planId: Number(params.planId) || params.planId,
-          amount: params.amountInPaise > 0 ? (params.amountInPaise > 1000 ? Math.round(params.amountInPaise / 100) : params.amountInPaise) : undefined,
+          amount: params.amountInPaise > 0 ? Math.round(params.amountInPaise / 100) : undefined,
           user_id: AuthService.currentUser?.id,
           userId: AuthService.currentUser?.id,
           email: AuthService.currentUser?.email,

@@ -66,6 +66,9 @@ func RegisterGDriveBrowseRoutes(mux *http.ServeMux) {
 		}
 		mediaType := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type")))
 		if mediaType == "" {
+			mediaType = strings.ToLower(strings.TrimSpace(r.URL.Query().Get("media")))
+		}
+		if mediaType == "" {
 			mediaType = "all"
 		}
 		searchQ := strings.TrimSpace(r.URL.Query().Get("q"))
@@ -82,6 +85,8 @@ func RegisterGDriveBrowseRoutes(mux *http.ServeMux) {
 			clauses = append(clauses, "mimeType contains 'image/'")
 		case "video":
 			clauses = append(clauses, "mimeType contains 'video/'")
+		case "file":
+			clauses = append(clauses, "(mimeType = 'application/pdf' or mimeType contains 'image/')")
 		default:
 			clauses = append(clauses, "(mimeType contains 'image/' or mimeType contains 'video/')")
 		}

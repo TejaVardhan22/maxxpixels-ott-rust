@@ -1,0 +1,79 @@
+# ==============================================================================
+# Self-Hosted Sentry-Compatible Error Tracking (GlitchTip)
+# Usage:
+#   Local dev: docker compose -f docker-compose.yml -f docker-compose.local.yml -f docker-compose.sentry.yml up -d
+#   Production (VPS): docker compose -f docker-compose.yml -f docker-compose.sentry.yml up -d
+#   UI & Ingestion endpoint: http://127.0.0.1:${SENTRY_PORT:-8000}
+# ==============================================================================
+
+x-sentry-env: &sentry-env
+  DATABASE_URL: ${SENTRY_DATABASE_URL:-postgresql://postgres:${POSTGRES_PASSWORD:-localdevpassword}@postgres:5432/glitchtip}
+  REDIS_URL: ${SENTRY_REDIS_URL:-redis://redis:6379/1}
+  SECRET_KEY: ${SENTRY_SECRET_KEY:-maxxpixels-local-sentry-secret-change-me-in-prod}
+  PORT: "8000"
+  GLITCHTIP_DOMAIN: ${SENTRY_PUBLIC_URL:-http://127.0.0.1:8000}
+  DEFAULT_FROM_EMAIL: ${SENTRY_FROM_EMAIL:-sentry@maxxpixels.com}
+  EMAIL_URL: ${SENTRY_EMAIL_URL:-consolemail://}
+  ENABLE_USER_REGISTRATION: "False"
+  ENABLE_ORGANIZATION_CREATION: "True"
+  CELERY_WORKER_CONCURRENCY: "2"
+
+services:
+  sentry-migrate:
+    image: glitchtip/glitchtip:v4.2
+    container_name: maxx-sentry-migrate
+    restart: "no"
+    command: ["./manage.py", "migrate"]
+    environment: *sentry-env
+    depends_on:
+      redis:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - maxx-net
+
+  sentry-web:
+    image: glitchtip/glitchtip:v4.2
+    container_name: maxx-sentry-web
+    restart: unless-stopped
+    environment: *sentry-env
+    ports:
+      - "127.0.0.1:${SENTRY_PORT:-8000}:8000"
+    volumes:
+      - sentry_uploads:/code/uploads
+    depends_on:
+      redis:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/_health/', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 25s
+    networks:
+      maxx-net:
+        aliases:
+          - sentry
+          - glitchtip
+
+  sentry-worker:
+    image: glitchtip/glitchtip:v4.2
+    container_name: maxx-sentry-worker
+    restart: unless-stopped
+    command: ["./bin/run-celery-with-beat.sh"]
+    environment: *sentry-env
+    volumes:
+      - sentry_uploads:/code/uploads
+    depends_on:
+      redis:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - maxx-net
+
+volumes:
+  sentry_uploads:

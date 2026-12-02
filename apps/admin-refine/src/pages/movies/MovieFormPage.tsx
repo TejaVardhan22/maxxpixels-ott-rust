@@ -345,16 +345,6 @@ export const MovieFormPage: React.FC = () => {
         ) || "UA_13+"
       );
 
-      // Ensure dropdown lists contain the movie's values so Selects can display them
-      setCategories((prev) => ensureInList(prev, ...safeCategory));
-      setGenres((prev) => ensureInList(prev, ...safeGenres));
-      setProducers((prev) => ensureInList(prev, prodName));
-      // Add movie's cast members to castList so they display in the Select
-      setCastList((prev) => {
-        const names = safeCast.map((c) => ({ name: c }));
-        return [...prev, ...names.filter((n) => !prev.some((p: any) => (p.name || p) === n.name))];
-      });
-
       // Normalize cast - extract names from objects or use strings directly
       const rawCast = getField("cast", "cast_members", "castList", "actors", "castMembers") ?? [];
       const safeCast: string[] = Array.isArray(rawCast)
@@ -368,6 +358,16 @@ export const MovieFormPage: React.FC = () => {
         : rawCast
         ? [String(rawCast).trim()].filter(Boolean)
         : [];
+
+      // Ensure dropdown lists contain the movie's values so Selects can display them
+      setCategories((prev) => ensureInList(prev, ...safeCategory));
+      setGenres((prev) => ensureInList(prev, ...safeGenres));
+      setProducers((prev) => ensureInList(prev, prodName));
+      // Add movie's cast members to castList so they display in the Select
+      setCastList((prev) => {
+        const names = safeCast.map((c) => ({ name: c }));
+        return [...prev, ...names.filter((n) => !prev.some((p: any) => (p.name || p) === n.name))];
+      });
 
       form.setFieldsValue({
         title: String(getField("title") || ""),

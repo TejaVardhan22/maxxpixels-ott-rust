@@ -26,50 +26,104 @@ func NewUserHandler(userService *service.UserService, tokenManager *auth.TokenMa
 // Register handles POST /api/v1/auth/register.
 func (h *UserHandler) Register(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", 405)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": "method not allowed", "message": "method not allowed"})
 		return
 	}
 
 	var req struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
-		FullName string `json:"full_name"`
-		Phone    string `json:"phone"`
+		Email        string `json:"email"`
+		Password     string `json:"password"`
+		FullName     string `json:"full_name"`
+		FullNameCC   string `json:"fullName"`
+		Phone        string `json:"phone"`
+		PhoneCC      string `json:"phoneNumber"`
+		MobileNumber string `json:"mobileNumber"`
+		MobileSnake  string `json:"mobile_number"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON payload", 400)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": "invalid JSON payload", "message": "invalid JSON payload"})
 		return
+	}
+	if strings.TrimSpace(req.FullName) == "" {
+		req.FullName = req.FullNameCC
+	}
+	if strings.TrimSpace(req.Phone) == "" {
+		if strings.TrimSpace(req.PhoneCC) != "" {
+			req.Phone = req.PhoneCC
+		} else if strings.TrimSpace(req.MobileNumber) != "" {
+			req.Phone = req.MobileNumber
+		} else {
+			req.Phone = req.MobileSnake
+		}
 	}
 
 	result, err := h.userService.Register(r.Context(), req.Email, req.Password, req.FullName, req.Phone)
 	if err != nil {
-		http.Error(w, err.Error(), 400)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": err.Error(), "message": err.Error()})
 		return
+	}
+
+	roles, _ := h.userService.GetRoles(r.Context(), result.UserID)
+	if len(roles) == 0 {
+		roles = []string{"ROLE_USER"}
+	}
+	var accessToken, refreshToken string
+	if h.tokenManager != nil {
+		accessToken, _ = h.tokenManager.SignAccessToken(result.UserID, result.Email, req.Phone, roles)
+		refreshToken, _, _ = h.tokenManager.SignRefreshToken(result.UserID)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"id":    result.UserID,
-		"email": result.Email,
-		"status": "created",
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":      true,
+		"id":           result.UserID,
+		"email":        result.Email,
+		"status":       "created",
+		"accessToken":  accessToken,
+		"refreshToken": refreshToken,
+		"tokenType":    "Bearer",
+		"user": map[string]interface{}{
+			"id":            result.UserID,
+			"email":         result.Email,
+			"fullName":      req.FullName,
+			"full_name":     req.FullName,
+			"phone":         req.Phone,
+			"phoneNumber":   req.Phone,
+			"mobile_number": req.Phone,
+			"roles":         roles,
+		},
 	})
 }
 
 // Login handles POST /api/v1/auth/login.
 func (h *UserHandler) Login(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", 405)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": "method not allowed", "message": "method not allowed"})
 		return
 	}
 
 	var req struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
+		Email      string `json:"email"`
+		Identifier string `json:"identifier"`
+		Password   string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON payload", 400)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": "invalid JSON payload", "message": "invalid JSON payload"})
 		return
+	}
+	if strings.TrimSpace(req.Email) == "" {
+		req.Email = req.Identifier
 	}
 
 	policy := h.userService.GetSecurityPolicy(r.Context())
@@ -80,7 +134,9 @@ func (h *UserHandler) Login(w http.ResponseWriter, r *http.Request) {
 		if existing, e2 := h.userService.GetByEmail(r.Context(), req.Email); e2 == nil && existing != nil {
 			h.userService.RecordLoginFailure(r.Context(), existing.ID, policy.MaxFailedLoginAttempts)
 		}
-		http.Error(w, "invalid credentials", 401)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": "invalid credentials", "message": "Invalid email or password"})
 		return
 	}
 
@@ -135,6 +191,8 @@ func (h *UserHandler) Login(w http.ResponseWriter, r *http.Request) {
 			"email":         u.Email,
 			"fullName":      u.FullName,
 			"phone":         u.Phone,
+			"phoneNumber":   u.Phone,
+			"mobile_number": u.Phone,
 			"avatar_url":    u.AvatarURL,
 			"avatarUrl":     u.AvatarURL,
 			"image":         u.AvatarURL,

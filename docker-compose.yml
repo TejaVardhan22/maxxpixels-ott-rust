@@ -72,6 +72,10 @@ services:
       GAMES_SERVICE_URL: ${GAMES_SERVICE_URL:-http://games:8090}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3001,http://localhost:4200,http://127.0.0.1:3001,http://127.0.0.1:4200}
       FCM_SERVICE_ACCOUNT_PATH: /app/google-services.json
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-${GO_ENV:-development}}
+      SENTRY_RELEASE: ${SENTRY_RELEASE:-maxx-api@1.0.0}
+      MOBILE_SENTRY_DSN: ${MOBILE_SENTRY_DSN:-}
     volumes:
       - ./services/go-monolith/credentials.json:/app/credentials.json:ro
       - ./services/go-monolith/data:/app/data
@@ -139,6 +143,8 @@ services:
         NEXT_PUBLIC_GTM_ID: ${NEXT_PUBLIC_GTM_ID:-GTM-NCD2C9GP}
         NEXT_PUBLIC_RECAPTCHA_SITE_KEY: ${NEXT_PUBLIC_RECAPTCHA_SITE_KEY:-6Le3Di8uAAAAACkUTTU7cl19KOTyzt2zDzq0-VRS}
         NEXT_PUBLIC_EXTRA_IMAGE_HOSTS: ${NEXT_PUBLIC_EXTRA_IMAGE_HOSTS:-}
+        NEXT_PUBLIC_SENTRY_DSN: ${NEXT_PUBLIC_SENTRY_DSN:-}
+        NEXT_PUBLIC_SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
     container_name: maxx-web
     restart: unless-stopped
     depends_on:
@@ -150,6 +156,8 @@ services:
       NODE_ENV: production
       PORT: 3001
       API_BACKEND_URL: http://api:8081
+      SENTRY_WEB_SERVER_DSN: ${SENTRY_WEB_SERVER_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
     networks:
       - maxx-net
 
@@ -159,6 +167,8 @@ services:
       dockerfile: Dockerfile
       args:
         VITE_API_URL: ${ADMIN_API_BASE_URL:-/api/v1}
+        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
+        VITE_SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
     container_name: maxx-admin
     restart: unless-stopped
     depends_on:

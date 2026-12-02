@@ -84,6 +84,12 @@ type AppConfig struct {
 	MonetizationServiceURL string
 	PlatformServiceURL     string
 	GamesServiceURL        string
+
+	// Sentry / GlitchTip Error Tracking
+	SentryDSN              string
+	SentryEnvironment      string
+	SentryRelease          string
+	SentryTracesSampleRate float64
 }
 
 var current *AppConfig
@@ -187,6 +193,18 @@ func Load(defaultPort int) (*AppConfig, error) {
 		MonetizationServiceURL: getEnv("MONETIZATION_SERVICE_URL", "http://localhost:8085"),
 		PlatformServiceURL:     getEnv("PLATFORM_SERVICE_URL", "http://localhost:8086"),
 		GamesServiceURL:        getEnv("GAMES_SERVICE_URL", "http://localhost:8090"),
+
+		SentryDSN:         strings.TrimSpace(os.Getenv("SENTRY_DSN")),
+		SentryEnvironment: getEnv("SENTRY_ENVIRONMENT", envMode),
+		SentryRelease:     getEnv("SENTRY_RELEASE", "maxx-api@1.0.0"),
+		SentryTracesSampleRate: func() float64 {
+			if raw := strings.TrimSpace(os.Getenv("SENTRY_TRACES_SAMPLE_RATE")); raw != "" {
+				if parsed, err := strconv.ParseFloat(raw, 64); err == nil && parsed >= 0 && parsed <= 1 {
+					return parsed
+				}
+			}
+			return 0.1
+		}(),
 	}
 
 	current = cfg

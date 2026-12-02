@@ -1,0 +1,263 @@
+package repository
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
+	"gorm.io/gorm"
+)
+
+type playbackGormRepo struct {
+	db     *gorm.DB
+	schema *SchemaHelper
+}
+
+// NewPlaybackAdminGormRepository creates a GORM-backed PlaybackAdminRepository.
+func NewPlaybackAdminGormRepository(db *gorm.DB, schema *SchemaHelper) repositories.PlaybackAdminRepository {
+	return &playbackGormRepo{db: db, schema: schema}
+}
+
+func (r *playbackGormRepo) GetContentForPlayback(ctx context.Context, contentID int64) (map[string]interface{}, error) {
+	if r.db == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
+	var content map[string]interface{}
+	if err := r.db.WithContext(ctx).Table("contents").Where("id=?", contentID).Take(&content).Error; err != nil {
+		return nil, err
+	}
+	return content, nil
+}
+
+func (r *playbackGormRepo) GetContentBySlug(ctx context.Context, slug string) (map[string]interface{}, error) {
+	var content map[string]interface{}
+	if err := r.db.WithContext(ctx).Table("contents").Where("LOWER(slug) = LOWER(?)", slug).Take(&content).Error; err != nil {
+		return nil, err
+	}
+	return content, nil
+}
+
+func (r *playbackGormRepo) GetEpisodeForPlayback(ctx context.Context, episodeID int64) (map[string]interface{}, error) {
+	var ep map[string]interface{}
+	if err := r.db.WithContext(ctx).Table("episodes").Where("id = ?", episodeID).Take(&ep).Error; err != nil {
+		return nil, err
+	}
+	return ep, nil
+}
+
+func (r *playbackGormRepo) GetMoviePlaybackRow(ctx context.Context, contentID int64) (map[string]interface{}, error) {
+	var mvRow map[string]interface{}
+	if err := r.db.WithContext(ctx).Table("movies").Where("id = ? OR content_id = ?", contentID, contentID).Take(&mvRow).Error; err != nil {
+		return nil, err
+	}
+	return mvRow, nil
+}
+
+func (r *playbackGormRepo) IsAdminUser(ctx context.Context, userID int64) bool {
+	var adminCnt int64
+	r.db.WithContext(ctx).Raw("SELECT COUNT(*) FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=? AND UPPER(r.name) LIKE '%ADMIN%'", userID).Scan(&adminCnt)
+	return adminCnt > 0
+}
+
+func (r *playbackGormRepo) HasActiveTVODPurchase(ctx context.Context, userID, contentID int64) bool {
+	var purchCnt int64
+	r.db.WithContext(ctx).Table("content_purchases").
+		Where("user_id=? AND content_id=? AND UPPER(COALESCE(status,'ACTIVE'))='ACTIVE' AND (expires_at IS NULL OR expires_at > NOW())", userID, contentID).
+		Count(&purchCnt)
+	return purchCnt > 0
+}
+
+func (r *playbackGormRepo) HasActiveSubscription(ctx context.Context, userID int64) (bool, map[string]interface{}) {
+	return hasActiveSubscriptionQuery(ctx, r.db, r.schema, userID)
+}
+
+func (r *playbackGormRepo) ResolveDefaultProfileID(ctx context.Context, userID int64) int64 {
+	if userID <= 0 {
+		return 0
+	}
+	var pid int64
+	r.db.WithContext(ctx).Table("profiles").Select("id").Where("user_id = ?", userID).Order("is_default DESC, id ASC").Limit(1).Scan(&pid)
+	return pid
+}
+
+func (r *playbackGormRepo) CreatePlaybackSession(ctx context.Context, row map[string]interface{}) error {
+	clean := r.schema.FilterColumns("playback_sessions", row)
+	if len(clean) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Table("playback_sessions").Create(clean).Error
+}
+
+func (r *playbackGormRepo) UpdatePlaybackSession(ctx context.Context, sessionTok string, updates map[string]interface{}) (int64, error) {
+	if sessionTok == "" {
+		return 0, nil
+	}
+	clean := r.schema.FilterColumns("playback_sessions", updates)
+	if len(clean) > 0 {
+		if err := r.db.WithContext(ctx).Table("playback_sessions").Where("session_id = ? OR session_token = ?", sessionTok, sessionTok).Updates(clean).Error; err != nil {
+			return 0, err
+		}
+	}
+	var contentID int64
+	r.db.WithContext(ctx).Table("playback_sessions").Select("content_id").Where("session_id = ? OR session_token = ?", sessionTok, sessionTok).Limit(1).Scan(&contentID)
+	return contentID, nil
+}
+
+func (r *playbackGormRepo) GetWatchHistoryResumePosition(ctx context.Context, userID, contentID int64) int64 {
+	var resumePos int64
+	r.db.WithContext(ctx).Table("watch_history").
+		Select("COALESCE(position_seconds, 0)").
+		Where("user_id = ? AND content_id = ?", userID, contentID).
+		Order("id DESC").Limit(1).Scan(&resumePos)
+	return resumePos
+}
+
+func (r *playbackGormRepo) UpsertWatchHistory(ctx context.Context, uid, pid, contentID, episodeID, posSecs, durSecs int64, pct float64, completed bool, now time.Time) error {
+	if uid <= 0 || contentID <= 0 || r.db == nil {
+		return nil
+	}
+	var existing struct {
+		ID             int64
+		WatchedSeconds int64
+	}
+	q := r.db.WithContext(ctx).Table("watch_history").Select("id, COALESCE(watched_seconds, 0) as watched_seconds").Where("user_id = ? AND content_id = ?", uid, contentID)
+	if episodeID > 0 {
+		q = q.Where("episode_id = ?", episodeID)
+	}
+	q.Order("id DESC").Limit(1).Scan(&existing)
+
+	watched := posSecs
+	if existing.WatchedSeconds > watched {
+		watched = existing.WatchedSeconds
+	}
+	row := map[string]interface{}{
+		"position_seconds":         posSecs,
+		"progress_seconds":         posSecs,
+		"watched_seconds":          watched,
+		"watched_duration_seconds": watched,
+		"percentage":               pct,
+		"completed":                completed,
+		"is_completed":             completed,
+		"last_watched_at":          now,
+		"updated_at":               now,
+	}
+	if durSecs > 0 {
+		row["duration_seconds"] = durSecs
+		row["total_duration_seconds"] = durSecs
+	}
+	if existing.ID > 0 {
+		clean := r.schema.FilterColumns("watch_history", row)
+		if len(clean) > 0 {
+			return r.db.WithContext(ctx).Table("watch_history").Where("id = ?", existing.ID).Updates(clean).Error
+		}
+		return nil
+	}
+	row["user_id"] = uid
+	if pid > 0 {
+		row["profile_id"] = pid
+	}
+	row["content_id"] = contentID
+	if episodeID > 0 {
+		row["episode_id"] = episodeID
+	}
+	row["created_at"] = now
+	clean := r.schema.FilterColumns("watch_history", row)
+	if len(clean) > 0 {
+		return r.db.WithContext(ctx).Table("watch_history").Create(clean).Error
+	}
+	return nil
+}
+
+func (r *playbackGormRepo) DeleteWatchHistory(ctx context.Context, userID, contentID int64) error {
+	if userID <= 0 || contentID <= 0 || r.db == nil {
+		return nil
+	}
+	return r.db.WithContext(ctx).Table("watch_history").Where("user_id = ? AND (content_id = ? OR id = ?)", userID, contentID, contentID).Delete(nil).Error
+}
+
+func (r *playbackGormRepo) ListContinueWatching(ctx context.Context, userID int64) ([]map[string]interface{}, error) {
+	rows := make([]map[string]interface{}, 0)
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT wh.id, wh.content_id, wh.episode_id,
+		       COALESCE(wh.position_seconds, wh.watched_seconds, 0) AS position_seconds,
+		       COALESCE(wh.position_seconds, wh.watched_seconds, 0) AS progress_seconds,
+		       COALESCE(wh.duration_seconds, c.duration_seconds, 0) AS duration_seconds,
+		       wh.last_watched_at,
+		       wh.last_watched_at AS updated_at,
+		       COALESCE(c.title, '') AS title,
+		       COALESCE(c.title, '') AS name,
+		       COALESCE(c.poster_url, '') AS poster_url,
+		       COALESCE(c.poster_url, '') AS thumbnail,
+		       COALESCE(c.backdrop_url, '') AS backdrop_url,
+		       COALESCE(c.landscape_image_url, c.backdrop_url, c.poster_url, '') AS landscape,
+		       COALESCE(c.landscape_image_url, '') AS landscape_image_url,
+		       COALESCE(c.content_type, c.type, 'MOVIE') AS content_type,
+		       COALESCE(c.type, c.content_type, 'MOVIE') AS type,
+		       COALESCE(c.slug, '') AS slug
+		FROM watch_history wh
+		LEFT JOIN contents c ON c.id = wh.content_id
+		WHERE wh.user_id = ? AND (wh.completed IS NULL OR wh.completed = false)
+		ORDER BY wh.last_watched_at DESC NULLS LAST, wh.id DESC
+		LIMIT 50
+	`, userID).Scan(&rows).Error
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+	}
+	return rows, err
+}
+
+func (r *playbackGormRepo) DirectIncrementViewCount(ctx context.Context, contentID int64) error {
+	return r.db.WithContext(ctx).Exec("UPDATE contents SET view_count = COALESCE(view_count, 0) + 1 WHERE id = ?", contentID).Error
+}
+
+func (r *playbackGormRepo) ListWatchlist(ctx context.Context, userID int64) ([]map[string]interface{}, error) {
+	rows := make([]map[string]interface{}, 0)
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT w.id AS watchlist_id, w.content_id, w.profile_id, w.created_at AS added_at,
+		       c.*
+		FROM watchlist w
+		JOIN contents c ON c.id = w.content_id
+		WHERE w.user_id = ?
+		ORDER BY w.created_at DESC, w.id DESC
+		LIMIT 200
+	`, userID).Scan(&rows).Error
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+		if cid := ToInt64(rows[i]["contentId"]); cid > 0 {
+			rows[i]["id"] = cid
+		}
+	}
+	return rows, err
+}
+
+func (r *playbackGormRepo) AddToWatchlist(ctx context.Context, userID, profileID, contentID int64, now time.Time) error {
+	if userID <= 0 || contentID <= 0 || r.db == nil {
+		return nil
+	}
+	var cnt int64
+	r.db.WithContext(ctx).Table("watchlist").Where("user_id = ? AND content_id = ?", userID, contentID).Count(&cnt)
+	if cnt > 0 {
+		return nil
+	}
+	row := map[string]interface{}{
+		"user_id":    userID,
+		"content_id": contentID,
+		"created_at": now,
+	}
+	if profileID > 0 {
+		row["profile_id"] = profileID
+	}
+	clean := r.schema.FilterColumns("watchlist", row)
+	if len(clean) == 0 {
+		clean = row
+	}
+	return r.db.WithContext(ctx).Table("watchlist").Create(clean).Error
+}
+
+func (r *playbackGormRepo) RemoveFromWatchlist(ctx context.Context, userID, contentID int64) error {
+	if userID <= 0 || contentID <= 0 || r.db == nil {
+		return nil
+	}
+	return r.db.WithContext(ctx).Table("watchlist").Where("user_id = ? AND content_id = ?", userID, contentID).Delete(nil).Error
+}

@@ -28,6 +28,15 @@ func main() {
 	}
 	logger.Init(cfg.Env)
 
+	if cfg.SentryDSN != "" {
+		if err := httpx.InitSentry(cfg.SentryDSN, cfg.SentryEnvironment, cfg.SentryRelease, cfg.SentryTracesSampleRate); err != nil {
+			log.Printf("sentry init warning (non-fatal): %v", err)
+		} else {
+			log.Printf("sentry enabled env=%s release=%s", cfg.SentryEnvironment, cfg.SentryRelease)
+			defer httpx.FlushSentry(3 * time.Second)
+		}
+	}
+
 	// Connect Redis (rate limiting + cache). Fail-open if unavailable.
 	redisStore := cache.New(cfg.RedisURL)
 	if err := redisStore.Ping(context.Background()); err != nil {
@@ -101,6 +110,7 @@ func main() {
 		&models.SystemSetting{},
 		&models.SettingAuditLog{},
 		&models.ContentViewEvent{},
+		&models.AnalyticsEvent{},
 		&models.Role{},
 	); err != nil {
 		log.Printf("autoMigrate warning (non-fatal): %v", err)
@@ -116,7 +126,8 @@ func main() {
 
 	// Register routes using the modular handler layer
 	r := routes.RegisterAll(c)
-	cached := httpx.CacheMiddleware(redisStore)(r)
+	adminGuarded := httpx.AdminAuthMiddleware(cfg.JWTSecret)(r)
+	cached := httpx.CacheMiddleware(redisStore)(adminGuarded)
 	handler := httpx.AuditMiddleware(db)(httpx.RateLimitMiddleware(redisStore, httpx.RateLimitConfig{
 		Disabled:         cfg.DisableRateLimit,
 		GeneralPerMinute: cfg.RateLimitGeneralPerMinute,
@@ -124,6 +135,7 @@ func main() {
 		PaymentPerMinute: cfg.RateLimitPaymentPerMinute,
 	})(cached))
 	handler = httpx.MaintenanceMiddleware(db)(handler)
+	handler = httpx.SentryMiddleware(cfg.JWTSecret)(handler)
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)

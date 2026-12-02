@@ -1,0 +1,457 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
+	"github.com/maxxpixels/go-monolith/internal/notification"
+	"github.com/maxxpixels/go-monolith/internal/repository"
+	"github.com/maxxpixels/go-monolith/pkg/async"
+	"github.com/maxxpixels/go-monolith/pkg/kafka"
+	"time"
+)
+
+var (
+	SeasonCols      = map[string]bool{"series_id": true, "season_number": true, "title": true, "description": true, "synopsis": true, "poster_url": true, "release_year": true, "release_date": true, "is_active": true, "created_at": true, "updated_at": true}
+	EpisodeCols     = map[string]bool{"season_id": true, "episode_number": true, "title": true, "description": true, "synopsis": true, "duration_seconds": true, "duration_minutes": true, "thumbnail_url": true, "still_image_url": true, "video_url": true, "bunny_video_guid": true, "video_asset_id": true, "access_type": true, "is_free_preview": true, "is_premium": true, "status": true, "release_date": true, "published_at": true, "created_at": true, "updated_at": true}
+	LiveChannelCols = map[string]bool{"name": true, "slug": true, "description": true, "logo_url": true, "poster_url": true, "stream_url": true, "hls_stream_url": true, "epg_url": true, "drm_license_url": true, "category": true, "language_code": true, "access_type": true, "channel_number": true, "is_live": true, "is_active": true, "is_premium": true, "is_drm_protected": true, "status": true, "display_order": true, "created_at": true, "updated_at": true}
+	LiveEventCols   = map[string]bool{"channel_id": true, "title": true, "slug": true, "description": true, "poster_url": true, "stream_url": true, "hls_stream_url": true, "start_time": true, "end_time": true, "scheduled_start": true, "scheduled_end": true, "status": true, "access_type": true, "is_premium": true, "is_ppv": true, "ppv_price": true, "is_drm_protected": true, "created_at": true, "updated_at": true}
+	BannerCols       = map[string]bool{"action_url": true, "display_order": true, "image_url": true, "is_active": true, "title": true, "content_id": true, "subtitle": true, "mobile_image_url": true, "trailer_url": true, "target_url": true, "placement": true, "page_slug": true, "start_time": true, "end_time": true, "created_at": true, "updated_at": true}
+	PortalBannerCols = map[string]bool{"title": true, "subtitle": true, "image_url": true, "mobile_image_url": true, "target_url": true, "portal_key": true, "content_id": true, "button_label": true, "display_order": true, "is_active": true, "created_at": true, "updated_at": true}
+	IntroVideoCols   = map[string]bool{"title": true, "description": true, "video_url": true, "poster_url": true, "cta_label": true, "is_active": true, "display_order": true, "created_at": true, "updated_at": true}
+	SectionCols      = map[string]bool{"title": true, "slug": true, "section_type": true, "target_audience": true, "display_order": true, "is_active": true, "layout": true, "auto_fetch_limit": true, "content_type_filter": true, "category_id": true, "genre_id": true, "created_at": true, "updated_at": true}
+	SectionItemCols  = map[string]bool{"section_id": true, "content_id": true, "display_order": true, "created_at": true}
+	LegalPageCols   = map[string]bool{"slug": true, "title": true, "content": true, "is_published": true, "is_active": true, "version": true, "created_at": true, "updated_at": true}
+)
+
+// CatalogDomainService orchestrates public catalog, admin movies, series, taxonomies, live, and CMS operations.
+type CatalogDomainService struct {
+	repo  repositories.CatalogAdminRepository
+	email *notification.EmailSender
+	kafka *kafka.Publisher
+	async *async.Dispatcher
+}
+
+// NewCatalogDomainService creates a CatalogDomainService.
+func NewCatalogDomainService(
+	repo repositories.CatalogAdminRepository,
+	email *notification.EmailSender,
+	kafkaPub *kafka.Publisher,
+	asyncDispatcher *async.Dispatcher,
+) *CatalogDomainService {
+	return &CatalogDomainService{repo: repo, email: email, kafka: kafkaPub, async: asyncDispatcher}
+}
+
+func (s *CatalogDomainService) ListPublicTaxonomies(ctx context.Context, table string, activeOnly bool) ([]map[string]interface{}, error) {
+	return s.repo.ListPublicTaxonomies(ctx, table, activeOnly)
+}
+
+func (s *CatalogDomainService) ListPublicSections(ctx context.Context) ([]map[string]interface{}, error) {
+	return s.repo.ListPublicSectionsWithItems(ctx)
+}
+
+func (s *CatalogDomainService) ListPublicBanners(ctx context.Context, activeOnly bool, platform string) ([]map[string]interface{}, error) {
+	return s.repo.ListPublicBanners(ctx, activeOnly, platform)
+}
+
+func (s *CatalogDomainService) GetPublicCatalogDetail(ctx context.Context, idOrSlug string) (map[string]interface{}, error) {
+	bunnyHost := strings.TrimRight(strings.TrimSpace(os.Getenv("BUNNY_STREAM_CDN_HOSTNAME")), "/")
+	row, err := s.repo.GetPublicCatalogDetail(ctx, idOrSlug, bunnyHost)
+	if err != nil {
+		return nil, NotFoundErr("content not found")
+	}
+	return row, nil
+}
+
+func (s *CatalogDomainService) ListPublicSeasonEpisodes(ctx context.Context, seasonID int64) ([]map[string]interface{}, error) {
+	return s.repo.ListEpisodes(ctx, seasonID)
+}
+
+func (s *CatalogDomainService) ListPublicCategoryContent(ctx context.Context, catIDOrSlug string) ([]map[string]interface{}, error) {
+	return s.repo.ListPublicCategoryContent(ctx, catIDOrSlug)
+}
+
+func (s *CatalogDomainService) ListPublicCast(ctx context.Context) ([]map[string]interface{}, error) {
+	return s.repo.ListCastMembers(ctx)
+}
+
+func (s *CatalogDomainService) GetLegalPageBySlug(ctx context.Context, slug string) (map[string]interface{}, error) {
+	row, err := s.repo.GetLegalPageBySlug(ctx, slug)
+	if err != nil {
+		return nil, NotFoundErr("legal page not found")
+	}
+	return row, nil
+}
+
+func (s *CatalogDomainService) ListPublishedByLanguage(ctx context.Context, lang string) ([]map[string]interface{}, error) {
+	where, args := repository.LanguageWhere(lang)
+	return s.repo.ListPublishedByLanguage(ctx, where, args)
+}
+
+func (s *CatalogDomainService) GetActiveIntroVideo(ctx context.Context) map[string]interface{} {
+	row, err := s.repo.GetActiveIntroVideo(ctx)
+	if err != nil || row == nil {
+		return map[string]interface{}{"data": nil, "videoUrl": "", "video_url": ""}
+	}
+	vurl := ""
+	for _, k := range []string{"videoUrl", "video_url", "hlsUrl", "hls_url", "streamUrl", "stream_url", "url"} {
+		if sv, ok := row[k].(string); ok && strings.TrimSpace(sv) != "" {
+			vurl = strings.TrimSpace(sv)
+			break
+		}
+	}
+	row["videoUrl"] = vurl
+	row["video_url"] = vurl
+	return map[string]interface{}{"data": row, "result": row, "videoUrl": vurl, "video_url": vurl, "title": row["title"]}
+}
+
+func (s *CatalogDomainService) ListActivePortalBanners(ctx context.Context, portalKey string) ([]map[string]interface{}, error) {
+	return s.repo.ListActivePortalBanners(ctx, portalKey)
+}
+
+func (s *CatalogDomainService) ListLegalPages(ctx context.Context) ([]map[string]interface{}, error) {
+	return s.repo.ListLegalPages(ctx)
+}
+
+func (s *CatalogDomainService) ListAdminMovies(ctx context.Context, page, size int, contentType string) (map[string]interface{}, error) {
+	if page <= 0 {
+		page = 1
+	}
+	if size <= 0 {
+		size = 20
+	}
+	if size > 1000 {
+		size = 1000
+	}
+	offset := (page - 1) * size
+	rows, total, err := s.repo.ListAdminMovies(ctx, strings.ToUpper(strings.TrimSpace(contentType)), size, offset)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{
+		"content":        rows,
+		"data":           rows,
+		"items":          rows,
+		"page":           page,
+		"size":           size,
+		"total_elements": total,
+		"totalElements":  total,
+		"total":          total,
+		"total_pages":    (total + int64(size) - 1) / int64(size),
+		"last":           int64(offset+len(rows)) >= total,
+	}, nil
+}
+
+func (s *CatalogDomainService) GetAdminMovie(ctx context.Context, id int64) (map[string]interface{}, error) {
+	row, err := s.repo.GetAdminMovie(ctx, id, os.Getenv("BUNNY_STREAM_CDN_HOSTNAME"))
+	if err != nil {
+		return nil, NotFoundErr("not found")
+	}
+	return row, nil
+}
+
+func (s *CatalogDomainService) resolveProducerOnContent(ctx context.Context, body map[string]interface{}) {
+	if body == nil {
+		return
+	}
+	for _, k := range []string{"producerId", "producer_id"} {
+		if v, ok := body[k]; ok {
+			if k == "producerId" {
+				delete(body, "producerId")
+			}
+			switch t := v.(type) {
+			case float64:
+				if t > 0 {
+					body["producer_id"] = int64(t)
+				} else {
+					body["producer_id"] = nil
+				}
+			case int64:
+				if t > 0 {
+					body["producer_id"] = t
+				} else {
+					body["producer_id"] = nil
+				}
+			case int:
+				if t > 0 {
+					body["producer_id"] = int64(t)
+				} else {
+					body["producer_id"] = nil
+				}
+			case string:
+				sv := strings.TrimSpace(t)
+				if sv == "" {
+					body["producer_id"] = nil
+				} else if n, err := strconv.ParseInt(sv, 10, 64); err == nil {
+					body["producer_id"] = n
+				}
+			}
+		}
+	}
+	for _, pk := range []string{"producer", "productionHouse", "production_house", "productionName", "production_name", "producerName"} {
+		v, ok := body[pk]
+		if !ok {
+			continue
+		}
+		var name string
+		switch t := v.(type) {
+		case []interface{}:
+			if len(t) > 0 {
+				name = strings.TrimSpace(fmt.Sprintf("%v", t[0]))
+			}
+		case []string:
+			if len(t) > 0 {
+				name = strings.TrimSpace(t[0])
+			}
+		case string:
+			name = strings.TrimSpace(t)
+		}
+		if name != "" && name != "<nil>" {
+			body["production_name"] = name
+			if _, hasID := body["producer_id"]; !hasID {
+				if pid := s.repo.ResolveProducerIDByName(ctx, name); pid > 0 {
+					body["producer_id"] = pid
+				}
+			}
+			break
+		} else if pk == "producer" {
+			body["producer_id"] = nil
+			body["production_name"] = nil
+		}
+	}
+	delete(body, "producer")
+}
+
+func (s *CatalogDomainService) CreateAdminMovie(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
+	delete(body, "id")
+	rawBody := make(map[string]interface{}, len(body))
+	for k, v := range body {
+		rawBody[k] = v
+	}
+	s.resolveProducerOnContent(ctx, body)
+	normalized := repository.NormalizeContentWriteBody(body)
+	created, _, err := s.repo.CreateAdminMovie(ctx, normalized, rawBody)
+	return created, err
+}
+
+func (s *CatalogDomainService) UpdateAdminMovie(ctx context.Context, id int64, body map[string]interface{}) error {
+	delete(body, "id")
+	rawBody := make(map[string]interface{}, len(body))
+	for k, v := range body {
+		rawBody[k] = v
+	}
+	s.resolveProducerOnContent(ctx, body)
+	normalized := repository.NormalizeContentWriteBody(body)
+	if err := s.repo.UpdateAdminMovie(ctx, id, normalized, rawBody); err != nil {
+		return err
+	}
+	if st, _ := normalized["status"].(string); strings.ToUpper(st) == "PUBLISHED" {
+		title, prodID, pEmail := s.repo.GetPublishedContentNotificationTarget(ctx, id)
+		if s.kafka != nil && s.kafka.Enabled() {
+			payload, _ := json.Marshal(map[string]interface{}{"event": "content.published", "contentId": id, "title": title, "producerId": prodID, "ts": time.Now().UTC()})
+			s.async.Go("kafka.content.published", func(bg context.Context) {
+				_ = s.kafka.Publish(bg, "content.published", fmt.Sprint(id), payload)
+			})
+		}
+		if pEmail != "" && s.email != nil {
+			subj, msg := notification.ContentPublishedEmail(title)
+			s.async.Go("email.content.published", func(bg context.Context) {
+				if err := s.email.Send(bg, pEmail, subj, msg); err == nil {
+					s.repo.RecordNotificationHistory(bg, "EMAIL", pEmail, subj, "Content published", "sent", "ok")
+				} else {
+					s.repo.RecordNotificationHistory(bg, "EMAIL", pEmail, subj, "Content published", "failed", err.Error())
+				}
+			})
+		}
+	}
+	return nil
+}
+
+func (s *CatalogDomainService) DeleteContent(ctx context.Context, id int64) error {
+	return s.repo.DeleteContent(ctx, id)
+}
+
+func (s *CatalogDomainService) ListSeries(ctx context.Context) ([]map[string]interface{}, error) {
+	return s.repo.ListSeries(ctx)
+}
+
+func (s *CatalogDomainService) CreateSeries(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
+	delete(body, "id")
+	return s.repo.CreateSeries(ctx, repository.NormalizeContentWriteBody(body))
+}
+
+func (s *CatalogDomainService) GetSeries(ctx context.Context, id int64) (map[string]interface{}, error) {
+	row, err := s.repo.GetSeries(ctx, id)
+	if err != nil {
+		return nil, NotFoundErr("not found")
+	}
+	return row, nil
+}
+
+func (s *CatalogDomainService) UpdateSeries(ctx context.Context, id int64, body map[string]interface{}) error {
+	delete(body, "id")
+	return s.repo.UpdateSeries(ctx, id, repository.NormalizeContentWriteBody(body))
+}
+
+func (s *CatalogDomainService) DeleteSeries(ctx context.Context, id int64) error {
+	return s.repo.DeleteSeriesCascade(ctx, id)
+}
+
+func (s *CatalogDomainService) ListSeasons(ctx context.Context, seriesID int64) ([]map[string]interface{}, error) {
+	return s.repo.ListSeasons(ctx, seriesID)
+}
+
+func (s *CatalogDomainService) CreateSeason(ctx context.Context, seriesID int64, body map[string]interface{}) (map[string]interface{}, error) {
+	clean := repository.NormalizeSnakeBody(body, SeasonCols)
+	delete(clean, "id")
+	return s.repo.CreateSeason(ctx, seriesID, clean)
+}
+
+func (s *CatalogDomainService) UpdateSeason(ctx context.Context, seriesID, seasonID int64, body map[string]interface{}) error {
+	clean := repository.NormalizeSnakeBody(body, SeasonCols)
+	delete(clean, "id")
+	return s.repo.UpdateSeason(ctx, seriesID, seasonID, clean)
+}
+
+func (s *CatalogDomainService) DeleteSeason(ctx context.Context, seriesID, seasonID int64) error {
+	return s.repo.DeleteSeasonCascade(ctx, seriesID, seasonID)
+}
+
+func (s *CatalogDomainService) ListEpisodes(ctx context.Context, seasonID int64) ([]map[string]interface{}, error) {
+	return s.repo.ListEpisodes(ctx, seasonID)
+}
+
+func (s *CatalogDomainService) CreateEpisode(ctx context.Context, seasonID int64, body map[string]interface{}) (map[string]interface{}, error) {
+	clean := repository.NormalizeSnakeBody(body, EpisodeCols)
+	delete(clean, "id")
+	return s.repo.CreateEpisode(ctx, seasonID, clean)
+}
+
+func (s *CatalogDomainService) UpdateEpisode(ctx context.Context, seasonID, episodeID int64, body map[string]interface{}) error {
+	clean := repository.NormalizeSnakeBody(body, EpisodeCols)
+	delete(clean, "id")
+	return s.repo.UpdateEpisode(ctx, seasonID, episodeID, clean)
+}
+
+func (s *CatalogDomainService) DeleteEpisode(ctx context.Context, seasonID, episodeID int64) error {
+	return s.repo.DeleteEpisode(ctx, seasonID, episodeID)
+}
+
+func (s *CatalogDomainService) ListTaxonomy(ctx context.Context, table string) ([]map[string]interface{}, error) {
+	return s.repo.ListTaxonomy(ctx, table)
+}
+
+func (s *CatalogDomainService) CreateTaxonomy(ctx context.Context, table string, body map[string]interface{}) (map[string]interface{}, error) {
+	resp, err := s.repo.CreateTaxonomy(ctx, table, body)
+	if err != nil && err.Error() == "empty payload" {
+		return nil, BadRequestErr("empty payload")
+	}
+	return resp, err
+}
+
+func (s *CatalogDomainService) GetTaxonomyItem(ctx context.Context, table, idField, idStr string) (map[string]interface{}, error) {
+	row, err := s.repo.GetTaxonomyItem(ctx, table, idField, idStr)
+	if err != nil {
+		if err.Error() == "invalid id" {
+			return nil, BadRequestErr("invalid id")
+		}
+		return nil, NotFoundErr("not found")
+	}
+	return row, nil
+}
+
+func (s *CatalogDomainService) UpdateTaxonomy(ctx context.Context, table, idField, idStr string, body map[string]interface{}) (interface{}, error) {
+	res, err := s.repo.UpdateTaxonomy(ctx, table, idField, idStr, body)
+	if err != nil && err.Error() == "invalid id" {
+		return nil, BadRequestErr("invalid id")
+	}
+	return res, err
+}
+
+func (s *CatalogDomainService) DeleteTaxonomy(ctx context.Context, table, idField, idStr string) (interface{}, error) {
+	res, err := s.repo.DeleteTaxonomy(ctx, table, idField, idStr)
+	if err != nil && err.Error() == "invalid id" {
+		return nil, BadRequestErr("invalid id")
+	}
+	return res, err
+}
+
+func (s *CatalogDomainService) ListCastMembers(ctx context.Context) ([]map[string]interface{}, error) {
+	return s.repo.ListCastMembers(ctx)
+}
+
+func (s *CatalogDomainService) CreateCastMember(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
+	return s.repo.CreateCastMember(ctx, repository.SanitizeCastBody(body))
+}
+
+func (s *CatalogDomainService) UpdateCastMember(ctx context.Context, id int64, body map[string]interface{}) error {
+	return s.repo.UpdateCastMember(ctx, id, repository.SanitizeCastBody(body))
+}
+
+func (s *CatalogDomainService) DeleteCastMember(ctx context.Context, id int64) error {
+	return s.repo.DeleteCastMember(ctx, id)
+}
+
+func (s *CatalogDomainService) ListTableRows(ctx context.Context, table, orderBy string) ([]map[string]interface{}, error) {
+	return s.repo.ListTableRows(ctx, table, orderBy)
+}
+
+func (s *CatalogDomainService) CreateTableRow(ctx context.Context, table string, body map[string]interface{}, allowed map[string]bool) (map[string]interface{}, error) {
+	if body["active"] != nil && body["is_active"] == nil && body["isActive"] == nil {
+		body["is_active"] = body["active"]
+	}
+	clean := repository.NormalizeSnakeBody(body, allowed)
+	if table == "sections" {
+		if slug, _ := clean["slug"].(string); strings.TrimSpace(slug) == "" {
+			if title, _ := clean["title"].(string); strings.TrimSpace(title) != "" {
+				sSlug := strings.ToLower(strings.TrimSpace(title))
+				sSlug = strings.ReplaceAll(sSlug, " ", "-")
+				clean["slug"] = fmt.Sprintf("%s-%d", sSlug, time.Now().Unix()%10000)
+			}
+		}
+	}
+	return s.repo.CreateTableRow(ctx, table, clean)
+}
+
+func (s *CatalogDomainService) UpdateTableRow(ctx context.Context, table string, id int64, body map[string]interface{}, allowed map[string]bool) error {
+	if body["active"] != nil && body["is_active"] == nil && body["isActive"] == nil {
+		body["is_active"] = body["active"]
+	}
+	clean := repository.NormalizeSnakeBody(body, allowed)
+	return s.repo.UpdateTableRow(ctx, table, id, clean)
+}
+
+func (s *CatalogDomainService) DeleteTableRow(ctx context.Context, table string, id int64) error {
+	return s.repo.DeleteTableRow(ctx, table, id)
+}
+
+func (s *CatalogDomainService) ListSectionItems(ctx context.Context, sectionID int64) ([]map[string]interface{}, error) {
+	return s.repo.ListSectionItems(ctx, sectionID)
+}
+
+func (s *CatalogDomainService) AddSectionItem(ctx context.Context, sectionID int64, body map[string]interface{}) (map[string]interface{}, error) {
+	clean := repository.NormalizeSnakeBody(body, SectionItemCols)
+	return s.repo.AddSectionItem(ctx, sectionID, clean)
+}
+
+func (s *CatalogDomainService) RemoveSectionItem(ctx context.Context, sectionID, itemID int64) error {
+	return s.repo.RemoveSectionItem(ctx, sectionID, itemID)
+}
+
+func (s *CatalogDomainService) ActivateIntroVideo(ctx context.Context, id int64) error {
+	return s.repo.ActivateIntroVideo(ctx, id)
+}
+
+func (s *CatalogDomainService) UpdateLegalPage(ctx context.Context, key string, body map[string]interface{}) error {
+	clean := repository.NormalizeSnakeBody(body, LegalPageCols)
+	return s.repo.UpdateLegalPage(ctx, key, clean)
+}
+
+func (s *CatalogDomainService) DeleteLegalPage(ctx context.Context, key string) error {
+	return s.repo.DeleteLegalPage(ctx, key)
+}

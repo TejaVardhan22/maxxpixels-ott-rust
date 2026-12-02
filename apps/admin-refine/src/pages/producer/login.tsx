@@ -41,6 +41,18 @@ export const ProducerLoginPage: React.FC = () => {
       if (!token) {
         throw new Error("Invalid login response from server");
       }
+      const rawRoles = Array.isArray(data?.user?.roles)
+        ? data.user.roles
+        : Array.isArray(data?.roles)
+        ? data.roles
+        : [];
+      const roles = rawRoles.map((r: any) => String(r).toUpperCase());
+      const allowedRoles = ["PRODUCER", "ROLE_PRODUCER", "ADMIN", "ROLE_ADMIN", "SUPER_ADMIN", "ROLE_SUPER_ADMIN"];
+      if (roles.length > 0 && !roles.some((r: string) => allowedRoles.includes(r))) {
+        localStorage.removeItem(TOKEN_KEY);
+        localStorage.removeItem(USER_KEY);
+        throw new Error("This account does not have Producer Portal access");
+      }
       localStorage.setItem(TOKEN_KEY, token);
       if (data?.user) {
         localStorage.setItem(USER_KEY, JSON.stringify(data.user));

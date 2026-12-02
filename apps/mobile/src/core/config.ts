@@ -2,6 +2,31 @@ declare const process: any;
 
 export class AppConfig {
   private static _customBaseUrl?: string;
+  private static _customSentryDsn?: string;
+
+  public static get sentryDsn(): string {
+    if (this._customSentryDsn) return this._customSentryDsn;
+    if (typeof process !== 'undefined') {
+      const env = process.env as any;
+      if (env?.MOBILE_SENTRY_DSN) return String(env.MOBILE_SENTRY_DSN).trim();
+      if (env?.SENTRY_DSN) return String(env.SENTRY_DSN).trim();
+    }
+    return '';
+  }
+
+  public static get sentryEnvironment(): string {
+    if (typeof process !== 'undefined' && (process.env as any)?.SENTRY_ENVIRONMENT) {
+      return String((process.env as any).SENTRY_ENVIRONMENT).trim();
+    }
+    return typeof __DEV__ !== 'undefined' && __DEV__ ? 'development' : 'production';
+  }
+
+  public static setCustomSentryDsn(dsn: string) {
+    const clean = dsn.trim();
+    this._customSentryDsn = clean || undefined;
+  }
+
+  static appVersion: string = '1.0.37';
 
   public static get apiBaseUrl(): string {
     if (this._customBaseUrl) return this._customBaseUrl;

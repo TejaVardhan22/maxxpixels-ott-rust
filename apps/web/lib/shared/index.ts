@@ -13,6 +13,8 @@ export {
   getJson,
   setUserToken,
   getUserToken,
+  setApiErrorReporter,
+  type ApiErrorContext,
 } from './api/client';
 export { OttApiError, normalizeAxiosError, type ApiErrorBody } from './api/errors';
 
