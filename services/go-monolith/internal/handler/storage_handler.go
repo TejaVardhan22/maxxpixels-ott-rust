@@ -230,6 +230,21 @@ func sanitizeFilename(name string) string {
 	return clean + cleanExt
 }
 
+// UploadBytes uploads raw bytes to Bunny Edge Storage (or local disk fallback) and returns the public URL.
+func (h *StorageHandler) UploadBytes(folder, filename string, data []byte, contentType string) (string, error) {
+	folder = strings.Trim(strings.TrimSpace(folder), "/")
+	if folder == "" {
+		folder = "uploads"
+	}
+	filename = sanitizeFilename(filepath.Base(filename))
+	if h.bunnyEnabled {
+		if u, err := h.uploadToBunny(folder, filename, data, contentType); err == nil {
+			return u, nil
+		}
+	}
+	return h.uploadToLocal(folder, filename, data)
+}
+
 func encodePathSegments(p string) string {
 	parts := strings.Split(p, "/")
 	for i, s := range parts {

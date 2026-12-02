@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -486,8 +487,8 @@ func makeAuthVerifyOtp(c *wire.Container) http.HandlerFunc {
 		c.DB.Raw("SELECT r.name FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=?", userID).Scan(&roleNames)
 		if len(roleNames) == 0 { roleNames = []string{"ROLE_USER"} }
 
-		var u struct{ Email string; Phone string; FullName string; UUID string }
-		c.DB.Table("users").Select("COALESCE(email,'') as email, COALESCE(phone,'') as phone, COALESCE(full_name,'') as full_name, COALESCE(uuid,'') as uuid").Where("id=?", userID).Scan(&u)
+		var u struct{ Email string; Phone string; FullName string; UUID string; AvatarURL string }
+		c.DB.Table("users").Select("COALESCE(email,'') as email, COALESCE(phone,'') as phone, COALESCE(full_name,'') as full_name, COALESCE(uuid,'') as uuid, COALESCE(avatar_url,'') as avatar_url").Where("id=?", userID).Scan(&u)
 		isBuy, activeSub := subHasActive(r.Context(), c, userID)
 		isBuyInt := 0
 		packageName := "Free"
@@ -507,8 +508,10 @@ func makeAuthVerifyOtp(c *wire.Container) http.HandlerFunc {
 			"accessToken": access, "refreshToken": refresh, "tokenType":"Bearer", "isNewUser": isNew,
 			"is_buy": isBuyInt, "isBuy": isBuyInt, "is_subscribed": isBuy, "isSubscribed": isBuy,
 			"package_name": packageName, "packageName": packageName, "subscription": activeSub,
+			"avatar_url": u.AvatarURL, "avatarUrl": u.AvatarURL, "image": u.AvatarURL,
 			"user": map[string]interface{}{
 				"id": userID, "uuid": u.UUID, "email": u.Email, "phone": u.Phone, "fullName": u.FullName, "roles": roleNames,
+				"avatar_url": u.AvatarURL, "avatarUrl": u.AvatarURL, "image": u.AvatarURL,
 				"is_buy": isBuyInt, "isBuy": isBuyInt, "is_subscribed": isBuy, "isSubscribed": isBuy,
 				"package_name": packageName, "packageName": packageName,
 			},
@@ -1088,6 +1091,184 @@ func languageWhere(lang string) (string, []interface{}) {
 		return "LOWER(COALESCE(original_language_code,'')) = ?", []interface{}{l}
 	}
 }
+func userProfileHandler(c *wire.Container) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		uid := getUserIDFromRequest(r)
+		if uid <= 0 {
+			if idStr := strings.TrimSpace(r.URL.Query().Get("user_id")); idStr != "" {
+				uid, _ = strconv.ParseInt(idStr, 10, 64)
+			}
+		}
+		if uid <= 0 {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		ctx := r.Context()
+
+		if r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodPost {
+			var body map[string]interface{}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, "invalid json", 400)
+				return
+			}
+			getS := func(keys ...string) string {
+				for _, k := range keys {
+					if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
+						return strings.TrimSpace(v)
+					}
+				}
+				return ""
+			}
+			now := time.Now().UTC()
+			upd := map[string]interface{}{"updated_at": now}
+			if fn := getS("fullName", "full_name", "name"); fn != "" {
+				upd["full_name"] = fn
+			}
+			if em := strings.ToLower(getS("email")); em != "" {
+				upd["email"] = em
+			}
+			if ph := getS("phone", "mobile_number", "mobileNumber", "phoneNumber"); ph != "" {
+				upd["phone"] = ph
+			}
+			if dob := getS("dateOfBirth", "date_of_birth", "dob"); dob != "" {
+				upd["date_of_birth"] = dob
+			}
+			if prof := getS("profession"); prof != "" {
+				upd["profession"] = prof
+			}
+			if pin := getS("pincode"); pin != "" {
+				upd["pincode"] = pin
+			}
+
+			// Handle base64 avatar upload (used by React Native AccountScreen)
+			avatarURL := ""
+			if b64 := getS("avatarBase64", "avatar_base64", "imageBase64", "image_base64"); b64 != "" {
+				mimeType := getS("imageType", "image_type", "contentType")
+				if idx := strings.Index(b64, ","); idx >= 0 && strings.HasPrefix(b64[:idx], "data:") {
+					header := b64[:idx]
+					b64 = b64[idx+1:]
+					if mimeType == "" {
+						if semi := strings.Index(header, ";"); semi > 5 {
+							mimeType = header[5:semi]
+						}
+					}
+				}
+				if mimeType == "" {
+					mimeType = "image/jpeg"
+				}
+				ext := ".jpg"
+				switch strings.ToLower(mimeType) {
+				case "image/png":
+					ext = ".png"
+				case "image/webp":
+					ext = ".webp"
+				case "image/gif":
+					ext = ".gif"
+				}
+				rawBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
+				if err != nil {
+					rawBytes, err = base64.RawStdEncoding.DecodeString(strings.TrimSpace(b64))
+				}
+				if err != nil || len(rawBytes) == 0 {
+					http.Error(w, "invalid avatar base64 payload", 400)
+					return
+				}
+				filename := fmt.Sprintf("avatar_%d_%d%s", uid, now.UnixMilli(), ext)
+				uploadedURL, err := c.StorageHandler.UploadBytes("avatars", filename, rawBytes, mimeType)
+				if err != nil {
+					http.Error(w, "failed to upload profile picture: "+err.Error(), 500)
+					return
+				}
+				avatarURL = uploadedURL
+				upd["avatar_url"] = avatarURL
+			} else if av := getS("avatarUrl", "avatar_url", "image"); av != "" && !strings.HasPrefix(av, "file:") && !strings.HasPrefix(av, "content:") {
+				avatarURL = av
+				upd["avatar_url"] = avatarURL
+			}
+
+			cleanUpd := filterToTableColumns(c, "users", upd)
+			if len(cleanUpd) > 0 {
+				if err := c.DB.WithContext(ctx).Table("users").Where("id = ?", uid).Updates(cleanUpd).Error; err != nil {
+					http.Error(w, err.Error(), 500)
+					return
+				}
+			}
+			// Sync default profile avatar_url & name so profiles table stays in sync
+			if avatarURL != "" || upd["full_name"] != nil {
+				profUpd := map[string]interface{}{"updated_at": now}
+				if avatarURL != "" {
+					profUpd["avatar_url"] = avatarURL
+				}
+				if fn, ok := upd["full_name"].(string); ok && fn != "" {
+					profUpd["name"] = fn
+				}
+				cleanProf := filterToTableColumns(c, "profiles", profUpd)
+				if len(cleanProf) > 0 {
+					c.DB.WithContext(ctx).Table("profiles").Where("user_id = ? AND is_default = true", uid).Updates(cleanProf)
+				}
+			}
+		} else if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+
+		// Return full normalized profile with avatar_url / avatarUrl / image & subscription status
+		var u struct {
+			ID        int64
+			UUID      string
+			Email     string
+			FullName  string
+			Phone     string
+			Status    string
+			AvatarURL string
+		}
+		if err := c.DB.WithContext(ctx).Table("users").
+			Select("id, COALESCE(uuid,'') as uuid, COALESCE(email,'') as email, COALESCE(full_name,'') as full_name, COALESCE(phone,'') as phone, COALESCE(status,'') as status, COALESCE(avatar_url,'') as avatar_url").
+			Where("id = ?", uid).Scan(&u).Error; err != nil || u.ID == 0 {
+			http.Error(w, "user not found", 404)
+			return
+		}
+		// Fallback to default profile avatar if users.avatar_url is empty
+		if strings.TrimSpace(u.AvatarURL) == "" {
+			var pAvatar string
+			c.DB.WithContext(ctx).Table("profiles").Select("COALESCE(avatar_url,'')").Where("user_id = ? AND is_default = true", uid).Limit(1).Scan(&pAvatar)
+			if strings.TrimSpace(pAvatar) != "" {
+				u.AvatarURL = strings.TrimSpace(pAvatar)
+			}
+		}
+		isBuy, activeSub := subHasActive(ctx, c, uid)
+		isBuyInt := 0
+		packageName := "Free"
+		if isBuy {
+			isBuyInt = 1
+			if pn, ok := activeSub["planName"].(string); ok && strings.TrimSpace(pn) != "" {
+				packageName = pn
+			} else {
+				packageName = "VIP Membership"
+			}
+		}
+		prof := map[string]interface{}{
+			"id": u.ID, "uuid": u.UUID, "email": u.Email,
+			"full_name": u.FullName, "fullName": u.FullName,
+			"phone": u.Phone, "mobile_number": u.Phone, "phoneNumber": u.Phone,
+			"status": u.Status,
+			"avatar_url": u.AvatarURL, "avatarUrl": u.AvatarURL, "image": u.AvatarURL,
+			"is_buy": isBuyInt, "isBuy": isBuyInt, "is_subscribed": isBuy, "isSubscribed": isBuy,
+			"package_name": packageName, "packageName": packageName, "subscription": activeSub,
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"status": "ok", "id": u.ID, "uuid": u.UUID, "email": u.Email,
+			"full_name": u.FullName, "fullName": u.FullName,
+			"phone": u.Phone, "mobile_number": u.Phone, "phoneNumber": u.Phone,
+			"avatar_url": u.AvatarURL, "avatarUrl": u.AvatarURL, "image": u.AvatarURL,
+			"is_buy": isBuyInt, "isBuy": isBuyInt, "is_subscribed": isBuy, "isSubscribed": isBuy,
+			"package_name": packageName, "packageName": packageName, "subscription": activeSub,
+			"data": prof, "user": prof,
+		})
+	}
+}
+
 func RegisterAll(c *wire.Container) *http.ServeMux {
 	// Wire container-aware handlers (replace compat stubs)
 	authSendOtp = makeAuthSendOtp(c)
@@ -1095,8 +1276,8 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	authMe = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		uid := getUserIDFromRequest(r)
 		if uid <= 0 { http.Error(w, "unauthorized", 401); return }
-		var u struct{ Email string; Phone string; FullName string; UUID string; Status string }
-		c.DB.WithContext(r.Context()).Table("users").Select("COALESCE(email,'') as email, COALESCE(phone,'') as phone, COALESCE(full_name,'') as full_name, COALESCE(uuid,'') as uuid, COALESCE(status,'') as status").Where("id=?", uid).Scan(&u)
+		var u struct{ Email string; Phone string; FullName string; UUID string; Status string; AvatarURL string }
+		c.DB.WithContext(r.Context()).Table("users").Select("COALESCE(email,'') as email, COALESCE(phone,'') as phone, COALESCE(full_name,'') as full_name, COALESCE(uuid,'') as uuid, COALESCE(status,'') as status, COALESCE(avatar_url,'') as avatar_url").Where("id=?", uid).Scan(&u)
 		isBuy, activeSub := subHasActive(r.Context(), c, uid)
 		isBuyInt := 0
 		packageName := "Free"
@@ -1110,7 +1291,8 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 		}
 		w.Header().Set("Content-Type","application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
-			"id": uid, "uuid": u.UUID, "email": u.Email, "phone": u.Phone, "fullName": u.FullName, "status": u.Status,
+			"id": uid, "uuid": u.UUID, "email": u.Email, "phone": u.Phone, "fullName": u.FullName, "full_name": u.FullName, "status": u.Status,
+			"avatar_url": u.AvatarURL, "avatarUrl": u.AvatarURL, "image": u.AvatarURL,
 			"is_buy": isBuyInt, "isBuy": isBuyInt, "is_subscribed": isBuy, "isSubscribed": isBuy,
 			"package_name": packageName, "packageName": packageName, "subscription": activeSub,
 		})
@@ -1219,8 +1401,9 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	r.HandleFunc("/auth/change-password", authChangePassword)
 	r.HandleFunc("/auth/password", authChangePassword)
 	r.HandleFunc("/auth/me", authMe)
-	r.HandleFunc("/auth/profile", uh.Profile)
-	r.HandleFunc("/profile", uh.Profile)
+	profileH := userProfileHandler(c)
+	r.HandleFunc("/auth/profile", profileH)
+	r.HandleFunc("/profile", profileH)
 	r.HandleFunc("/auth/tv/code", authTvCode)
 	r.HandleFunc("/auth/tv/activate", authTvActivate)
 	r.HandleFunc("/auth/tv-login", authTvActivate)
@@ -1243,8 +1426,8 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	r.HandleFunc("/api/auth/verify-otp", authVerifyOtp)
 	r.HandleFunc("/api/auth/tv/code", authTvCode)
 	r.HandleFunc("/api/auth/me", authMe)
-	r.HandleFunc("/api/auth/profile", uh.Profile)
-	r.HandleFunc("/api/profile", uh.Profile)
+	r.HandleFunc("/api/auth/profile", profileH)
+	r.HandleFunc("/api/profile", profileH)
 	r.HandleFunc("/api/auth/tv/activate", authTvActivate)
 	r.HandleFunc("/api/auth/fcm-token", authDeviceToken)
 	r.HandleFunc("/api/v1/auth/login", uh.Login)
@@ -1265,31 +1448,10 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	r.HandleFunc("/api/notifications/device-token", authDeviceToken)
 	r.HandleFunc("/notifications/device-token", authDeviceToken)
 	r.HandleFunc("/api/v1/auth/me", authMe)
-	r.HandleFunc("/api/v1/me", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut || r.Method == http.MethodPatch {
-			uid := getUserIDFromRequest(r)
-			if uid <= 0 { http.Error(w, "unauthorized", 401); return }
-			var body map[string]interface{}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			upd := map[string]interface{}{"updated_at": time.Now().UTC()}
-			if v, ok := body["fullName"].(string); ok && strings.TrimSpace(v) != "" { upd["full_name"] = strings.TrimSpace(v) }
-			if v, ok := body["full_name"].(string); ok && strings.TrimSpace(v) != "" { upd["full_name"] = strings.TrimSpace(v) }
-			if v, ok := body["email"].(string); ok { upd["email"] = strings.ToLower(strings.TrimSpace(v)) }
-			if v, ok := body["avatarUrl"].(string); ok && strings.TrimSpace(v) != "" { upd["avatar_url"] = strings.TrimSpace(v) }
-			if v, ok := body["avatar_url"].(string); ok && strings.TrimSpace(v) != "" { upd["avatar_url"] = strings.TrimSpace(v) }
-			c.DB.WithContext(r.Context()).Table("users").Where("id=?", uid).Updates(upd)
-			var u map[string]interface{}
-			c.DB.WithContext(r.Context()).Table("users").Where("id=?", uid).Take(&u)
-			n := normalizeContentRow(u)
-			w.Header().Set("Content-Type","application/json")
-			json.NewEncoder(w).Encode(map[string]interface{}{"data": n, "result": n, "status":"ok"})
-			return
-		}
-		uh.Profile(w, r)
-	})
-	r.HandleFunc("/api/v1/auth/profile", uh.Profile)
-	r.HandleFunc("/api/v1/profile", uh.Profile)
-	r.HandleFunc("/api/v1/users/me", uh.Profile)
+	r.HandleFunc("/api/v1/me", profileH)
+	r.HandleFunc("/api/v1/auth/profile", profileH)
+	r.HandleFunc("/api/v1/profile", profileH)
+	r.HandleFunc("/api/v1/users/me", profileH)
 
 	// ============================================================
 	// Catalog - Public (ContentHandler)
@@ -1664,30 +1826,28 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 		if uid <= 0 { http.Error(w, "unauthorized", 401); return }
 		if err := r.ParseMultipartForm(20 << 20); err != nil { http.Error(w, "invalid multipart form", 400); return }
 		file, header, err := r.FormFile("file")
-		if err != nil { http.Error(w, "file is required", 400); return }
+		if err != nil {
+			for _, k := range []string{"avatar", "image", "photo"} {
+				file, header, err = r.FormFile(k)
+				if err == nil { break }
+			}
+			if err != nil { http.Error(w, "file is required", 400); return }
+		}
 		defer file.Close()
-		uploadsDir := os.Getenv("UPLOADS_DIR")
-		if uploadsDir == "" { uploadsDir = "/tmp/maxx-uploads" }
-		avatarsDir := filepath.Join(uploadsDir, "avatars")
-		_ = os.MkdirAll(avatarsDir, 0755)
+		data, err := io.ReadAll(file)
+		if err != nil || len(data) == 0 { http.Error(w, "failed to read file", 400); return }
 		ext := strings.ToLower(filepath.Ext(header.Filename))
 		if ext == "" { ext = ".jpg" }
 		name := fmt.Sprintf("avatar_%d_%d%s", uid, time.Now().UnixMilli(), ext)
-		dst := filepath.Join(avatarsDir, name)
-		out, err := os.Create(dst)
-		if err != nil { http.Error(w, "failed to save file", 500); return }
-		defer out.Close()
-		if _, err := io.Copy(out, file); err != nil { http.Error(w, "failed to save file", 500); return }
-		relAvatar := "/api/v1/uploads/avatars/" + name
-		base := strings.TrimRight(strings.TrimSpace(os.Getenv("MEDIA_PUBLIC_BASE_URL")), "/")
-		if base == "" { base = strings.TrimRight(strings.TrimSpace(os.Getenv("API_PUBLIC_BASE_URL")), "/") }
-		if base == "" { base = strings.TrimRight(strings.TrimSpace(os.Getenv("APP_BASE_URL")), "/") }
-		if base != "" && !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") { base = "https://" + base }
-		avatarURL := relAvatar
-		if base != "" { avatarURL = base + relAvatar } else if env := strings.ToLower(strings.TrimSpace(os.Getenv("GO_ENV"))); env == "production" || env == "prod" { avatarURL = "https://api.maxxpixels.com" + relAvatar }
-		c.DB.WithContext(r.Context()).Table("users").Where("id=?", uid).Updates(map[string]interface{}{"avatar_url": avatarURL, "updated_at": time.Now().UTC()})
+		ct := header.Header.Get("Content-Type")
+		if ct == "" { ct = "image/jpeg" }
+		avatarURL, err := c.StorageHandler.UploadBytes("avatars", name, data, ct)
+		if err != nil { http.Error(w, "failed to upload avatar: "+err.Error(), 500); return }
+		now := time.Now().UTC()
+		c.DB.WithContext(r.Context()).Table("users").Where("id=?", uid).Updates(filterToTableColumns(c, "users", map[string]interface{}{"avatar_url": avatarURL, "updated_at": now}))
+		c.DB.WithContext(r.Context()).Table("profiles").Where("user_id=? AND is_default=true", uid).Updates(filterToTableColumns(c, "profiles", map[string]interface{}{"avatar_url": avatarURL, "updated_at": now}))
 		w.Header().Set("Content-Type","application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]interface{}{"avatarUrl": avatarURL, "image": avatarURL}, "avatarUrl": avatarURL})
+		json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]interface{}{"avatarUrl": avatarURL, "avatar_url": avatarURL, "image": avatarURL}, "avatarUrl": avatarURL, "image": avatarURL})
 	})
 	for _, p := range []string{"/api/v1/profile/avatar", "/api/profile/avatar"} { r.HandleFunc(p, profileAvatarHandler) }
 
