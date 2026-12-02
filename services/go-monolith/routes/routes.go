@@ -5842,19 +5842,35 @@ func adminMarketingRouter(c *wire.Container) http.HandlerFunc {
 func publicSettingsHandler(c *wire.Container) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet { http.Error(w, "method not allowed", 405); return }
+		cols := getTableColumns(c, "system_settings")
 		rows := make([]map[string]interface{}, 0)
-		c.DB.WithContext(r.Context()).Table("system_settings").Select("key, value, COALESCE(is_secret,false) as is_secret, COALESCE(is_public,false) as is_public").Find(&rows)
+		switch {
+		case cols["setting_key"] && cols["setting_value"]:
+			c.DB.WithContext(r.Context()).Table("system_settings").Select("setting_key as k, setting_value as v").Find(&rows)
+		case cols["key"] && cols["value"]:
+			c.DB.WithContext(r.Context()).Table("system_settings").Select("key as k, value as v, COALESCE(is_secret,false) as is_secret, COALESCE(is_public,false) as is_public").Find(&rows)
+		default:
+			c.DB.WithContext(r.Context()).Table("system_settings").Find(&rows)
+		}
 		settings := map[string]interface{}{}
 		for _, row := range rows {
-			k, _ := row["key"].(string)
+			k, _ := firstNonNil(row["k"], row["setting_key"], row["key"]).(string)
+			k = strings.TrimSpace(k)
 			if k == "" { continue }
-			isSecret, _ := row["is_secret"].(bool)
-			isPublic, _ := row["is_public"].(bool)
-			if isSecret && !isPublic { continue }
-			settings[k] = row["value"]
+			kl := strings.ToLower(k)
+			// Never leak secrets via public settings endpoint
+			if isSecret, _ := row["is_secret"].(bool); isSecret {
+				if isPublic, _ := row["is_public"].(bool); !isPublic { continue }
+			}
+			if strings.Contains(kl, "secret") || strings.Contains(kl, "password") || strings.Contains(kl, "api_key") || strings.Contains(kl, "apikey") || strings.Contains(kl, "auth_key") || strings.Contains(kl, "authkey") || strings.Contains(kl, "private_key") || strings.Contains(kl, "smtp_pass") || strings.Contains(kl, "access_key") {
+				continue
+			}
+			v := firstNonNil(row["v"], row["setting_value"], row["value"])
+			if v == nil { v = "" }
+			settings[k] = v
 		}
-		// defaults useful for clients
-		if _, ok := settings["admob_enabled"]; !ok { settings["admob_enabled"] = "false" }
+		// default admob_enabled to true unless explicitly disabled in DB
+		if _, ok := settings["admob_enabled"]; !ok { settings["admob_enabled"] = "true" }
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{"settings": settings, "data": settings})
 	}
