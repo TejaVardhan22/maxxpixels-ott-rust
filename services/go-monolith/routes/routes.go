@@ -2719,14 +2719,15 @@ func RegisterAll(c *wire.Container) *http.ServeMux {
 	// ============================================================
 	// Analytics
 	// ============================================================
-	r.HandleFunc("/api/v1/analytics/overview", analyticsOverview)
-	r.HandleFunc("/api/v1/analytics/revenue", analyticsRevenue)
-	r.HandleFunc("/api/v1/analytics/content", analyticsContent)
-	r.HandleFunc("/api/v1/analytics/users", analyticsUsers)
-	r.HandleFunc("/api/analytics/overview", analyticsOverview)
-	r.HandleFunc("/api/analytics/revenue", analyticsRevenue)
-	r.HandleFunc("/api/analytics/content", analyticsContent)
-	r.HandleFunc("/api/analytics/users", analyticsUsers)
+	analyticsH := adminAnalyticsHandler(c)
+	r.HandleFunc("/api/v1/analytics/overview", analyticsH)
+	r.HandleFunc("/api/v1/analytics/revenue", analyticsH)
+	r.HandleFunc("/api/v1/analytics/content", analyticsH)
+	r.HandleFunc("/api/v1/analytics/users", analyticsH)
+	r.HandleFunc("/api/analytics/overview", analyticsH)
+	r.HandleFunc("/api/analytics/revenue", analyticsH)
+	r.HandleFunc("/api/analytics/content", analyticsH)
+	r.HandleFunc("/api/analytics/users", analyticsH)
 
 	// Analytics v2 (modular)
 	avh := c.AnalyticsV2Handler
@@ -7282,16 +7283,18 @@ func probeRedis(redisURL string) (status string, latencyMs int64, meta string) {
 func adminAnalyticsHandler(c *wire.Container) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
+		whTime := whTimeExpr(c, "")
+		paidStatuses := []string{"SUCCESS", "CAPTURED", "PAID", "COMPLETED"}
 		tf := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("timeframe")))
 		if tf == "" { tf = "30d" }
 
 		var totalUsers, activeSubs, totalContent int64
 		c.DB.WithContext(ctx).Table("users").Count(&totalUsers)
 		c.DB.WithContext(ctx).Table("contents").Count(&totalContent)
-		c.DB.WithContext(ctx).Table("subscriptions").Where("UPPER(COALESCE(status,''))='ACTIVE'").Count(&activeSubs)
+		c.DB.WithContext(ctx).Table("subscriptions").Where(subActiveWhere(getSubSchema(c), "")).Count(&activeSubs)
 
 		var monthlyRevenue float64
-		c.DB.WithContext(ctx).Table("payments").Where("status IN ? AND created_at >= NOW() - INTERVAL '30 days'", []string{"SUCCESS","CAPTURED","PAID"}).Select("COALESCE(SUM(amount),0)").Scan(&monthlyRevenue)
+		c.DB.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ? AND created_at >= NOW() - INTERVAL '30 days'", paidStatuses).Select("COALESCE(SUM(amount),0)").Scan(&monthlyRevenue)
 		monthlyRevenue = math.Round(monthlyRevenue*100) / 100
 
 		var dailyActiveUsers, weeklyActiveUsers, monthlyActiveUsers int64
@@ -7299,18 +7302,24 @@ func adminAnalyticsHandler(c *wire.Container) http.HandlerFunc {
 		c.DB.WithContext(ctx).Table("users").Where("last_login_at >= NOW() - INTERVAL '7 days'").Count(&weeklyActiveUsers)
 		c.DB.WithContext(ctx).Table("users").Where("last_login_at >= NOW() - INTERVAL '30 days'").Count(&monthlyActiveUsers)
 
-		var totalViews int64
-		c.DB.WithContext(ctx).Table("watch_history").Count(&totalViews)
+		var contentViewsSum, totalWatchHistory int64
+		c.DB.WithContext(ctx).Table("contents").Select("COALESCE(SUM(COALESCE(view_count,0)),0)").Scan(&contentViewsSum)
+		c.DB.WithContext(ctx).Table("watch_history").Count(&totalWatchHistory)
+		totalViews := contentViewsSum
+		if totalWatchHistory > totalViews { totalViews = totalWatchHistory }
+
 		var uniqueViews24h int64
-		c.DB.WithContext(ctx).Raw("SELECT COUNT(DISTINCT COALESCE(NULLIF(user_id::text,'0'), NULLIF(profile_id::text,'0'), 'wh-'||id::text)) FROM watch_history WHERE updated_at >= NOW() - INTERVAL '24 hours'").Scan(&uniqueViews24h)
+		c.DB.WithContext(ctx).Raw("SELECT COUNT(DISTINCT COALESCE(NULLIF(user_id::text,'0'), NULLIF(profile_id::text,'0'), 'wh-'||id::text)) FROM watch_history WHERE "+whTime+" >= NOW() - INTERVAL '24 hours'").Scan(&uniqueViews24h)
 		var totalWatchHoursToday float64
-		c.DB.WithContext(ctx).Raw("SELECT COALESCE(SUM(GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0))),0)/3600.0 FROM watch_history WHERE updated_at >= NOW() - INTERVAL '24 hours'").Scan(&totalWatchHoursToday)
+		c.DB.WithContext(ctx).Raw("SELECT COALESCE(SUM(GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0))),0)/3600.0 FROM watch_history WHERE "+whTime+" >= NOW() - INTERVAL '24 hours'").Scan(&totalWatchHoursToday)
 		totalWatchHoursToday = math.Round(totalWatchHoursToday*100) / 100
 		var avgCompletion float64
-		c.DB.WithContext(ctx).Table("watch_history").Where("COALESCE(duration_seconds,0)>0").Select("COALESCE(AVG(LEAST(100, (COALESCE(watched_seconds,0)*100.0/NULLIF(duration_seconds,0)))),0)").Scan(&avgCompletion)
+		c.DB.WithContext(ctx).Raw("SELECT COALESCE(AVG(LEAST(100, GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0)) * 100.0 / NULLIF(COALESCE(NULLIF(duration_seconds,0), total_duration_seconds), 0))), 0) FROM watch_history WHERE COALESCE(NULLIF(duration_seconds,0), total_duration_seconds, 0) > 0").Scan(&avgCompletion)
 		avgCompletion = math.Round(avgCompletion*100) / 100
 		var concurrentStreams int64
-		c.DB.WithContext(ctx).Table("playback_sessions").Where("UPPER(COALESCE(status,''))='ACTIVE'").Count(&concurrentStreams)
+		c.DB.WithContext(ctx).Table("playback_sessions").
+			Where("UPPER(COALESCE(status,''))='ACTIVE' AND COALESCE(last_heartbeat, started_at) >= NOW() - INTERVAL '5 minutes'").
+			Count(&concurrentStreams)
 
 		arpu, arppu := 0.0, 0.0
 		if totalUsers > 0 { arpu = math.Round(monthlyRevenue/float64(totalUsers)*100)/100 }
@@ -7329,10 +7338,10 @@ func adminAnalyticsHandler(c *wire.Container) http.HandlerFunc {
 				startDay := endDay.AddDate(0, 0, -stepDays)
 				var rev, wh float64
 				var nu, st int64
-				c.DB.WithContext(ctx).Table("payments").Where("status IN ? AND created_at >= ? AND created_at < ?", []string{"SUCCESS","CAPTURED","PAID"}, startDay, endDay).Select("COALESCE(SUM(amount),0)").Scan(&rev)
+				c.DB.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ? AND created_at >= ? AND created_at < ?", paidStatuses, startDay, endDay).Select("COALESCE(SUM(amount),0)").Scan(&rev)
 				c.DB.WithContext(ctx).Table("users").Where("created_at >= ? AND created_at < ?", startDay, endDay).Count(&nu)
 				c.DB.WithContext(ctx).Table("playback_sessions").Where("started_at >= ? AND started_at < ?", startDay, endDay).Count(&st)
-				c.DB.WithContext(ctx).Raw("SELECT COALESCE(SUM(GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0))),0)/3600.0 FROM watch_history WHERE updated_at >= ? AND updated_at < ?", startDay, endDay).Scan(&wh)
+				c.DB.WithContext(ctx).Raw("SELECT COALESCE(SUM(GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0))),0)/3600.0 FROM watch_history WHERE "+whTime+" >= ? AND "+whTime+" < ?", startDay, endDay).Scan(&wh)
 				out = append(out, trend{Label: startDay.Format(labelFmt), Revenue: math.Round(rev*100)/100, Users: nu, WatchHours: math.Round(wh*100)/100, Streams: st})
 			}
 			return out
@@ -7344,43 +7353,68 @@ func adminAnalyticsHandler(c *wire.Container) http.HandlerFunc {
 			out := make([]trend,0,12); now := time.Now()
 			for i:=11;i>=0;i-- { m := time.Date(now.Year(),now.Month(),1,0,0,0,0,time.UTC).AddDate(0,-i,0); next:=m.AddDate(0,1,0)
 				var rev,wh float64; var nu,st int64
-				c.DB.WithContext(ctx).Table("payments").Where("status IN ? AND created_at >= ? AND created_at < ?", []string{"SUCCESS","CAPTURED","PAID"}, m, next).Select("COALESCE(SUM(amount),0)").Scan(&rev)
+				c.DB.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ? AND created_at >= ? AND created_at < ?", paidStatuses, m, next).Select("COALESCE(SUM(amount),0)").Scan(&rev)
 				c.DB.WithContext(ctx).Table("users").Where("created_at >= ? AND created_at < ?", m, next).Count(&nu)
 				c.DB.WithContext(ctx).Table("playback_sessions").Where("started_at >= ? AND started_at < ?", m, next).Count(&st)
-				c.DB.WithContext(ctx).Raw("SELECT COALESCE(SUM(GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0))),0)/3600.0 FROM watch_history WHERE updated_at >= ? AND updated_at < ?", m, next).Scan(&wh)
+				c.DB.WithContext(ctx).Raw("SELECT COALESCE(SUM(GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0))),0)/3600.0 FROM watch_history WHERE "+whTime+" >= ? AND "+whTime+" < ?", m, next).Scan(&wh)
 				out = append(out, trend{Label:m.Format("Jan"), Revenue:math.Round(rev*100)/100, Users:nu, WatchHours:math.Round(wh*100)/100, Streams:st})
 			}
 			return out
 		}()
 
-		// device breakdown
+		// device breakdown (supports devices.platform or devices.device_type, fallback playback_sessions)
 		type devRow struct { Platform string `json:"platform"`; Count int64 `json:"count"`; Percentage float64 `json:"percentage"`; ActiveSessions int64 `json:"activeSessions"` }
 		var devRows []devRow; var totalDev int64
-		c.DB.WithContext(ctx).Table("devices").Count(&totalDev)
-		c.DB.WithContext(ctx).Table("devices").Select("COALESCE(NULLIF(device_type,''),'Unknown') as platform, COUNT(*) as count").Group("device_type").Order("count DESC").Limit(6).Scan(&devRows)
+		devCols := getTableColumns(c, "devices")
+		devCol := ""
+		if devCols["platform"] { devCol = "platform" } else if devCols["device_type"] { devCol = "device_type" }
+		if devCol != "" {
+			c.DB.WithContext(ctx).Table("devices").Count(&totalDev)
+			c.DB.WithContext(ctx).Table("devices").Select("UPPER(COALESCE(NULLIF("+devCol+",''),'UNKNOWN')) as platform, COUNT(*) as count").Group("1").Order("count DESC").Limit(6).Scan(&devRows)
+		}
+		if len(devRows) == 0 {
+			c.DB.WithContext(ctx).Table("playback_sessions").Count(&totalDev)
+			c.DB.WithContext(ctx).Table("playback_sessions").Select("UPPER(COALESCE(NULLIF(device_type,''),'WEB')) as platform, COUNT(*) as count").Group("1").Order("count DESC").Limit(6).Scan(&devRows)
+		}
 		for i := range devRows { if totalDev>0 { devRows[i].Percentage = math.Round(float64(devRows[i].Count)*100/float64(totalDev)*100)/100 }; devRows[i].ActiveSessions = devRows[i].Count }
 
-		// top content
+		// top content (avoid non-existent c.is_ads_enabled column)
 		type topRow struct { ID int64 `json:"id"`; Title string `json:"title"`; ContentType string `json:"contentType"`; TotalViews int64 `json:"totalViews"`; UniqueViews int64 `json:"uniqueViews"`; WatchHours float64 `json:"watchHours"`; TotalRevenue float64 `json:"totalRevenue"`; AdsEligible bool `json:"adsEligible"` }
 		topContent := make([]topRow,0)
-		c.DB.WithContext(ctx).Raw(`SELECT c.id,c.title,COALESCE(c.content_type,'MOVIE') as content_type,COALESCE(c.view_count,0) as total_views,COALESCE(c.view_count,0) as unique_views,COALESCE((SELECT SUM(GREATEST(COALESCE(wh.watched_seconds,0),COALESCE(wh.watched_duration_seconds,0),COALESCE(wh.position_seconds,0)))/3600.0 FROM watch_history wh WHERE wh.content_id=c.id),0) as watch_hours,0::float as total_revenue,COALESCE(c.is_ads_enabled,false) as ads_eligible FROM contents c ORDER BY c.view_count DESC NULLS LAST LIMIT 10`).Scan(&topContent)
+		c.DB.WithContext(ctx).Raw(`
+			SELECT c.id, c.title, COALESCE(c.content_type,'MOVIE') as content_type,
+			       COALESCE(c.view_count,0) as total_views,
+			       GREATEST(COALESCE((SELECT COUNT(DISTINCT COALESCE(NULLIF(wh.user_id::text,'0'), NULLIF(wh.profile_id::text,'0'), 'wh-'||wh.id::text)) FROM watch_history wh WHERE wh.content_id=c.id),0), 0) as unique_views,
+			       ROUND(GREATEST(
+			           COALESCE((SELECT SUM(GREATEST(COALESCE(wh.watched_seconds,0),COALESCE(wh.watched_duration_seconds,0),COALESCE(wh.position_seconds,0)))/3600.0 FROM watch_history wh WHERE wh.content_id=c.id),0),
+			           COALESCE((SELECT SUM(COALESCE(ps.current_position_seconds,0))/3600.0 FROM playback_sessions ps WHERE ps.content_id=c.id),0)
+			       )::numeric, 2)::float as watch_hours,
+			       COALESCE((SELECT SUM(COALESCE(cp.amount_paid, cp.price, 0)) FROM content_purchases cp WHERE cp.content_id=c.id AND UPPER(COALESCE(cp.status,'ACTIVE')) IN ('ACTIVE','COMPLETED','PAID','SUCCESS')), 0)::float as total_revenue,
+			       (UPPER(COALESCE(c.access_type,'')) = 'AVOD') as ads_eligible
+			FROM contents c ORDER BY c.view_count DESC NULLS LAST LIMIT 10`).Scan(&topContent)
 
 		// payments/subscription/funnel/geo/engagement
 		var successPayments, failedPayments, totalPayments int64; var totalCollected float64
 		c.DB.WithContext(ctx).Table("payments").Where("created_at >= NOW() - INTERVAL '30 days'").Count(&totalPayments)
-		c.DB.WithContext(ctx).Table("payments").Where("status IN ? AND created_at >= NOW() - INTERVAL '30 days'", []string{"SUCCESS","CAPTURED","PAID"}).Count(&successPayments)
-		c.DB.WithContext(ctx).Table("payments").Where("status IN ? AND created_at >= NOW() - INTERVAL '30 days'", []string{"FAILED","FAILURE"}).Count(&failedPayments)
-		c.DB.WithContext(ctx).Table("payments").Where("status IN ? AND created_at >= NOW() - INTERVAL '30 days'", []string{"SUCCESS","CAPTURED","PAID"}).Select("COALESCE(SUM(amount),0)").Scan(&totalCollected)
+		c.DB.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ? AND created_at >= NOW() - INTERVAL '30 days'", paidStatuses).Count(&successPayments)
+		c.DB.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ? AND created_at >= NOW() - INTERVAL '30 days'", []string{"FAILED","FAILURE"}).Count(&failedPayments)
+		c.DB.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ? AND created_at >= NOW() - INTERVAL '30 days'", paidStatuses).Select("COALESCE(SUM(amount),0)").Scan(&totalCollected)
 		successRate := 0.0; if totalPayments>0 { successRate = math.Round(float64(successPayments)*100/float64(totalPayments)*100)/100 }
 		var cancelledSubs, expiredSubs int64
 		c.DB.WithContext(ctx).Table("subscriptions").Where("UPPER(COALESCE(status,''))='CANCELLED'").Count(&cancelledSubs)
 		c.DB.WithContext(ctx).Table("subscriptions").Where("UPPER(COALESCE(status,''))='EXPIRED'").Count(&expiredSubs)
 		churnRate := 0.0; totalSubsAll := activeSubs+cancelledSubs+expiredSubs; if totalSubsAll>0 { churnRate = math.Round(float64(cancelledSubs+expiredSubs)*100/float64(totalSubsAll)*100)/100 }
 		var payingUsers, returningUsers30d int64
-		c.DB.WithContext(ctx).Table("payments").Where("status IN ?", []string{"SUCCESS","CAPTURED","PAID"}).Distinct("user_id").Count(&payingUsers)
-		c.DB.WithContext(ctx).Table("watch_history").Where("updated_at >= NOW() - INTERVAL '30 days'").Distinct("user_id").Count(&returningUsers30d)
+		c.DB.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ?", paidStatuses).Distinct("user_id").Count(&payingUsers)
+		c.DB.WithContext(ctx).Table("watch_history").Where(whTime+" >= NOW() - INTERVAL '30 days'").Distinct("user_id").Count(&returningUsers30d)
 		signupToPaid := 0.0; if totalUsers>0 { signupToPaid = math.Round(float64(payingUsers)*100/float64(totalUsers)*100)/100 }
 		retention30d := 0.0; if totalUsers>0 { retention30d = math.Round(float64(returningUsers30d)*100/float64(totalUsers)*100)/100 }
+
+		var tvodRev, adsRev float64
+		c.DB.WithContext(ctx).Raw(`SELECT COALESCE(SUM(COALESCE(amount_paid, price, 0)), 0) FROM content_purchases WHERE UPPER(COALESCE(status,'ACTIVE')) IN ('ACTIVE','COMPLETED','PAID','SUCCESS') AND COALESCE(purchased_at, created_at) >= NOW() - INTERVAL '30 days'`).Scan(&tvodRev)
+		svodRev := monthlyRevenue - tvodRev
+		if svodRev < 0 { svodRev = monthlyRevenue }
+		c.DB.WithContext(ctx).Raw(`SELECT COALESCE(SUM(COALESCE(revenue_paise, 0)), 0) / 100.0 FROM ad_events WHERE created_at >= NOW() - INTERVAL '30 days'`).Scan(&adsRev)
 
 		type geoRow struct { Country string `json:"country"`; Users int64 `json:"users"`; Views int64 `json:"views"` }
 		geoRows := make([]geoRow,0)
@@ -7398,7 +7432,7 @@ func adminAnalyticsHandler(c *wire.Container) http.HandlerFunc {
 			"avgCompletionRate": avgCompletion, "concurrentStreams": concurrentStreams,
 			"timeSeriesTrends": map[string]interface{}{"7d":trends7d,"30d":trends30d,"90d":trends90d,"12m":trends12m},
 			"deviceBreakdown": devRows, "topContent": topContent,
-			"revenueAttribution": map[string]interface{}{"monthly": map[string]interface{}{"svod": math.Round(monthlyRevenue*100)/100, "tvod": 0, "ads": 0, "total": math.Round(monthlyRevenue*100)/100}},
+			"revenueAttribution": map[string]interface{}{"monthly": map[string]interface{}{"svod": math.Round(svodRev*100)/100, "tvod": math.Round(tvodRev*100)/100, "ads": math.Round(adsRev*100)/100, "total": math.Round((svodRev+tvodRev+adsRev)*100)/100}},
 			"subscriptionMetrics": map[string]interface{}{"churnRate":churnRate,"cancelled":cancelledSubs,"expired":expiredSubs,"active":activeSubs},
 			"paymentMetrics": map[string]interface{}{"successRate":successRate,"totalCollected":math.Round(totalCollected*100)/100,"successful":successPayments,"failed":failedPayments,"total":totalPayments},
 			"funnelMetrics": map[string]interface{}{"visitors":totalUsers,"registered":totalUsers,"subscribed":activeSubs,"activeViewers":returningUsers30d,"payingUsers":payingUsers,"signupToPaidRate":signupToPaid},
@@ -7613,6 +7647,7 @@ func producerAnalyticsHandler(c *wire.Container) http.HandlerFunc {
 		totalSubmissions = int64(len(rows))
 		watchHours = math.Round(watchHours*100)/100
 
+		whTime := whTimeExpr(c, "")
 		selectedID, _ := strconv.ParseInt(r.URL.Query().Get("contentId"), 10, 64)
 		if selectedID == 0 && len(rows) > 0 { selectedID = rows[0].ID }
 		series := make([]map[string]interface{}, 0)
@@ -7622,9 +7657,9 @@ func producerAnalyticsHandler(c *wire.Container) http.HandlerFunc {
 				start := time.Date(day.Year(),day.Month(),day.Day(),0,0,0,0,time.UTC)
 				end := start.Add(24*time.Hour)
 				var views, uniq, ads int64; var wh float64
-				c.DB.WithContext(ctx).Table("watch_history").Where("content_id=? AND updated_at>=? AND updated_at<?", selectedID, start, end).Count(&views)
-				c.DB.WithContext(ctx).Raw("SELECT COUNT(DISTINCT COALESCE(NULLIF(user_id::text,'0'), NULLIF(profile_id::text,'0'), 'wh-'||id::text)) FROM watch_history WHERE content_id=? AND updated_at>=? AND updated_at<?", selectedID, start, end).Scan(&uniq)
-				c.DB.WithContext(ctx).Raw("SELECT COALESCE(SUM(GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0))),0)/3600.0 FROM watch_history WHERE content_id=? AND updated_at>=? AND updated_at<?", selectedID, start, end).Scan(&wh)
+				c.DB.WithContext(ctx).Table("watch_history").Where("content_id=? AND "+whTime+">=? AND "+whTime+"<?", selectedID, start, end).Count(&views)
+				c.DB.WithContext(ctx).Raw("SELECT COUNT(DISTINCT COALESCE(NULLIF(user_id::text,'0'), NULLIF(profile_id::text,'0'), 'wh-'||id::text)) FROM watch_history WHERE content_id=? AND "+whTime+">=? AND "+whTime+"<?", selectedID, start, end).Scan(&uniq)
+				c.DB.WithContext(ctx).Raw("SELECT COALESCE(SUM(GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0))),0)/3600.0 FROM watch_history WHERE content_id=? AND "+whTime+">=? AND "+whTime+"<?", selectedID, start, end).Scan(&wh)
 				c.DB.WithContext(ctx).Table("ad_events").Where("content_id=? AND created_at>=? AND created_at<?", selectedID, start, end).Count(&ads)
 				series = append(series, map[string]interface{}{"label": start.Format("02 Jan"), "views": views, "uniqueViews": uniq, "watchHours": math.Round(wh*100)/100, "adsRun": ads})
 			}
