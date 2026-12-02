@@ -1,4 +1,14 @@
-import crypto from 'crypto';
+function generateEventId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID().replace(/-/g, '');
+  }
+  const hex = '0123456789abcdef';
+  let out = '';
+  for (let i = 0; i < 32; i++) {
+    out += hex[Math.floor(Math.random() * 16)];
+  }
+  return out;
+}
 
 function parseDsn(raw: string): { publicKey: string; envelopeUrl: string } | null {
   try {
@@ -27,7 +37,7 @@ export async function captureServerException(
   if (!parsed) return;
 
   const errorObj = err instanceof Error ? err : new Error(String(err || 'Server error'));
-  const eventId = crypto.randomBytes(16).toString('hex');
+  const eventId = generateEventId();
   const environment =
     process.env.SENTRY_ENVIRONMENT?.trim() ||
     process.env.NEXT_PUBLIC_SENTRY_ENVIRONMENT?.trim() ||
