@@ -1127,6 +1127,40 @@ func resolveUserProfileID(c *wire.Container, ctx context.Context, uid int64) int
 	return pid
 }
 
+var viewFlusherOnce sync.Once
+
+func startViewCountFlusher(c *wire.Container) {
+	if c == nil || c.DB == nil || c.Redis == nil {
+		return
+	}
+	viewFlusherOnce.Do(func() {
+		go func() {
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for range ticker.C {
+				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				drained, err := c.Redis.HGetAllAndDel(ctx, "views:buffer")
+				if err != nil || len(drained) == 0 {
+					cancel()
+					continue
+				}
+				for idStr, deltaStr := range drained {
+					cid, err1 := strconv.ParseInt(idStr, 10, 64)
+					delta, err2 := strconv.ParseInt(deltaStr, 10, 64)
+					if err1 != nil || err2 != nil || cid <= 0 || delta <= 0 {
+						continue
+					}
+					if err := c.DB.WithContext(ctx).Exec("UPDATE contents SET view_count = COALESCE(view_count, 0) + ? WHERE id = ?", delta, cid).Error; err != nil {
+						// Re-buffer on transient DB error so zero views are lost
+						_, _ = c.Redis.HIncrBy(ctx, "views:buffer", idStr, delta)
+					}
+				}
+				cancel()
+			}
+		}()
+	})
+}
+
 func incrementContentViewDeduped(c *wire.Container, ctx context.Context, r *http.Request, contentID, uid int64, deviceID string) bool {
 	if contentID <= 0 || c == nil || c.DB == nil {
 		return false
@@ -1139,19 +1173,22 @@ func incrementContentViewDeduped(c *wire.Container, ctx context.Context, r *http
 	} else {
 		viewerKey = "ip:" + clientIPFromRequest(r)
 	}
-	shouldCount := true
 	if c.Redis != nil {
 		dedupKey := fmt.Sprintf("view:dedup:%d:%s", contentID, viewerKey)
-		if _, exists := c.Redis.Get(ctx, dedupKey); exists {
-			shouldCount = false
-		} else {
-			_ = c.Redis.Set(ctx, dedupKey, "1", 15*time.Minute)
+		ok, err := c.Redis.SetNX(ctx, dedupKey, "1", 15*time.Minute)
+		if err == nil {
+			if !ok {
+				return false
+			}
+			// Buffer atomically in Redis hash; flushed to PostgreSQL every 5s via Lua HGetAllAndDel
+			if _, herr := c.Redis.HIncrBy(ctx, "views:buffer", strconv.FormatInt(contentID, 10), 1); herr == nil {
+				return true
+			}
 		}
 	}
-	if shouldCount {
-		_ = c.DB.WithContext(ctx).Exec("UPDATE contents SET view_count = COALESCE(view_count, 0) + 1 WHERE id = ?", contentID).Error
-	}
-	return shouldCount
+	// Fallback to direct atomic PostgreSQL increment if Redis is temporarily unreachable
+	_ = c.DB.WithContext(ctx).Exec("UPDATE contents SET view_count = COALESCE(view_count, 0) + 1 WHERE id = ?", contentID).Error
+	return true
 }
 
 func upsertWatchHistory(c *wire.Container, ctx context.Context, uid, contentID, episodeID, posSecs, durSecs int64) {
@@ -1607,6 +1644,7 @@ func userProfileHandler(c *wire.Container) http.HandlerFunc {
 }
 
 func RegisterAll(c *wire.Container) *http.ServeMux {
+	startViewCountFlusher(c)
 	// Wire container-aware handlers (replace compat stubs)
 	authSendOtp = makeAuthSendOtp(c)
 	authVerifyOtp = makeAuthVerifyOtp(c)

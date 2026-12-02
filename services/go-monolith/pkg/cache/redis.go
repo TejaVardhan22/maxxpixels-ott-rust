@@ -69,6 +69,48 @@ func (s *Store) Del(ctx context.Context, keys ...string) error {
 	return s.client.Del(ctx, keys...).Err()
 }
 
+// SetNX atomically sets key with TTL only if it does not already exist.
+func (s *Store) SetNX(ctx context.Context, key string, value any, ttl time.Duration) (bool, error) {
+	if s == nil || s.client == nil {
+		return false, errors.New("redis unavailable")
+	}
+	return s.client.SetNX(ctx, key, value, ttl).Result()
+}
+
+// HIncrBy atomically increments a hash field by incr.
+func (s *Store) HIncrBy(ctx context.Context, key, field string, incr int64) (int64, error) {
+	if s == nil || s.client == nil {
+		return 0, errors.New("redis unavailable")
+	}
+	return s.client.HIncrBy(ctx, key, field, incr).Result()
+}
+
+var hgetAllAndDelScript = redis.NewScript(`
+local vals = redis.call('HGETALL', KEYS[1])
+if #vals > 0 then
+  redis.call('DEL', KEYS[1])
+end
+return vals
+`)
+
+// HGetAllAndDel atomically reads all fields of a hash and deletes the key in a single Lua script.
+func (s *Store) HGetAllAndDel(ctx context.Context, key string) (map[string]string, error) {
+	if s == nil || s.client == nil {
+		return nil, errors.New("redis unavailable")
+	}
+	raw, err := hgetAllAndDelScript.Run(ctx, s.client, []string{key}).Slice()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(raw)/2)
+	for i := 0; i+1 < len(raw); i += 2 {
+		k := fmt.Sprintf("%v", raw[i])
+		v := fmt.Sprintf("%v", raw[i+1])
+		out[k] = v
+	}
+	return out, nil
+}
+
 // GetOrLoadJSON prevents cache stampedes under high concurrency using singleflight.
 func GetOrLoadJSON[T any](ctx context.Context, s *Store, key string, ttl time.Duration, loader func(context.Context) (T, error)) (T, error) {
 	var zero T
