@@ -7093,34 +7093,67 @@ func adminSecurityAuditLogsHandler(c *wire.Container) http.HandlerFunc {
 }
 
 func getCurrentSettings(c *wire.Container) map[string]interface{} {
+	cols := getTableColumns(c, "system_settings")
 	rows := make([]map[string]interface{}, 0)
-	c.DB.Table("system_settings").Order("key ASC").Find(&rows)
+	keyCol, valCol := "setting_key", "setting_value"
+	if !cols["setting_key"] && cols["key"] {
+		keyCol, valCol = "key", "value"
+	}
+	c.DB.Table("system_settings").Select(keyCol + " as k, " + valCol + " as v").Order(keyCol + " ASC").Find(&rows)
 	settings := map[string]interface{}{}
 	for _, row := range rows {
-		k, _ := row["key"].(string)
+		k, _ := firstNonNil(row["k"], row["setting_key"], row["key"]).(string)
+		k = strings.TrimSpace(k)
 		if k == "" { continue }
-		settings[k] = row["value"]
+		settings[k] = firstNonNil(row["v"], row["setting_value"], row["value"])
 	}
 	return settings
 }
 
 func upsertSettings(c *wire.Container, payload map[string]interface{}) (int, error) {
+	cols := getTableColumns(c, "system_settings")
+	keyCol, valCol := "setting_key", "setting_value"
+	if !cols["setting_key"] && cols["key"] {
+		keyCol, valCol = "key", "value"
+	}
 	count := 0
 	now := time.Now().UTC()
 	for k, v := range payload {
+		k = strings.TrimSpace(k)
 		if k == "" { continue }
 		val := fmt.Sprintf("%v", v)
 		isPublic := strings.HasPrefix(k, "admob_") || strings.HasPrefix(k, "maintenance") || k == "appName" || k == "logoUrl" || k == "darkLogoUrl" || k == "supportEmail" || k == "supportPhone" || k == "websiteUrl"
 		var existing int64
-		c.DB.Table("system_settings").Where("key = ?", k).Count(&existing)
-		row := map[string]interface{}{"key": k, "value": val, "updated_at": now, "is_public": isPublic, "is_secret": false}
+		c.DB.Table("system_settings").Where(keyCol+" = ?", k).Count(&existing)
+		row := map[string]interface{}{
+			keyCol:       k,
+			valCol:       val,
+			"updated_at": now,
+			"is_public":  isPublic,
+			"is_secret":  false,
+		}
 		if existing > 0 {
-			c.DB.Table("system_settings").Where("key = ?", k).Updates(row)
+			clean := filterToTableColumns(c, "system_settings", row)
+			delete(clean, keyCol)
+			if err := c.DB.Table("system_settings").Where(keyCol+" = ?", k).Updates(clean).Error; err == nil {
+				count++
+			}
 		} else {
 			row["created_at"] = now
-			c.DB.Table("system_settings").Create(&row)
+			clean := filterToTableColumns(c, "system_settings", row)
+			if err := c.DB.Table("system_settings").Create(clean).Error; err == nil {
+				count++
+			}
 		}
-		count++
+	}
+	// Invalidate cached public settings responses in Redis so Admin changes take effect immediately
+	if count > 0 && c.Redis != nil && c.Redis.Client() != nil {
+		ctx := context.Background()
+		for _, pattern := range []string{"*settings*", "*SETTINGS*"} {
+			if keys, err := c.Redis.Client().Keys(ctx, pattern).Result(); err == nil && len(keys) > 0 {
+				_ = c.Redis.Del(ctx, keys...)
+			}
+		}
 	}
 	return count, nil
 }
