@@ -58,20 +58,46 @@ const getUser = () => {
   }
 };
 
+const isUploadedAssetUrl = (raw: unknown): boolean => {
+  const v = String(raw || "").trim();
+  if (!v) return false;
+  const lower = v.toLowerCase();
+  // Ignore broken legacy seed placeholders so real uploaded URLs win
+  if (
+    lower === "assets/logo.png" ||
+    lower === "/assets/logo.png" ||
+    lower === "/branding/favicon.ico" ||
+    lower === "branding/favicon.ico"
+  ) {
+    return false;
+  }
+  return (
+    lower.startsWith("http://") ||
+    lower.startsWith("https://") ||
+    lower.startsWith("data:") ||
+    lower.startsWith("/api/")
+  );
+};
+
+const pickAssetUrl = (candidates: unknown[]): string => {
+  for (const c of candidates) {
+    if (isUploadedAssetUrl(c)) return String(c).trim();
+  }
+  return "";
+};
+
 const extractBranding = (res: any) => {
   const s = res?.settings && typeof res.settings === "object" ? res.settings : res || {};
-  const logo = String(
-    s.darkLogoUrl ||
-      s.dark_logo_url ||
-      s.logoUrl ||
-      s.logo_url ||
-      s.app_logo ||
-      res?.darkLogoUrl ||
-      res?.dark_logo_url ||
-      res?.logoUrl ||
-      res?.logo_url ||
-      ""
-  ).trim();
+  const logo = pickAssetUrl([
+    s.logoUrl,
+    s.darkLogoUrl,
+    res?.logoUrl,
+    res?.darkLogoUrl,
+    s.logo_url,
+    s.dark_logo_url,
+    s.APP_LOGO_URL,
+    s.app_logo,
+  ]);
   const name = String(
     s.appShortName ||
       s.app_short_name ||
@@ -81,14 +107,14 @@ const extractBranding = (res: any) => {
       res?.appName ||
       "MaxxPixels"
   ).trim();
-  const favicon = String(
-    s.faviconUrl ||
-      s.favicon_url ||
-      res?.faviconUrl ||
-      res?.favicon_url ||
-      logo ||
-      ""
-  ).trim();
+  // Prefer an actually uploaded favicon; otherwise fall back to the uploaded logo
+  const favicon = pickAssetUrl([
+    s.faviconUrl,
+    s.favicon_url,
+    res?.faviconUrl,
+    res?.favicon_url,
+    logo,
+  ]);
   return { logo, name, favicon };
 };
 
