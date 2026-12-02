@@ -16,7 +16,14 @@ export default function ProducerDashboardPage() {
   const [data, setData] = useState<any>(null);
   const [selectedContentId, setSelectedContentId] = useState<number | undefined>(undefined);
 
+  const isProducerHost = typeof window !== "undefined" && window.location.hostname.toLowerCase().startsWith("producer.");
+  const loginPath = isProducerHost ? "/login" : "/producer/login";
+
   const load = async (contentId?: number) => {
+    if (!localStorage.getItem(TOKEN_KEY)) {
+      navigate(loginPath, { replace: true });
+      return;
+    }
     setLoading(true);
     try {
       const qs = contentId ? `?contentId=${contentId}` : "";
@@ -41,7 +48,7 @@ export default function ProducerDashboardPage() {
   const logout = () => {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
-    navigate("/producer/login", { replace: true });
+    navigate(loginPath, { replace: true });
   };
 
   const summary = data?.summary || {};

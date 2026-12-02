@@ -48,7 +48,8 @@ export const ProducerLoginPage: React.FC = () => {
         localStorage.setItem(USER_KEY, JSON.stringify({ email, name: email.split("@")[0] }));
       }
       message.success("Welcome to Producer Studio!");
-      navigate("/producer/dashboard", { replace: true });
+      const isProducerHost = typeof window !== "undefined" && window.location.hostname.toLowerCase().startsWith("producer.");
+      navigate(isProducerHost ? "/dashboard" : "/producer/dashboard", { replace: true });
     } catch (err: any) {
       message.error(err?.message || "Invalid email or password");
     } finally {

@@ -230,6 +230,17 @@ function App() {
               }}
             >
               <Routes>
+                {typeof window !== "undefined" && window.location.hostname.toLowerCase().startsWith("producer.") ? (
+                  <>
+                    <Route index element={<Navigate to="/login" replace />} />
+                    <Route path="/login" element={<ProducerLoginPage />} />
+                    <Route path="/dashboard" element={<ProducerDashboardPage />} />
+                    <Route path="/producer/login" element={<ProducerLoginPage />} />
+                    <Route path="/producer/dashboard" element={<ProducerDashboardPage />} />
+                    <Route path="*" element={<Navigate to="/login" replace />} />
+                  </>
+                ) : (
+                  <>
                 <Route path="/login" element={<LoginPage />} />
                 <Route path="/producer/login" element={<ProducerLoginPage />} />
                 <Route path="/producer/dashboard" element={<ProducerDashboardPage />} />
@@ -292,6 +303,8 @@ function App() {
                   <Route path="admin/settings" element={<SystemSettingsPage />} />
                 </Route>
                 <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
+                  </>
+                )}
               </Routes>
               <RefineKbar />
               <UnsavedChangesNotifier />

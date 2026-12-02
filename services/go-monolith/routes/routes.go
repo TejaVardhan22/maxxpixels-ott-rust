@@ -3695,7 +3695,12 @@ func adminProducersHandler(c *wire.Container) http.HandlerFunc {
 				}
 				// best-effort email (async)
 				if email != "" {
-					loginURL := strings.TrimRight(c.Cfg.PublicBaseURL, "/") + "/producer/login"
+					loginURL := strings.TrimRight(strings.TrimSpace(os.Getenv("PRODUCER_PORTAL_URL")), "/")
+					if loginURL == "" {
+						loginURL = "https://producer.maxxpixels.com/login"
+					} else if !strings.HasSuffix(loginURL, "/login") {
+						loginURL += "/login"
+					}
 					subj, msg := notification.ProducerPasswordResetEmail(email, newPw, loginURL)
 					go func(to, subject, body string) {
 						bg, cancel := context.WithTimeout(context.Background(), 30*time.Second); defer cancel()
@@ -3841,7 +3846,12 @@ func adminProducersHandler(c *wire.Container) http.HandlerFunc {
 				payload, _ := json.Marshal(map[string]interface{}{"event":"producer.onboarded","producerId":existingID,"userId":userID,"email":email,"studioName":studioName,"ts":time.Now().UTC()})
 				go func() { _ = c.Kafka.Publish(context.Background(), "producer.onboarded", fmt.Sprint(existingID), payload) }()
 			}
-			loginURL := strings.TrimRight(c.Cfg.PublicBaseURL, "/") + "/producer/login"
+			loginURL := strings.TrimRight(strings.TrimSpace(os.Getenv("PRODUCER_PORTAL_URL")), "/")
+			if loginURL == "" {
+				loginURL = "https://producer.maxxpixels.com/login"
+			} else if !strings.HasSuffix(loginURL, "/login") {
+				loginURL += "/login"
+			}
 			subj, emailBody := notification.ProducerOnboardEmail(studioName, email, rawPw, loginURL)
 			go func(to, subject, body string) {
 				bg, cancel := context.WithTimeout(context.Background(), 30*time.Second); defer cancel()
