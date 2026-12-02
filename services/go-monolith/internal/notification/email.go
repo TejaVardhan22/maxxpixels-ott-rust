@@ -30,6 +30,9 @@ func (e *EmailSender) Send(ctx context.Context, to, subject, body string) error 
 	if !e.Enabled() { return fmt.Errorf("email not configured") }
 	to = strings.TrimSpace(to)
 	if to == "" { return fmt.Errorf("recipient required") }
+	if strings.HasSuffix(strings.ToLower(to), "@studio.maxxpixels.com") {
+		return fmt.Errorf("skipped non-routable studio address: %s", to)
+	}
 
 	from := e.from
 	if e.fromName != "" { from = fmt.Sprintf("%s <%s>", e.fromName, e.from) }
