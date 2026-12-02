@@ -118,10 +118,10 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
       const res = await apiPost<any>(`/admin/producers/${r.id}/reset-password`, {});
       const email = res?.email || r.email || "";
       const newPassword = res?.newPassword || "";
-      message.success(`Password reset for ${email || "producer"}`);
       if (newPassword) {
+        copyProducerLoginDetails(email, newPassword);
         Modal.info({
-          title: "Producer Password Reset",
+          title: "Producer Password Reset (Copied!)",
           width: 480,
           content: (
             <Space direction="vertical" size={8} style={{ width: "100%", marginTop: 8 }}>
@@ -139,6 +139,8 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
             </Space>
           ),
         });
+      } else {
+        message.success(`Password reset for ${email || "producer"}`);
       }
     } catch (e: any) {
       message.error(e?.message || "Failed to reset password");
@@ -182,11 +184,11 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
       extra={
         viewProducer && (
           <Space>
-            <Button size="small" icon={<CopyOutlined />} onClick={() => copyProducerLoginDetails(viewProducer.email)}>
-              Copy Login Info
+            <Button size="small" icon={<CopyOutlined />} onClick={() => copyProducerLoginDetails(viewProducer.email)} title="Existing passwords are encrypted; use Reset PW & Copy to include a password">
+              Copy URL & Email
             </Button>
             <Button size="small" type="primary" icon={<KeyOutlined />} onClick={() => resetProducerPassword(viewProducer)}>
-              Reset PW
+              Reset PW & Copy
             </Button>
           </Space>
         )

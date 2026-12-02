@@ -54,8 +54,11 @@ export const ProducerDetailPage: React.FC = () => {
       const res = await apiPost<any>(`/admin/producers/${id}/reset-password`, {});
       const email = res?.email || producer?.email || "";
       const newPassword = res?.newPassword || "";
+      if (newPassword) {
+        copyProducerLoginDetails(email, newPassword);
+      }
       Modal.info({
-        title: "Producer Password Reset",
+        title: "Producer Password Reset (Copied!)",
         width: 480,
         content: (
           <Space direction="vertical" size={8} style={{ width: "100%", marginTop: 8 }}>
@@ -85,8 +88,8 @@ export const ProducerDetailPage: React.FC = () => {
       <Space style={{ marginBottom: 16 }}>
         <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/admin/producers")}>Back to Producers</Button>
         <Button icon={<ReloadOutlined />} onClick={load}>Refresh</Button>
-        <Button icon={<CopyOutlined />} disabled={!producer?.email} onClick={() => copyProducerLoginDetails(producer?.email)}>Copy Login Info</Button>
-        <Button type="primary" icon={<KeyOutlined />} onClick={resetPassword}>Reset Password</Button>
+        <Button icon={<CopyOutlined />} disabled={!producer?.email} onClick={() => copyProducerLoginDetails(producer?.email)} title="Existing passwords are encrypted; use Reset PW & Copy to include a password">Copy URL & Email</Button>
+        <Button type="primary" icon={<KeyOutlined />} onClick={resetPassword}>Reset PW & Copy Details</Button>
       </Space>
       <Spin spinning={loading}>
         <Card title={`Producer: ${producer?.companyName || producer?.name || producer?.fullName || id || ""}`} style={{ marginBottom: 16 }}>

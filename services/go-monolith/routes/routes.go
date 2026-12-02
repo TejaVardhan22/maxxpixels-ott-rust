@@ -4535,9 +4535,16 @@ func adminProducersHandler(c *wire.Container) http.HandlerFunc {
 				c.DB.WithContext(ctx).Table("producer_profiles").Where("id = ?", id).Select("user_id").Scan(&userID)
 				var email string
 				c.DB.WithContext(ctx).Table("producer_profiles").Where("id = ?", id).Select("email").Scan(&email)
+				if userID == 0 && email == "" {
+					c.DB.WithContext(ctx).Table("users").Where("id = ?", id).Select("id").Scan(&userID)
+					c.DB.WithContext(ctx).Table("users").Where("id = ?", id).Select("email").Scan(&email)
+				}
 				if userID > 0 {
 					c.DB.WithContext(ctx).Exec("UPDATE users SET password_hash=?, updated_at=NOW() WHERE id=?", string(hash), userID)
 					c.DB.Exec("DELETE FROM refresh_tokens WHERE user_id=?", userID)
+					if email == "" {
+						c.DB.WithContext(ctx).Table("users").Where("id = ?", userID).Select("email").Scan(&email)
+					}
 				} else if email != "" {
 					c.DB.WithContext(ctx).Exec("UPDATE users SET password_hash=?, updated_at=NOW() WHERE email=?", string(hash), email)
 				}
