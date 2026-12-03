@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 import { getUserToken } from '@ott/shared';
+import { getWebDeviceId } from '@/lib/device';
 
 /**
  * Sends playback telemetry to the Rust API.
@@ -107,8 +108,11 @@ export function usePlaybackTracking({
       const currentEpisodeId = episodeIdRef.current;
       const pos = Math.max(0, Math.floor(positionRef.current));
       const dur = Math.max(0, Math.floor(durationRef.current));
+      const deviceId = getWebDeviceId();
       return {
         sessionToken,
+        deviceId,
+        device_id: deviceId,
         contentId: currentContentId && currentContentId > 0 ? currentContentId : undefined,
         episodeId: currentEpisodeId && currentEpisodeId > 0 ? currentEpisodeId : undefined,
         positionSeconds: pos,

@@ -32,7 +32,7 @@ func (h *BannerHandler) ListBanners(w http.ResponseWriter, r *http.Request) {
 
 	banners, err := h.bannerService.ListBanners(r.Context(), activeOnly, platform)
 	if err != nil {
-		http.Error(w, err.Error(), 500)
+		writeHandlerError(w, http.StatusInternalServerError, err)
 		return
 	}
 
@@ -96,7 +96,7 @@ func (h *BannerHandler) CreateBanner(w http.ResponseWriter, r *http.Request) {
 
 	id, err := h.bannerService.CreateBanner(r.Context(), b)
 	if err != nil {
-		http.Error(w, err.Error(), 500)
+		writeHandlerError(w, http.StatusInternalServerError, err)
 		return
 	}
 
@@ -154,7 +154,7 @@ func (h *BannerHandler) UpdateBanner(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.bannerService.UpdateBanner(r.Context(), b); err != nil {
-		http.Error(w, err.Error(), 500)
+		writeHandlerError(w, http.StatusInternalServerError, err)
 		return
 	}
 
@@ -184,7 +184,7 @@ func (h *BannerHandler) DeleteBanner(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.bannerService.DeleteBanner(r.Context(), id); err != nil {
-		http.Error(w, err.Error(), 500)
+		writeHandlerError(w, http.StatusInternalServerError, err)
 		return
 	}
 

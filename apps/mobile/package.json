@@ -25,6 +25,7 @@
     "lucide-react-native": "^1.34.0",
     "react": "19.2.3",
     "react-native": "0.87.1",
+    "react-native-device-info": "^15.0.2",
     "react-native-google-mobile-ads": "^17.3.0",
     "react-native-image-picker": "^8.2.1",
     "react-native-razorpay": "^3.0.0",

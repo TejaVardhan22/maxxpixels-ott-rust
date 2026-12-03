@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
@@ -102,6 +103,85 @@ func (r *playbackGormRepo) UpdatePlaybackSession(ctx context.Context, sessionTok
 	var contentID int64
 	r.db.WithContext(ctx).Table("playback_sessions").Select("content_id").Where("session_id = ? OR session_token = ?", sessionTok, sessionTok).Limit(1).Scan(&contentID)
 	return contentID, nil
+}
+
+func (r *playbackGormRepo) GetUserActivePlanLimits(ctx context.Context, userID int64) repositories.DevicePlanLimits {
+	var plan repositories.DevicePlanLimits
+	if r.db != nil && userID > 0 {
+		r.db.WithContext(ctx).Raw(`
+			SELECT COALESCE(p.name,'Free') as name,
+			       COALESCE(p.max_devices,5) as max_devices,
+			       COALESCE(p.max_concurrent_streams,2) as max_concurrent_streams,
+			       COALESCE(p.max_profiles,5) as max_profiles,
+			       COALESCE(p.max_resolution,'HD') as max_resolution
+			FROM subscriptions s JOIN plans p ON p.id=s.plan_id
+			WHERE s.user_id=? AND `+r.schema.SubActiveWhere("s")+`
+			ORDER BY s.id DESC LIMIT 1
+		`, userID).Scan(&plan)
+	}
+	if plan.MaxDevices <= 0 {
+		plan.Name = "Free"
+		plan.MaxDevices = 1
+		plan.MaxConcurrentStreams = 1
+		plan.MaxProfiles = 1
+		plan.MaxResolution = "HD"
+	}
+	if plan.MaxConcurrentStreams <= 0 {
+		plan.MaxConcurrentStreams = 1
+	}
+	return plan
+}
+
+func (r *playbackGormRepo) IsUserDeviceRevoked(ctx context.Context, userID int64, deviceID string) bool {
+	if r.db == nil || userID <= 0 || strings.TrimSpace(deviceID) == "" {
+		return false
+	}
+	var cnt int64
+	r.db.WithContext(ctx).Table("devices").
+		Where("user_id = ? AND device_id = ? AND is_active = false", userID, strings.TrimSpace(deviceID)).
+		Count(&cnt)
+	return cnt > 0
+}
+
+func (r *playbackGormRepo) CountActivePlaybackSessions(ctx context.Context, userID int64, excludeDeviceID string, staleWindow time.Duration) (int64, error) {
+	if r.db == nil || userID <= 0 {
+		return 0, nil
+	}
+	cutoff := time.Now().UTC().Add(-staleWindow)
+	q := r.db.WithContext(ctx).Table("playback_sessions").
+		Where("user_id = ? AND UPPER(COALESCE(status,'')) = 'ACTIVE' AND COALESCE(is_active, true) = true AND COALESCE(last_heartbeat, last_heartbeat_at, started_at) >= ?", userID, cutoff)
+	if ex := strings.TrimSpace(excludeDeviceID); ex != "" {
+		q = q.Where("COALESCE(device_id,'') <> ?", ex)
+	}
+	var cnt int64
+	err := q.Count(&cnt).Error
+	return cnt, err
+}
+
+func (r *playbackGormRepo) DeactivateDevicePlaybackSessions(ctx context.Context, userID int64, deviceID string, now time.Time) error {
+	if r.db == nil || userID <= 0 || strings.TrimSpace(deviceID) == "" {
+		return nil
+	}
+	return r.db.WithContext(ctx).Table("playback_sessions").
+		Where("user_id = ? AND device_id = ? AND UPPER(COALESCE(status,'')) = 'ACTIVE'", userID, strings.TrimSpace(deviceID)).
+		Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error
+}
+
+func (r *playbackGormRepo) GetPlaybackSessionMeta(ctx context.Context, sessionTok string) (userID int64, deviceID string, isActive bool) {
+	if r.db == nil || strings.TrimSpace(sessionTok) == "" {
+		return 0, "", false
+	}
+	var row struct {
+		UserID   int64
+		DeviceID string
+		IsActive bool
+		Status   string
+	}
+	r.db.WithContext(ctx).Table("playback_sessions").
+		Select("user_id, COALESCE(device_id,'') as device_id, COALESCE(is_active, true) as is_active, UPPER(COALESCE(status,'')) as status").
+		Where("session_id = ? OR session_token = ?", sessionTok, sessionTok).
+		Limit(1).Scan(&row)
+	return row.UserID, strings.TrimSpace(row.DeviceID), row.IsActive && row.Status != "STOPPED"
 }
 
 func (r *playbackGormRepo) GetWatchHistoryResumePosition(ctx context.Context, userID, contentID int64) int64 {

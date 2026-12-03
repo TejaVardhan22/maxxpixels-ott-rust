@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -28,26 +29,64 @@ func WriteStatusJSON(w http.ResponseWriter, status int, payload interface{}) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-// WriteErrorJSON writes a standardized JSON error payload.
+// WriteErrorJSON writes a standardized, sanitized JSON error payload.
 func WriteErrorJSON(w http.ResponseWriter, status int, msg string) {
-	WriteStatusJSON(w, status, map[string]interface{}{
-		"error":   msg,
-		"message": msg,
+	safeMsg := httpx.SanitizePublicError(status, msg)
+	body := map[string]interface{}{
+		"error":   safeMsg,
+		"message": safeMsg,
 		"status":  status,
-	})
+	}
+	if status >= http.StatusInternalServerError {
+		ref := httpx.NewErrorRef()
+		body["referenceId"] = ref
+		slog.Error("http error response", "status", status, "ref", ref, "raw", msg)
+	}
+	WriteStatusJSON(w, status, body)
 }
 
-// WriteServiceError maps a service-layer error cleanly to HTTP response.
+// WriteServiceError maps a service-layer error cleanly to HTTP response without exposing technical internals.
 func WriteServiceError(w http.ResponseWriter, err error) {
 	status, msg, payload := service.ExtractServiceError(err)
-	if status >= http.StatusInternalServerError && err != nil {
-		httpx.AttachError(w, err)
+	ref := ""
+	if status >= http.StatusInternalServerError {
+		ref = httpx.NewErrorRef()
+		if err != nil {
+			httpx.AttachError(w, err)
+		}
+		slog.Error("service internal error", "status", status, "ref", ref, "err", err)
 	}
+	safeMsg := httpx.SanitizePublicError(status, msg)
 	if payload != nil {
-		WriteStatusJSON(w, status, payload)
+		cleanPayload := make(map[string]interface{}, len(payload)+2)
+		for k, v := range payload {
+			cleanPayload[k] = v
+		}
+		if rawErrStr, ok := cleanPayload["error"].(string); ok {
+			cleanPayload["error"] = httpx.SanitizePublicError(status, rawErrStr)
+		} else if status >= http.StatusInternalServerError {
+			cleanPayload["error"] = safeMsg
+		}
+		if rawMsgStr, ok := cleanPayload["message"].(string); ok {
+			cleanPayload["message"] = httpx.SanitizePublicError(status, rawMsgStr)
+		} else if status >= http.StatusInternalServerError {
+			cleanPayload["message"] = safeMsg
+		}
+		if ref != "" {
+			cleanPayload["referenceId"] = ref
+		}
+		WriteStatusJSON(w, status, cleanPayload)
 		return
 	}
-	WriteErrorJSON(w, status, msg)
+	body := map[string]interface{}{
+		"error":   safeMsg,
+		"message": safeMsg,
+		"status":  status,
+	}
+	if ref != "" {
+		body["referenceId"] = ref
+	}
+	WriteStatusJSON(w, status, body)
 }
 
 // DecodeJSONMap decodes a JSON request body into a map (returning empty map if body is empty when allowEmpty is true).

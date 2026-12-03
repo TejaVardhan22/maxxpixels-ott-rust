@@ -1,16 +1,45 @@
 package handler
 
 import (
-	"fmt"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 
-	"github.com/maxxpixels/go-monolith/pkg/models"
 	"github.com/maxxpixels/go-monolith/internal/service"
+	"github.com/maxxpixels/go-monolith/pkg/httpx"
+	"github.com/maxxpixels/go-monolith/pkg/models"
 )
+
+func writeHandlerError(w http.ResponseWriter, status int, err error) {
+	rawMsg := ""
+	if err != nil {
+		rawMsg = err.Error()
+	}
+	ref := ""
+	if status >= http.StatusInternalServerError {
+		ref = httpx.NewErrorRef()
+		if err != nil {
+			httpx.AttachError(w, err)
+		}
+		slog.Error("handler internal error", "status", status, "ref", ref, "err", err)
+	}
+	safeMsg := httpx.SanitizePublicError(status, rawMsg)
+	body := map[string]interface{}{
+		"error":   safeMsg,
+		"message": safeMsg,
+		"status":  status,
+	}
+	if ref != "" {
+		body["referenceId"] = ref
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
 
 // ============================================================
 // Series Handlers
@@ -28,7 +57,7 @@ func (h *SeriesHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var s models.Series
 	if err := json.NewDecoder(r.Body).Decode(&s); err != nil { http.Error(w, "invalid JSON", 400); return }
 	id, err := h.seriesService.Create(r.Context(), &s)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json"); w.WriteHeader(201)
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "created"})
 }
@@ -51,7 +80,7 @@ func (h *SeriesHandler) List(w http.ResponseWriter, r *http.Request) {
 	if page == 0 { page = 1 }
 	if size == 0 { size = 20 }
 	items, total, err := h.seriesService.List(r.Context(), page, size)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	out := make([]map[string]interface{}, len(items))
 	for i, s := range items {
 		out[i] = map[string]interface{}{"id": s.ID, "content_id": s.ContentID, "total_seasons": s.TotalSeasons, "total_episodes": s.TotalEpisodes, "is_ongoing": s.IsOngoing}
@@ -82,7 +111,7 @@ func (h *DeviceHandler) Register(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "invalid JSON", 400); return }
 	dev, err := h.deviceService.Register(r.Context(), req.UserID, &req.DeviceID, &req.DeviceType, &req.AppVersion, &req.FcmToken)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json"); w.WriteHeader(201)
 	json.NewEncoder(w).Encode(dev)
 }
@@ -93,7 +122,7 @@ func (h *DeviceHandler) ListByUser(w http.ResponseWriter, r *http.Request) {
 	userID, err := strconv.ParseInt(userIDStr, 10, 64)
 	if err != nil { http.Error(w, "invalid user_id", 400); return }
 	devices, err := h.deviceService.ListByUser(r.Context(), userID)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"devices": devices})
 }
@@ -103,7 +132,7 @@ func (h *DeviceHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	idStr := r.URL.Query().Get("id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil { http.Error(w, "invalid id", 400); return }
-	if err := h.deviceService.Revoke(r.Context(), id); err != nil { http.Error(w, err.Error(), 500); return }
+	if err := h.deviceService.Revoke(r.Context(), id); err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "revoked"})
 }
@@ -129,7 +158,7 @@ func (h *ProfileV2Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "invalid JSON", 400); return }
 	p, err := h.profileService.Create(r.Context(), req.UserID, req.Name, &req.AvatarURL, req.IsKids)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json"); w.WriteHeader(201)
 	json.NewEncoder(w).Encode(p)
 }
@@ -140,7 +169,7 @@ func (h *ProfileV2Handler) ListByUser(w http.ResponseWriter, r *http.Request) {
 	userID, err := strconv.ParseInt(userIDStr, 10, 64)
 	if err != nil { http.Error(w, "invalid user_id", 400); return }
 	profiles, err := h.profileService.ListByUser(r.Context(), userID)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"profiles": profiles})
 }
@@ -161,7 +190,7 @@ func (h *SubscriptionV2Handler) Create(w http.ResponseWriter, r *http.Request) {
 	var s models.Subscription
 	if err := json.NewDecoder(r.Body).Decode(&s); err != nil { http.Error(w, "invalid JSON", 400); return }
 	id, err := h.subscriptionService.Create(r.Context(), &s)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json"); w.WriteHeader(201)
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "created"})
 }
@@ -182,7 +211,7 @@ func (h *SubscriptionV2Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 	idStr := r.URL.Query().Get("id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil { http.Error(w, "invalid id", 400); return }
-	if err := h.subscriptionService.Cancel(r.Context(), id); err != nil { http.Error(w, err.Error(), 500); return }
+	if err := h.subscriptionService.Cancel(r.Context(), id); err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "cancelled"})
 }
@@ -204,7 +233,7 @@ func (h *CouponV2Handler) Validate(w http.ResponseWriter, r *http.Request) {
 	amountStr := r.URL.Query().Get("amount")
 	amount, _ := strconv.ParseFloat(amountStr, 64)
 	c, err := h.couponService.Validate(r.Context(), code, amount)
-	if err != nil { http.Error(w, err.Error(), 400); return }
+	if err != nil { writeHandlerError(w, 400, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"code": c.Code, "discount_type": c.DiscountType, "discount_value": c.DiscountValue,
@@ -228,7 +257,7 @@ func (h *TVODHandler) List(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet { http.Error(w, "method not allowed", 405); return }
 	activeOnly := r.URL.Query().Get("active") != "false"
 	products, err := h.tvodService.List(r.Context(), activeOnly)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	out := make([]map[string]interface{}, len(products))
 	for i, p := range products {
 		out[i] = map[string]interface{}{"id": p.ID, "content_id": p.ContentID, "title": p.Title, "price": p.Price, "currency": p.Currency, "validity_hours": p.ValidityHours}
@@ -264,7 +293,7 @@ func (h *ContentPurchaseHandler) Create(w http.ResponseWriter, r *http.Request) 
 	var cp models.ContentPurchase
 	if err := json.NewDecoder(r.Body).Decode(&cp); err != nil { http.Error(w, "invalid JSON", 400); return }
 	id, err := h.purchaseService.Create(r.Context(), &cp)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json"); w.WriteHeader(201)
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "created"})
 }
@@ -275,7 +304,7 @@ func (h *ContentPurchaseHandler) ListByUser(w http.ResponseWriter, r *http.Reque
 	userID, err := strconv.ParseInt(userIDStr, 10, 64)
 	if err != nil { http.Error(w, "invalid user_id", 400); return }
 	purchases, err := h.purchaseService.ListByUser(r.Context(), userID)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"purchases": purchases})
 }
@@ -296,7 +325,7 @@ func (h *PlaybackSessionHandler) Create(w http.ResponseWriter, r *http.Request) 
 	var ps models.PlaybackSession
 	if err := json.NewDecoder(r.Body).Decode(&ps); err != nil { http.Error(w, "invalid JSON", 400); return }
 	id, err := h.playbackService.Create(r.Context(), &ps)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json"); w.WriteHeader(201)
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "created"})
 }
@@ -308,7 +337,7 @@ func (h *PlaybackSessionHandler) Heartbeat(w http.ResponseWriter, r *http.Reques
 		Position  int    `json:"position"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "invalid JSON", 400); return }
-	if err := h.playbackService.Heartbeat(r.Context(), req.SessionID, req.Position); err != nil { http.Error(w, err.Error(), 500); return }
+	if err := h.playbackService.Heartbeat(r.Context(), req.SessionID, req.Position); err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok"})
 }
@@ -317,7 +346,7 @@ func (h *PlaybackSessionHandler) Stop(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { http.Error(w, "method not allowed", 405); return }
 	sessionID := r.URL.Query().Get("session_id")
 	if sessionID == "" { http.Error(w, "session_id required", 400); return }
-	if err := h.playbackService.Stop(r.Context(), sessionID); err != nil { http.Error(w, err.Error(), 500); return }
+	if err := h.playbackService.Stop(r.Context(), sessionID); err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"status": "stopped"})
 }
@@ -341,7 +370,7 @@ func (h *WatchlistV2Handler) Add(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "invalid JSON", 400); return }
 	wl, err := h.watchlistService.Add(r.Context(), req.UserID, req.ContentID)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json"); w.WriteHeader(201)
 	json.NewEncoder(w).Encode(wl)
 }
@@ -353,7 +382,7 @@ func (h *WatchlistV2Handler) Remove(w http.ResponseWriter, r *http.Request) {
 	userID, err1 := strconv.ParseInt(userIDStr, 10, 64)
 	contentID, err2 := strconv.ParseInt(contentIDStr, 10, 64)
 	if err1 != nil || err2 != nil { http.Error(w, "invalid params", 400); return }
-	if err := h.watchlistService.Remove(r.Context(), userID, contentID); err != nil { http.Error(w, err.Error(), 500); return }
+	if err := h.watchlistService.Remove(r.Context(), userID, contentID); err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"status": "removed"})
 }
@@ -364,7 +393,7 @@ func (h *WatchlistV2Handler) ListByUser(w http.ResponseWriter, r *http.Request) 
 	userID, err := strconv.ParseInt(userIDStr, 10, 64)
 	if err != nil { http.Error(w, "invalid user_id", 400); return }
 	items, err := h.watchlistService.ListByUser(r.Context(), userID)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"watchlist": items})
 }
@@ -384,7 +413,7 @@ func (h *LiveChannelHandler) List(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet { http.Error(w, "method not allowed", 405); return }
 	activeOnly := r.URL.Query().Get("active") != "false"
 	channels, err := h.liveChannelService.List(r.Context(), activeOnly)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	out := make([]map[string]interface{}, len(channels))
 	for i, c := range channels {
 		out[i] = map[string]interface{}{
@@ -403,7 +432,7 @@ func (h *LiveChannelHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var lc models.LiveChannel
 	if err := json.NewDecoder(r.Body).Decode(&lc); err != nil { http.Error(w, "invalid JSON", 400); return }
 	id, err := h.liveChannelService.Create(r.Context(), &lc)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json"); w.WriteHeader(201)
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "created"})
 }
@@ -423,7 +452,7 @@ func (h *LiveEventHandler) List(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet { http.Error(w, "method not allowed", 405); return }
 	activeOnly := r.URL.Query().Get("active") != "false"
 	events, err := h.liveEventService.List(r.Context(), activeOnly)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	out := make([]map[string]interface{}, len(events))
 	for i, e := range events {
 		out[i] = map[string]interface{}{"id": e.ID, "title": e.Title, "slug": e.Slug, "stream_url": e.StreamUrl, "status": e.Status}
@@ -461,9 +490,9 @@ func (h *AdHandler) Config(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	campaigns, err := h.adService.ListCampaigns(r.Context(), true)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	placements, err := h.adService.ListPlacements(r.Context(), true)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"content_id": contentIDStr, "adsEnabled": true, "campaigns": campaigns, "placements": placements,
@@ -510,7 +539,7 @@ func (h *AdHandler) RecordEvent(w http.ResponseWriter, r *http.Request) {
 		RevenuePaise: int32Ptr(int32(req.RevenuePaise)),
 		EventType:    req.EventType,
 	}
-	if _, err := h.adService.RecordEvent(r.Context(), ae); err != nil { http.Error(w, err.Error(), 500); return }
+	if _, err := h.adService.RecordEvent(r.Context(), ae); err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"status": "recorded"})
 }
@@ -537,7 +566,7 @@ func (h *ProducerV2Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, err := h.producerService.Create(r.Context(), &pp)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json"); w.WriteHeader(201)
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "created"})
 }
@@ -549,7 +578,7 @@ func (h *ProducerV2Handler) UpdateKYC(w http.ResponseWriter, r *http.Request) {
 	if err != nil { http.Error(w, "invalid id", 400); return }
 	var req struct { Status string `json:"status"` }
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "invalid JSON", 400); return }
-	if err := h.producerService.UpdateKYC(r.Context(), id, req.Status); err != nil { http.Error(w, err.Error(), 500); return }
+	if err := h.producerService.UpdateKYC(r.Context(), id, req.Status); err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "kyc_updated"})
 }
@@ -561,7 +590,7 @@ func (h *ProducerV2Handler) ToggleStatus(w http.ResponseWriter, r *http.Request)
 	if err != nil { http.Error(w, "invalid id", 400); return }
 	var req struct { Active bool `json:"active"` }
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "invalid JSON", 400); return }
-	if err := h.producerService.ToggleStatus(r.Context(), id, req.Active); err != nil { http.Error(w, err.Error(), 500); return }
+	if err := h.producerService.ToggleStatus(r.Context(), id, req.Active); err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "active": req.Active})
 }
@@ -582,7 +611,7 @@ func (h *MarketingV2Handler) Create(w http.ResponseWriter, r *http.Request) {
 	var ma models.MarketingAgent
 	if err := json.NewDecoder(r.Body).Decode(&ma); err != nil { http.Error(w, "invalid JSON", 400); return }
 	id, err := h.marketingService.Create(r.Context(), &ma)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json"); w.WriteHeader(201)
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "created"})
 }
@@ -620,7 +649,7 @@ func (h *IntroVideoHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var iv models.IntroVideo
 	if err := json.NewDecoder(r.Body).Decode(&iv); err != nil { http.Error(w, "invalid JSON", 400); return }
 	id, err := h.introVideoService.Create(r.Context(), &iv)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json"); w.WriteHeader(201)
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "created"})
 }
@@ -630,7 +659,7 @@ func (h *IntroVideoHandler) Activate(w http.ResponseWriter, r *http.Request) {
 	idStr := r.URL.Query().Get("id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil { http.Error(w, "invalid id", 400); return }
-	if err := h.introVideoService.Activate(r.Context(), id); err != nil { http.Error(w, err.Error(), 500); return }
+	if err := h.introVideoService.Activate(r.Context(), id); err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "activated"})
 }
@@ -650,7 +679,7 @@ func (h *PortalBannerHandler) List(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet { http.Error(w, "method not allowed", 405); return }
 	activeOnly := r.URL.Query().Get("active") != "false"
 	banners, err := h.portalBannerService.List(r.Context(), activeOnly)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	out := make([]map[string]interface{}, len(banners))
 	for i, b := range banners {
 		out[i] = map[string]interface{}{"id": b.ID, "title": b.Title, "image_url": b.ImageUrl, "mobile_image_url": b.MobileImageUrl, "target_url": b.TargetUrl,  "display_order": b.DisplayOrder}
@@ -664,7 +693,7 @@ func (h *PortalBannerHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var pb models.PortalBanner
 	if err := json.NewDecoder(r.Body).Decode(&pb); err != nil { http.Error(w, "invalid JSON", 400); return }
 	id, err := h.portalBannerService.Create(r.Context(), &pb)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json"); w.WriteHeader(201)
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "status": "created"})
 }
@@ -676,7 +705,7 @@ func (h *PortalBannerHandler) ToggleStatus(w http.ResponseWriter, r *http.Reques
 	if err != nil { http.Error(w, "invalid id", 400); return }
 	var req struct { Active bool `json:"active"` }
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "invalid JSON", 400); return }
-	if err := h.portalBannerService.ToggleStatus(r.Context(), id, req.Active); err != nil { http.Error(w, err.Error(), 500); return }
+	if err := h.portalBannerService.ToggleStatus(r.Context(), id, req.Active); err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"id": id, "active": req.Active})
 }
@@ -709,7 +738,7 @@ func (h *SystemSettingHandler) Set(w http.ResponseWriter, r *http.Request) {
 		Group string `json:"group"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "invalid JSON", 400); return }
-	if err := h.systemSettingService.Set(r.Context(), req.Key, req.Value, req.Group); err != nil { http.Error(w, err.Error(), 500); return }
+	if err := h.systemSettingService.Set(r.Context(), req.Key, req.Value, req.Group); err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"status": "updated"})
 }
@@ -720,7 +749,7 @@ func (h *SystemSettingHandler) List(w http.ResponseWriter, r *http.Request) {
 	var groupPtr *string
 	if group != "" { groupPtr = &group }
 	settings, err := h.systemSettingService.List(r.Context(), groupPtr)
-	if err != nil { http.Error(w, err.Error(), 500); return }
+	if err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"settings": settings})
 }
@@ -747,14 +776,14 @@ func (h *AnalyticsV2Handler) RecordView(w http.ResponseWriter, r *http.Request) 
 	rand.Read(b)
 	eventID := hex.EncodeToString(b)
 	viewerKey := "viewer_" + eventID
-	if _, err := h.analyticsService.RecordView(r.Context(), eventID, req.ContentID, req.UserID, viewerKey); err != nil { http.Error(w, err.Error(), 500); return }
+	if _, err := h.analyticsService.RecordView(r.Context(), eventID, req.ContentID, req.UserID, viewerKey); err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"status": "recorded", "event_id": eventID})
 }
 
 func (h *AnalyticsV2Handler) Aggregate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { http.Error(w, "method not allowed", 405); return }
-	if err := h.analyticsService.AggregateViewCounts(r.Context()); err != nil { http.Error(w, err.Error(), 500); return }
+	if err := h.analyticsService.AggregateViewCounts(r.Context()); err != nil { writeHandlerError(w, 500, err); return }
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"status": "aggregated"})
 }

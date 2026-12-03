@@ -1,4 +1,5 @@
 import { getApiConfig } from '../config';
+import { sanitizeUserFacingError } from './errorSanitizer';
 import { normalizeAxiosError, OttApiError } from './errors';
 
 type ApiEnvelope = {
@@ -193,23 +194,27 @@ async function performRequest<T>(
         window.dispatchEvent(new Event('ott:auth-expired'));
       }
 
-      const envelope = body as ApiEnvelope;
-      const message =
+      const envelope = body as ApiEnvelope & { referenceId?: string };
+      const rawMessage =
         (typeof envelope?.message === 'string' && envelope.message) ||
         (typeof envelope?.detail === 'string' && envelope.detail) ||
         (typeof envelope?.error?.message === 'string' && envelope.error.message) ||
         firstErrorMessage(envelope?.errors) ||
         firstErrorMessage(envelope) ||
         `Request failed with status ${response.status}`;
-      const apiErr = new OttApiError(String(message), response.status, envelope);
+      const refId = typeof envelope?.referenceId === 'string' ? envelope.referenceId : undefined;
+      const safeMessage = sanitizeUserFacingError(rawMessage, response.status, refId);
+      const reportErr = new OttApiError(String(rawMessage), response.status, envelope);
+      const apiErr = new OttApiError(safeMessage, response.status, envelope);
       if (response.status >= 500) {
-        reportApiError(apiErr, {
+        reportApiError(reportErr, {
           method: mappedMethod,
           path: mappedPath,
           status: response.status,
           kind: 'http_5xx',
           responseBody: envelope,
         });
+        (apiErr as { __sentryReported?: boolean }).__sentryReported = true;
       }
       throw apiErr;
     }
@@ -218,23 +223,28 @@ async function performRequest<T>(
   } catch (err) {
     if (err instanceof OttApiError) throw err;
     if ((err as { name?: string }).name === 'AbortError') {
-      const timeoutErr = new OttApiError(`Request timed out after ${timeoutMs}ms`, 408);
-      reportApiError(timeoutErr, {
+      const reportTimeoutErr = new OttApiError(`Request timed out after ${timeoutMs}ms`, 408);
+      const timeoutErr = new OttApiError(sanitizeUserFacingError('Request timed out', 408), 408);
+      reportApiError(reportTimeoutErr, {
         method: mappedMethod,
         path: mappedPath,
         status: 408,
         kind: 'timeout',
       });
+      (timeoutErr as { __sentryReported?: boolean }).__sentryReported = true;
       throw timeoutErr;
     }
+    const rawMsg = err instanceof Error ? err.message : 'Request failed';
+    const reportNetErr = new OttApiError(rawMsg);
     const normalized = normalizeAxiosError({
-      message: err instanceof Error ? err.message : 'Request failed',
+      message: rawMsg,
     });
-    reportApiError(normalized, {
+    reportApiError(reportNetErr, {
       method: mappedMethod,
       path: mappedPath,
       kind: 'network',
     });
+    (normalized as { __sentryReported?: boolean }).__sentryReported = true;
     throw normalized;
   } finally {
     clearTimeout(timeoutId);
@@ -276,22 +286,24 @@ function normalizeDataResponse<T>(resData: any): T {
     typeof body.status === 'number' &&
     body.status >= 400
   ) {
-    const message =
+    const rawMessage =
       body.message ||
       (typeof body.errors === 'string'
         ? body.errors
         : Array.isArray(body.errors) && typeof body.errors[0] === 'string'
           ? body.errors[0]
           : 'Request failed');
-    const envErr = new OttApiError(String(message), body.status, resData);
+    const refId = typeof (body as { referenceId?: unknown }).referenceId === 'string' ? (body as { referenceId?: string }).referenceId : undefined;
+    const envErr = new OttApiError(sanitizeUserFacingError(rawMessage, body.status, refId), body.status, resData);
     if (body.status >= 500) {
-      reportApiError(envErr, {
+      reportApiError(new OttApiError(String(rawMessage), body.status, resData), {
         method: 'RESPONSE',
         path: 'envelope',
         status: body.status,
         kind: 'envelope_5xx',
         responseBody: resData,
       });
+      (envErr as { __sentryReported?: boolean }).__sentryReported = true;
     }
     throw envErr;
   }

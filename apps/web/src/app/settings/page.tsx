@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getUserToken, useKidsMode } from '@ott/shared';
 import { useStoredUser } from '@/lib/auth';
+import { detectWebDeviceInfo } from '@/lib/device';
 import { userPageHref } from '@/lib/userRoutes';
 import { PageShell } from '@/components/layout/PageChrome';
 import {
@@ -66,58 +67,6 @@ interface DeviceSummaryDto {
   plan: PlanLimitsDto;
   usage: AccountUsageDto;
   devices: DeviceSummaryItemDto[];
-}
-
-function detectWebDeviceInfo(): {
-  deviceName: string;
-  deviceModel: string;
-  deviceType: string;
-  platform: string;
-  osVersion: string;
-} {
-  if (typeof navigator === 'undefined') {
-    return {
-      deviceName: 'Web Browser',
-      deviceModel: 'Desktop Web',
-      deviceType: 'WEB',
-      platform: 'WEB',
-      osVersion: '',
-    };
-  }
-  const ua = navigator.userAgent || '';
-  let browser = 'Web Browser';
-  if (/Edg\//i.test(ua)) browser = 'Edge';
-  else if (/OPR\/|Opera/i.test(ua)) browser = 'Opera';
-  else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) browser = 'Chrome';
-  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
-  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
-
-  let os = 'Desktop';
-  let deviceType = 'DESKTOP';
-  if (/Android/i.test(ua)) {
-    os = 'Android';
-    deviceType = /Mobile/i.test(ua) ? 'MOBILE' : 'TABLET';
-  } else if (/iPhone/i.test(ua)) {
-    os = 'iPhone';
-    deviceType = 'MOBILE';
-  } else if (/iPad/i.test(ua)) {
-    os = 'iPad';
-    deviceType = 'TABLET';
-  } else if (/Mac OS X|Macintosh/i.test(ua)) {
-    os = 'macOS';
-  } else if (/Windows/i.test(ua)) {
-    os = 'Windows';
-  } else if (/Linux/i.test(ua)) {
-    os = 'Linux';
-  }
-
-  return {
-    deviceName: `${browser} on ${os}`,
-    deviceModel: `${browser} (${os})`,
-    deviceType,
-    platform: 'WEB',
-    osVersion: os,
-  };
 }
 
 function formatPlatformMeta(d: DeviceSummaryItemDto): {
@@ -204,10 +153,18 @@ export default function SettingsPage() {
       body: JSON.stringify({
         deviceId: currentDeviceId,
         deviceName: info.deviceName,
+        deviceBrand: info.deviceBrand,
         deviceModel: info.deviceModel,
         deviceType: info.deviceType,
         platform: info.platform,
+        browserName: info.browserName,
+        browserVersion: info.browserVersion,
+        osName: info.osName,
         osVersion: info.osVersion,
+        appVersion: info.appVersion,
+        appSource: info.appSource,
+        userAgent: info.userAgent,
+        isTablet: info.isTablet,
       }),
     })
       .then(() => {

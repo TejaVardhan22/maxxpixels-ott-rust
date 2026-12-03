@@ -55,6 +55,23 @@ export interface TrailerApiResult {
   trailer_thumbnail: string;
 }
 
+function getPersistentWebDeviceId(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const key = 'maxxpixels.web-device-id';
+    const existing = window.localStorage.getItem(key);
+    if (existing) return existing;
+    const generated =
+      typeof window.crypto?.randomUUID === 'function'
+        ? `web-${window.crypto.randomUUID()}`
+        : `web-${Date.now()}-${Math.floor(Math.random() * 1000000)}`;
+    window.localStorage.setItem(key, generated);
+    return generated;
+  } catch {
+    return undefined;
+  }
+}
+
 export const videoAccessApi = {
   /**
    * GET /api/video/{id}?video_type=
@@ -93,6 +110,7 @@ export const videoAccessApi = {
     quality: number = 720,
     options?: { episodeId?: number; contentId?: number },
   ): Promise<PlayUrlResult> {
+    const deviceId = getPersistentWebDeviceId();
     const res = await getApiClient().post<any>('video/play', {
       video_id: videoId,
       video_type: videoType,
@@ -100,6 +118,7 @@ export const videoAccessApi = {
       device_type: 'WEB',
       deviceType: 'WEB',
       device: 'web',
+      ...(deviceId ? { deviceId, device_id: deviceId } : {}),
       // The backend authorizes episodes through `episodeId` and resolves the
       // parent series for entitlement + view accounting.
       ...(options?.episodeId
@@ -135,12 +154,14 @@ export const videoAccessApi = {
     videoType: number = 1,
     quality: number = 720,
   ): Promise<PlayUrlResult> {
+    const deviceId = getPersistentWebDeviceId();
     const res = await getApiClient().post<any>(`video/${videoId}/play`, {
       video_type: videoType,
       quality,
       device_type: 'WEB',
       deviceType: 'WEB',
       device: 'web',
+      ...(deviceId ? { deviceId, device_id: deviceId } : {}),
     });
     const payload = res.data?.result ?? res.data?.data ?? res.data;
     if (payload && typeof payload === 'object') {

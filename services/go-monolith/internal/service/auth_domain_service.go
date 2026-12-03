@@ -63,6 +63,9 @@ func NewAuthDomainService(
 	uploader StorageUploader,
 	asyncDispatcher *async.Dispatcher,
 ) *AuthDomainService {
+	if repo != nil {
+		repo.EnsureDevicesSchema()
+	}
 	return &AuthDomainService{
 		repo:         repo,
 		tokenManager: tokenManager,
@@ -374,15 +377,11 @@ func (s *AuthDomainService) VerifyOTP(ctx context.Context, body map[string]inter
 		_ = s.repo.UpdateUserLogin(ctx, userID, email, now)
 	}
 
-	deviceID := bodyStr(body, "deviceId", "device_id")
-	if deviceID != "" {
-		devName := bodyStr(body, "deviceName", "device_name")
-		fcm := bodyStr(body, "fcmToken", "fcm_token")
-		plat := strings.ToUpper(bodyStr(body, "platform", "os"))
-		if plat == "" {
-			plat = "ANDROID"
+	devIn := extractDeviceUpsertInput(body, "ANDROID")
+	if devIn.DeviceID != "" {
+		if devErr := s.checkAndUpsertDevice(ctx, userID, devIn, now); devErr != nil {
+			return nil, devErr
 		}
-		_ = s.repo.UpsertUserDevice(ctx, userID, deviceID, devName, fcm, plat, now)
 	}
 
 	roleNames, _ := s.repo.GetUserRoleNames(ctx, userID)
@@ -684,46 +683,190 @@ func (s *AuthDomainService) RefreshToken(ctx context.Context, refreshToken strin
 	}, nil
 }
 
+func normalizeDeviceTypeCode(raw interface{}) string {
+	switch v := raw.(type) {
+	case string:
+		s := strings.ToUpper(strings.TrimSpace(v))
+		switch s {
+		case "1":
+			return "ANDROID"
+		case "2":
+			return "IOS"
+		case "3":
+			return "WEB"
+		case "4":
+			return "TV"
+		default:
+			return s
+		}
+	case int:
+		return normalizeDeviceTypeCode(fmt.Sprintf("%d", v))
+	case int64:
+		return normalizeDeviceTypeCode(fmt.Sprintf("%d", v))
+	case float64:
+		return normalizeDeviceTypeCode(fmt.Sprintf("%d", int(v)))
+	default:
+		return ""
+	}
+}
+
+func bodyOptBool(body map[string]interface{}, keys ...string) *bool {
+	for _, k := range keys {
+		raw, ok := body[k]
+		if !ok || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case bool:
+			b := v
+			return &b
+		case string:
+			ls := strings.ToLower(strings.TrimSpace(v))
+			if ls == "true" || ls == "1" {
+				b := true
+				return &b
+			}
+			if ls == "false" || ls == "0" {
+				b := false
+				return &b
+			}
+		case int:
+			b := v != 0
+			return &b
+		case float64:
+			b := v != 0
+			return &b
+		}
+	}
+	return nil
+}
+
+func extractDeviceUpsertInput(body map[string]interface{}, fallbackPlatform string) repositories.DeviceUpsertInput {
+	platform := strings.ToUpper(bodyStr(body, "platform", "os"))
+	if platform == "" {
+		platform = strings.ToUpper(strings.TrimSpace(fallbackPlatform))
+	}
+	deviceType := ""
+	for _, k := range []string{"deviceType", "device_type"} {
+		if raw, exists := body[k]; exists && raw != nil {
+			if dt := normalizeDeviceTypeCode(raw); dt != "" {
+				deviceType = dt
+				break
+			}
+		}
+	}
+	if deviceType == "" {
+		deviceType = platform
+	}
+	deviceBrand := bodyStr(body, "deviceBrand", "device_brand", "brand")
+	deviceModel := bodyStr(body, "deviceModel", "device_model", "model")
+	deviceName := bodyStr(body, "deviceName", "device_name")
+	if deviceName == "" && deviceModel != "" {
+		if deviceBrand != "" && !strings.HasPrefix(strings.ToLower(deviceModel), strings.ToLower(deviceBrand)) {
+			deviceName = deviceBrand + " " + deviceModel
+		} else {
+			deviceName = deviceModel
+		}
+	}
+	return repositories.DeviceUpsertInput{
+		DeviceID:       bodyStr(body, "deviceId", "device_id", "id"),
+		DeviceName:     deviceName,
+		DeviceBrand:    deviceBrand,
+		DeviceModel:    deviceModel,
+		DeviceType:     deviceType,
+		Platform:       platform,
+		OSName:         bodyStr(body, "osName", "os_name"),
+		OSVersion:      bodyStr(body, "osVersion", "os_version"),
+		BrowserName:    bodyStr(body, "browserName", "browser_name"),
+		BrowserVersion: bodyStr(body, "browserVersion", "browser_version"),
+		AppVersion:     bodyStr(body, "appVersion", "app_version"),
+		AppBuild:       bodyStr(body, "appBuild", "app_build"),
+		AppSource:      strings.ToUpper(bodyStr(body, "appSource", "app_source")),
+		UserAgent:      bodyStr(body, "userAgent", "user_agent"),
+		FCMToken:       bodyStr(body, "fcmToken", "fcm_token", "deviceToken", "device_token", "token"),
+		IPAddress:      bodyStr(body, "ipAddress", "ip_address"),
+		IsEmulator:     bodyOptBool(body, "isEmulator", "is_emulator"),
+		IsTablet:       bodyOptBool(body, "isTablet", "is_tablet"),
+	}
+}
+
+func (s *AuthDomainService) checkAndUpsertDevice(ctx context.Context, userID int64, input repositories.DeviceUpsertInput, now time.Time) error {
+	if strings.TrimSpace(input.DeviceID) == "" || s.repo == nil {
+		return nil
+	}
+	exists, isActive, _ := s.repo.GetUserDeviceByDeviceID(ctx, userID, input.DeviceID)
+	if !(exists && isActive) && !s.repo.IsAdminOrProducerUser(ctx, userID) {
+		plan := s.repo.GetUserActivePlanLimits(ctx, userID)
+		maxDevices := plan.MaxDevices
+		if maxDevices <= 0 {
+			maxDevices = 1
+		}
+		activeCnt, cntErr := s.repo.CountActiveUserDevices(ctx, userID)
+		if cntErr == nil && activeCnt >= int64(maxDevices) {
+			rows, _ := s.repo.ListUserDevices(ctx, userID)
+			activeDevs := make([]map[string]interface{}, 0, len(rows))
+			for _, row := range rows {
+				if act, _ := row["isActive"].(bool); act {
+					activeDevs = append(activeDevs, map[string]interface{}{
+						"id":           row["id"],
+						"deviceId":     row["deviceId"],
+						"deviceName":   row["deviceName"],
+						"deviceBrand":  row["deviceBrand"],
+						"deviceModel":  row["deviceModel"],
+						"deviceType":   row["deviceType"],
+						"platform":     row["platform"],
+						"browserName":  row["browserName"],
+						"osName":       row["osName"],
+						"osVersion":    row["osVersion"],
+						"lastActiveAt": row["lastActiveAt"],
+					})
+				}
+			}
+			planName := plan.Name
+			if strings.TrimSpace(planName) == "" {
+				planName = "Free"
+			}
+			return NewServiceJSONError(403, map[string]interface{}{
+				"error":              "Device limit reached",
+				"code":               "DEVICE_LIMIT_REACHED",
+				"message":            fmt.Sprintf("Your %s plan allows up to %d logged-in device(s). Please log out an existing device to continue.", planName, maxDevices),
+				"maxDevices":         maxDevices,
+				"activeDevicesCount": activeCnt,
+				"planName":           planName,
+				"devices":            activeDevs,
+			})
+		}
+	}
+	return s.repo.UpsertUserDevice(ctx, userID, input, now)
+}
+
 // RegisterDevice upserts a user device using verified JWT identity and camelCase/snake_case fields.
 func (s *AuthDomainService) RegisterDevice(ctx context.Context, userID int64, fallbackPlatform string, body map[string]interface{}) (map[string]interface{}, error) {
 	if userID <= 0 {
 		return nil, UnauthorizedErr("unauthorized")
 	}
-	deviceID := ""
-	for _, k := range []string{"deviceId", "device_id", "id"} {
-		if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
-			deviceID = strings.TrimSpace(v)
-			break
-		}
-	}
-	if deviceID == "" {
+	in := extractDeviceUpsertInput(body, fallbackPlatform)
+	if in.DeviceID == "" {
 		return nil, BadRequestErr("deviceId is required")
 	}
-	deviceName := ""
-	for _, k := range []string{"deviceName", "device_name", "deviceModel", "device_model"} {
-		if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
-			deviceName = strings.TrimSpace(v)
-			break
-		}
-	}
-	fcmToken := ""
-	for _, k := range []string{"fcmToken", "fcm_token", "deviceToken", "device_token", "token"} {
-		if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
-			fcmToken = strings.TrimSpace(v)
-			break
-		}
-	}
-	platform := fallbackPlatform
-	for _, k := range []string{"platform", "deviceType", "device_type"} {
-		if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
-			platform = strings.ToUpper(strings.TrimSpace(v))
-			break
-		}
-	}
-	if err := s.repo.UpsertUserDevice(ctx, userID, deviceID, deviceName, fcmToken, platform, time.Now().UTC()); err != nil {
+	if err := s.checkAndUpsertDevice(ctx, userID, in, time.Now().UTC()); err != nil {
 		return nil, err
 	}
-	dev := map[string]interface{}{"deviceId": deviceID, "deviceName": deviceName, "platform": platform}
+	dev := map[string]interface{}{
+		"deviceId":       in.DeviceID,
+		"deviceName":     in.DeviceName,
+		"deviceBrand":    in.DeviceBrand,
+		"deviceModel":    in.DeviceModel,
+		"deviceType":     in.DeviceType,
+		"platform":       in.Platform,
+		"osName":         in.OSName,
+		"osVersion":      in.OSVersion,
+		"browserName":    in.BrowserName,
+		"browserVersion": in.BrowserVersion,
+		"appVersion":     in.AppVersion,
+		"appBuild":       in.AppBuild,
+		"appSource":      in.AppSource,
+	}
 	return map[string]interface{}{"status": 200, "success": true, "data": dev, "device": dev}, nil
 }
 
@@ -744,31 +887,21 @@ func (s *AuthDomainService) SaveDeviceToken(ctx context.Context, userID int64, f
 	if userID <= 0 {
 		return nil, UnauthorizedErr("unauthorized")
 	}
-	token := ""
-	for _, k := range []string{"token", "fcmToken", "fcm_token", "deviceToken", "device_token"} {
-		if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
-			token = strings.TrimSpace(v)
-			break
-		}
-	}
-	if token == "" {
+	in := extractDeviceUpsertInput(body, fallbackPlatform)
+	if in.FCMToken == "" {
 		return nil, BadRequestErr("token is required")
 	}
-	deviceID := ""
-	for _, k := range []string{"deviceId", "device_id"} {
-		if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
-			deviceID = strings.TrimSpace(v)
-			break
+	if in.DeviceID == "" {
+		platSlug := strings.ToLower(in.Platform)
+		if platSlug == "" {
+			platSlug = "unknown"
 		}
+		in.DeviceID = "fcm-" + platSlug
 	}
-	if deviceID == "" {
-		deviceID = "fcm-" + strings.ToLower(fallbackPlatform)
-	}
-	deviceName, _ := body["deviceName"].(string)
-	if err := s.repo.UpsertUserDevice(ctx, userID, deviceID, deviceName, token, fallbackPlatform, time.Now().UTC()); err != nil {
+	if err := s.checkAndUpsertDevice(ctx, userID, in, time.Now().UTC()); err != nil {
 		return nil, err
 	}
-	return map[string]interface{}{"status": 200, "success": true, "deviceId": deviceID}, nil
+	return map[string]interface{}{"status": 200, "success": true, "deviceId": in.DeviceID}, nil
 }
 
 // UploadAvatar uploads raw avatar bytes to Bunny/local storage and updates user & default profile.
@@ -803,15 +936,17 @@ func (s *AuthDomainService) UploadAvatar(ctx context.Context, userID int64, orig
 	}, nil
 }
 
-// GetDeviceSummary aggregates user devices, profile count, and active plan limits concurrently.
+// GetDeviceSummary aggregates user devices, profile count, active streams, and active plan limits concurrently.
 func (s *AuthDomainService) GetDeviceSummary(ctx context.Context, userID int64) (map[string]interface{}, error) {
 	if userID <= 0 {
 		return nil, UnauthorizedErr("unauthorized")
 	}
 	var (
-		rows         []map[string]interface{}
-		profileCount int64
-		plan         repositories.DevicePlanLimits
+		rows               []map[string]interface{}
+		profileCount       int64
+		plan               repositories.DevicePlanLimits
+		streamingDeviceIDs []string
+		activeStreamsCount int64
 	)
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
@@ -827,8 +962,17 @@ func (s *AuthDomainService) GetDeviceSummary(ctx context.Context, userID int64) 
 		plan = s.repo.GetUserActivePlanLimits(gctx, userID)
 		return nil
 	})
+	g.Go(func() error {
+		streamingDeviceIDs, activeStreamsCount, _ = s.repo.ListActiveStreamingDeviceIDs(gctx, userID, 3*time.Minute)
+		return nil
+	})
 	if err := g.Wait(); err != nil {
 		return nil, err
+	}
+
+	streamingSet := make(map[string]bool, len(streamingDeviceIDs))
+	for _, id := range streamingDeviceIDs {
+		streamingSet[id] = true
 	}
 
 	devs := make([]map[string]interface{}, 0, len(rows))
@@ -838,10 +982,12 @@ func (s *AuthDomainService) GetDeviceSummary(ctx context.Context, userID int64) 
 		if isActive {
 			active++
 		}
+		devID, _ := n["deviceId"].(string)
 		devs = append(devs, map[string]interface{}{
-			"id": n["id"], "deviceId": n["deviceId"], "deviceName": n["deviceName"], "deviceModel": n["deviceModel"],
-			"deviceType": n["deviceType"], "platform": n["platform"], "osVersion": n["osVersion"],
-			"isActive": isActive, "isStreaming": false, "lastActiveAt": n["lastActiveAt"], "createdAt": n["createdAt"],
+			"id": n["id"], "deviceId": devID, "deviceName": n["deviceName"], "deviceBrand": n["deviceBrand"], "deviceModel": n["deviceModel"],
+			"deviceType": n["deviceType"], "platform": n["platform"], "osName": n["osName"], "osVersion": n["osVersion"],
+			"browserName": n["browserName"], "browserVersion": n["browserVersion"], "appVersion": n["appVersion"], "appSource": n["appSource"],
+			"isActive": isActive, "isStreaming": isActive && streamingSet[devID], "lastActiveAt": n["lastActiveAt"], "createdAt": n["createdAt"],
 		})
 	}
 	summary := map[string]interface{}{
@@ -852,7 +998,7 @@ func (s *AuthDomainService) GetDeviceSummary(ctx context.Context, userID int64) 
 		},
 		"usage": map[string]interface{}{
 			"activeDevicesCount": active, "totalDevicesCount": len(devs),
-			"activeConcurrentStreams": 0, "profilesCount": profileCount,
+			"activeConcurrentStreams": activeStreamsCount, "profilesCount": profileCount,
 		},
 		"devices": devs,
 	}
@@ -1087,7 +1233,12 @@ func (s *AuthDomainService) ActivateTVCode(ctx context.Context, userID int64, bo
 		if roles, rErr := s.repo.GetUserRoleNames(ctx, userID); rErr == nil && len(roles) > 0 {
 			roleNames = roles
 		}
-		_ = s.repo.UpsertUserDevice(ctx, userID, "tv-"+code, sess.DeviceName, "", sess.Platform, time.Now().UTC())
+		_ = s.repo.UpsertUserDevice(ctx, userID, repositories.DeviceUpsertInput{
+			DeviceID:   "tv-" + code,
+			DeviceName: sess.DeviceName,
+			DeviceType: "TV",
+			Platform:   sess.Platform,
+		}, time.Now().UTC())
 	}
 
 	var accessTok, refreshTok string

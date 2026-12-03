@@ -20,6 +20,35 @@ func NewAuthAccountGormRepository(db *gorm.DB, schema *SchemaHelper) repositorie
 	return &authAccountGormRepo{db: db, schema: schema}
 }
 
+func (r *authAccountGormRepo) EnsureDevicesSchema() {
+	if r.db == nil {
+		return
+	}
+	ddls := []string{
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_brand TEXT`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_model TEXT`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS platform TEXT`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS os_name TEXT`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS os_version TEXT`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS browser_name TEXT`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS browser_version TEXT`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS app_version TEXT`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS app_build TEXT`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS app_source TEXT`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS user_agent TEXT`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS ip_address VARCHAR(100)`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS is_emulator BOOLEAN`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS is_tablet BOOLEAN`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_seen TIMESTAMPTZ`,
+	}
+	for _, stmt := range ddls {
+		_ = r.db.Exec(stmt).Error
+	}
+	if r.schema != nil {
+		r.schema.InvalidateTable("devices")
+	}
+}
+
 func (r *authAccountGormRepo) FindUserByPhones(ctx context.Context, phones []string) (map[string]interface{}, error) {
 	if r.db == nil {
 		return nil, fmt.Errorf("database unavailable")
@@ -91,7 +120,8 @@ func (r *authAccountGormRepo) UpdateUserLogin(ctx context.Context, userID int64,
 	return r.db.WithContext(ctx).Table("users").Where("id=?", userID).Updates(upd).Error
 }
 
-func (r *authAccountGormRepo) UpsertUserDevice(ctx context.Context, userID int64, deviceID, deviceName, fcmToken, platform string, now time.Time) error {
+func (r *authAccountGormRepo) UpsertUserDevice(ctx context.Context, userID int64, input repositories.DeviceUpsertInput, now time.Time) error {
+	deviceID := strings.TrimSpace(input.DeviceID)
 	if deviceID == "" || r.db == nil {
 		return nil
 	}
@@ -99,15 +129,65 @@ func (r *authAccountGormRepo) UpsertUserDevice(ctx context.Context, userID int64
 	r.db.WithContext(ctx).Table("devices").Where("user_id=? AND device_id=?", userID, deviceID).Count(&devCnt)
 	updRow := map[string]interface{}{
 		"last_active_at": now,
+		"last_seen":      now,
 		"updated_at":     now,
 		"is_active":      true,
-		"platform":       platform,
 	}
-	if dn := strings.TrimSpace(deviceName); dn != "" {
+	plat := strings.ToUpper(strings.TrimSpace(input.Platform))
+	if plat != "" {
+		updRow["platform"] = plat
+	}
+	devType := strings.ToUpper(strings.TrimSpace(input.DeviceType))
+	if devType == "" {
+		devType = plat
+	}
+	if devType != "" {
+		updRow["device_type"] = devType
+	}
+	if dn := strings.TrimSpace(input.DeviceName); dn != "" {
 		updRow["device_name"] = dn
 	}
-	if ft := strings.TrimSpace(fcmToken); ft != "" {
+	if dbBrand := strings.TrimSpace(input.DeviceBrand); dbBrand != "" {
+		updRow["device_brand"] = dbBrand
+	}
+	if dm := strings.TrimSpace(input.DeviceModel); dm != "" {
+		updRow["device_model"] = dm
+	}
+	if on := strings.TrimSpace(input.OSName); on != "" {
+		updRow["os_name"] = on
+	}
+	if ov := strings.TrimSpace(input.OSVersion); ov != "" {
+		updRow["os_version"] = ov
+	}
+	if bn := strings.TrimSpace(input.BrowserName); bn != "" {
+		updRow["browser_name"] = bn
+	}
+	if bv := strings.TrimSpace(input.BrowserVersion); bv != "" {
+		updRow["browser_version"] = bv
+	}
+	if av := strings.TrimSpace(input.AppVersion); av != "" {
+		updRow["app_version"] = av
+	}
+	if ab := strings.TrimSpace(input.AppBuild); ab != "" {
+		updRow["app_build"] = ab
+	}
+	if as := strings.TrimSpace(input.AppSource); as != "" {
+		updRow["app_source"] = as
+	}
+	if ua := strings.TrimSpace(input.UserAgent); ua != "" {
+		updRow["user_agent"] = ua
+	}
+	if ft := strings.TrimSpace(input.FCMToken); ft != "" {
 		updRow["fcm_token"] = ft
+	}
+	if ip := strings.TrimSpace(input.IPAddress); ip != "" {
+		updRow["ip_address"] = ip
+	}
+	if input.IsEmulator != nil {
+		updRow["is_emulator"] = *input.IsEmulator
+	}
+	if input.IsTablet != nil {
+		updRow["is_tablet"] = *input.IsTablet
 	}
 	if devCnt > 0 {
 		cleanUpd := r.schema.FilterColumns("devices", updRow)
@@ -282,16 +362,93 @@ func (r *authAccountGormRepo) GetUserActivePlanLimits(ctx context.Context, userI
 	return plan
 }
 
+func (r *authAccountGormRepo) GetUserDeviceByDeviceID(ctx context.Context, userID int64, deviceID string) (exists bool, isActive bool, err error) {
+	if r.db == nil || userID <= 0 || strings.TrimSpace(deviceID) == "" {
+		return false, false, nil
+	}
+	var row struct {
+		ID       int64
+		IsActive bool
+	}
+	err = r.db.WithContext(ctx).Table("devices").
+		Select("id, COALESCE(is_active, true) as is_active").
+		Where("user_id = ? AND device_id = ?", userID, strings.TrimSpace(deviceID)).
+		Order("id DESC").Limit(1).Scan(&row).Error
+	if err != nil {
+		return false, false, err
+	}
+	if row.ID == 0 {
+		return false, false, nil
+	}
+	return true, row.IsActive, nil
+}
+
+func (r *authAccountGormRepo) CountActiveUserDevices(ctx context.Context, userID int64) (int64, error) {
+	if r.db == nil || userID <= 0 {
+		return 0, nil
+	}
+	var cnt int64
+	err := r.db.WithContext(ctx).Table("devices").
+		Where("user_id = ? AND is_active = true", userID).
+		Count(&cnt).Error
+	return cnt, err
+}
+
+func (r *authAccountGormRepo) IsAdminOrProducerUser(ctx context.Context, userID int64) bool {
+	if r.db == nil || userID <= 0 {
+		return false
+	}
+	var cnt int64
+	r.db.WithContext(ctx).Raw(
+		`SELECT COUNT(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+		 WHERE ur.user_id = ? AND (UPPER(r.name) LIKE '%ADMIN%' OR UPPER(r.name) LIKE '%PRODUCER%')`,
+		userID,
+	).Scan(&cnt)
+	return cnt > 0
+}
+
+func (r *authAccountGormRepo) ListActiveStreamingDeviceIDs(ctx context.Context, userID int64, staleWindow time.Duration) ([]string, int64, error) {
+	if r.db == nil || userID <= 0 {
+		return nil, 0, nil
+	}
+	cutoff := time.Now().UTC().Add(-staleWindow)
+	var devIDs []string
+	err := r.db.WithContext(ctx).Table("playback_sessions").
+		Where("user_id = ? AND UPPER(COALESCE(status,'')) = 'ACTIVE' AND COALESCE(is_active, true) = true AND COALESCE(last_heartbeat, last_heartbeat_at, started_at) >= ?", userID, cutoff).
+		Pluck("COALESCE(device_id,'')", &devIDs).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	distinct := make([]string, 0, len(devIDs))
+	seen := make(map[string]bool, len(devIDs))
+	for _, id := range devIDs {
+		trimmed := strings.TrimSpace(id)
+		if trimmed != "" && !seen[trimmed] {
+			seen[trimmed] = true
+			distinct = append(distinct, trimmed)
+		}
+	}
+	return distinct, int64(len(devIDs)), nil
+}
+
 func (r *authAccountGormRepo) LogoutOtherDevices(ctx context.Context, userID int64, currentDeviceID string) error {
+	now := time.Now().UTC()
 	q := r.db.WithContext(ctx).Table("devices").Where("user_id=? AND is_active=true", userID)
+	psQ := r.db.WithContext(ctx).Table("playback_sessions").Where("user_id=? AND UPPER(COALESCE(status,''))='ACTIVE'", userID)
 	if strings.TrimSpace(currentDeviceID) != "" {
 		q = q.Where("device_id <> ?", currentDeviceID)
+		psQ = psQ.Where("COALESCE(device_id,'') <> ?", currentDeviceID)
 	}
-	return q.Updates(map[string]interface{}{"is_active": false}).Error
+	_ = psQ.Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error
+	return q.Updates(map[string]interface{}{"is_active": false, "updated_at": now}).Error
 }
 
 func (r *authAccountGormRepo) RevokeUserDevice(ctx context.Context, userID int64, deviceID string) error {
-	return r.db.WithContext(ctx).Table("devices").Where("user_id=? AND device_id=?", userID, deviceID).Updates(map[string]interface{}{"is_active": false}).Error
+	now := time.Now().UTC()
+	_ = r.db.WithContext(ctx).Table("playback_sessions").
+		Where("user_id=? AND device_id=? AND UPPER(COALESCE(status,''))='ACTIVE'", userID, deviceID).
+		Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error
+	return r.db.WithContext(ctx).Table("devices").Where("user_id=? AND device_id=?", userID, deviceID).Updates(map[string]interface{}{"is_active": false, "updated_at": now}).Error
 }
 
 func (r *authAccountGormRepo) GetReferralStats(ctx context.Context, userID int64) (totalInvited, pendingCount, rewardedCount, totalRewardDays int64, err error) {

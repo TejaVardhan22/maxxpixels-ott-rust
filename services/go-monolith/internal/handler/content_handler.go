@@ -75,7 +75,7 @@ func (h *ContentHandler) CreateContent(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.contentService.CreateContent(r.Context(), c, req.CategoryIDs, req.GenreIDs)
 	if err != nil {
-		http.Error(w, err.Error(), 500)
+		writeHandlerError(w, http.StatusInternalServerError, err)
 		return
 	}
 
@@ -193,9 +193,7 @@ func (h *ContentHandler) ListContent(w http.ResponseWriter, r *http.Request) {
 
 	items, total, err := h.contentService.ListContent(r.Context(), opts)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": err.Error(), "message": err.Error()})
+		writeHandlerError(w, http.StatusInternalServerError, err)
 		return
 	}
 

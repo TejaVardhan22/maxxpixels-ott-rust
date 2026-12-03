@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { Button, Card, Input, Typography, message } from "antd"
 import { apiGet, apiPost, TOKEN_KEY, USER_KEY } from "../../providers/api";
+import { registerPortalDevice } from "../../utils/deviceInfo";
 
 const { Title, Text } = Typography;
 
@@ -59,6 +60,7 @@ export const ProducerLoginPage: React.FC = () => {
       } else {
         localStorage.setItem(USER_KEY, JSON.stringify({ email, name: email.split("@")[0] }));
       }
+      registerPortalDevice("PRODUCER_DASHBOARD").catch(() => {});
       message.success("Welcome to Producer Studio!");
       const isProducerHost = typeof window !== "undefined" && window.location.hostname.toLowerCase().startsWith("producer.");
       navigate(isProducerHost ? "/dashboard" : "/producer/dashboard", { replace: true });

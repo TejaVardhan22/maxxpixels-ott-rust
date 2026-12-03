@@ -296,6 +296,44 @@ func (c *AdminOpsController) AdminServiceLogs(w http.ResponseWriter, r *http.Req
 	WriteJSON(w, rows)
 }
 
+func (c *AdminOpsController) AdminAppErrorLogs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		WriteErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	app := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("app")))
+	level := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("level")))
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	rows, _ := c.svc.ListAppErrorLogs(r.Context(), limit, app, level, q)
+	WriteJSON(w, rows)
+}
+
+func (c *AdminOpsController) RecordClientErrorLog(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		WriteErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	body, _ := DecodeJSONMap(r, true)
+	uid := ExtractUserID(r, c.jwtSecret)
+	if uid > 0 {
+		body["userId"] = uid
+	}
+	body["ipAddress"] = ClientIPFromRequest(r)
+	if _, ok := body["rawError"]; !ok {
+		if msg, ok2 := body["message"].(string); ok2 {
+			body["rawError"] = msg
+		}
+	}
+	if _, ok := body["stackTrace"]; !ok {
+		if st, ok2 := body["stack"].(string); ok2 {
+			body["stackTrace"] = st
+		}
+	}
+	c.svc.RecordAppErrorLog(r.Context(), body)
+	WriteStatusJSON(w, http.StatusAccepted, map[string]interface{}{"status": "ok"})
+}
+
 func (c *AdminOpsController) AdminBackup(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	path, _ := StripPrefixes(r.URL.Path, "api/v1/admin/backup", "api/admin/backup", "admin/backup")

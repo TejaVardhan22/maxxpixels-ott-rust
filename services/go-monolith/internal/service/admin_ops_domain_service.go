@@ -51,6 +51,7 @@ func NewAdminOpsDomainService(
 		repo.EnsureBackupTable()
 		repo.EnsureSecurityTables()
 		repo.EnsureOpsChatTable()
+		repo.EnsureAppErrorLogsTable()
 	}
 	return &AdminOpsDomainService{
 		repo:       repo,
@@ -330,6 +331,74 @@ func (s *AdminOpsDomainService) ListServiceLogs(ctx context.Context, limit int, 
 		return []map[string]interface{}{}, nil
 	}
 	return s.repo.ListServiceLogs(ctx, limit, level, service, q)
+}
+
+func truncateStr(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if maxLen <= 0 || len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
+}
+
+// RecordAppErrorLog normalizes and persists a server or client error log into app_error_logs.
+func (s *AdminOpsDomainService) RecordAppErrorLog(ctx context.Context, input map[string]interface{}) {
+	if s == nil || s.repo == nil || input == nil {
+		return
+	}
+	app := strings.ToUpper(strings.TrimSpace(fmt.Sprintf("%v", input["app"])))
+	switch app {
+	case "API", "WEB", "MOBILE", "PRODUCER", "ADMIN":
+	default:
+		app = "API"
+	}
+	level := strings.ToUpper(strings.TrimSpace(fmt.Sprintf("%v", input["level"])))
+	switch level {
+	case "INFO", "WARN", "ERROR":
+	default:
+		level = "ERROR"
+	}
+	extraJSON := ""
+	if ex, ok := input["extra"]; ok && ex != nil {
+		if b, err := json.Marshal(ex); err == nil {
+			extraJSON = truncateStr(string(b), 4000)
+		}
+	} else if exStr, ok := input["extraJson"].(string); ok {
+		extraJSON = truncateStr(exStr, 4000)
+	}
+	strField := func(k string, maxLen int) string {
+		if v, ok := input[k].(string); ok {
+			return truncateStr(v, maxLen)
+		}
+		return ""
+	}
+	row := map[string]interface{}{
+		"app":          app,
+		"level":        level,
+		"reference_id": strField("referenceId", 32),
+		"method":       strings.ToUpper(strField("method", 16)),
+		"path":         strField("path", 500),
+		"status_code":  repository.ToInt64(input["statusCode"]),
+		"user_id":      repository.ToInt64(input["userId"]),
+		"user_email":   strField("userEmail", 255),
+		"ip_address":   strField("ipAddress", 100),
+		"message":      strField("message", 2000),
+		"raw_error":    strField("rawError", 4000),
+		"stack_trace":  strField("stackTrace", 8000),
+		"extra_json":   extraJSON,
+		"created_at":   time.Now().UTC(),
+	}
+	_ = s.repo.InsertAppErrorLog(ctx, row)
+}
+
+func (s *AdminOpsDomainService) ListAppErrorLogs(ctx context.Context, limit int, app, level, q string) ([]map[string]interface{}, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	if s.repo == nil {
+		return []map[string]interface{}{}, nil
+	}
+	return s.repo.ListAppErrorLogs(ctx, limit, app, level, q)
 }
 
 func (s *AdminOpsDomainService) ListBackups(ctx context.Context) ([]map[string]interface{}, error) {

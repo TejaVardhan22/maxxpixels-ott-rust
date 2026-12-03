@@ -22,6 +22,94 @@ function resolveUrl(path: string): string {
   return `${API_BASE}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
+const PORTAL_TECH_PATTERNS = [
+  "sqlstate",
+  "sql:",
+  "sql ",
+  "pq:",
+  "gorm",
+  "postgres",
+  "pgx",
+  "redis",
+  "dial tcp",
+  "connection refused",
+  "econnrefused",
+  "unexpected eof",
+  "panic",
+  "runtime error",
+  "nil pointer",
+  "goroutine",
+  "stack trace",
+  "bunny",
+  "razorpay",
+  "firebase",
+  "fcm",
+  "smtp",
+  "jwt_secret",
+  "secret_key",
+  "client_secret",
+  "signing method",
+  "password_hash",
+  "password=",
+  "dsn=",
+  "127.0.0.1",
+  "localhost:",
+  "maxxpixels-",
+  "/opt/",
+  "/var/",
+  "unmarshal",
+  "strconv",
+  "invalid syntax",
+  "no rows",
+  "record not found",
+  "duplicate key",
+  "foreign key",
+  "violates",
+  "relation \"",
+  "column \"",
+  "syntax error",
+  "context deadline",
+  "i/o timeout",
+  "bad gateway",
+  "internal server error",
+  "nginx",
+  "cloudflare",
+  "<!doctype",
+  "<html",
+  "golang",
+];
+
+const PORTAL_NETWORK_PATTERNS = [
+  "failed to fetch",
+  "networkerror",
+  "network error",
+  "load failed",
+  "network request failed",
+  "timed out",
+  "timeout",
+];
+
+function sanitizePortalError(raw: string, status?: number, referenceId?: string): string {
+  const trimmed = (raw || "").trim();
+  const lower = trimmed.toLowerCase();
+  const refSuffix = referenceId ? ` (Ref: ${referenceId})` : "";
+
+  if (PORTAL_NETWORK_PATTERNS.some((p) => lower.includes(p)) || status === 408) {
+    return "Unable to reach the service right now. Please check your connection and try again.";
+  }
+  if (typeof status === "number" && status >= 500) {
+    return `Something went wrong on our end. Please try again shortly.${refSuffix}`;
+  }
+  if (!trimmed || PORTAL_TECH_PATTERNS.some((p) => lower.includes(p))) {
+    if (status === 403) return "You don't have permission to perform this action.";
+    if (status === 404) return "The requested item could not be found.";
+    if (status === 409) return "This action conflicts with existing data. Please refresh and try again.";
+    if (status === 429) return "Too many requests right now. Please wait a moment and try again.";
+    return `Unable to complete your request right now. Please try again.${refSuffix}`;
+  }
+  return trimmed;
+}
+
 export async function apiRequest<T = any>(
   path: string,
   options: RequestInit = {}
@@ -37,7 +125,8 @@ export async function apiRequest<T = any>(
     res = await fetch(resolveUrl(path), { ...options, headers });
   } catch (err) {
     captureAdminException(err, { path, method: options.method || "GET" });
-    throw err;
+    const rawNetMsg = err instanceof Error ? err.message : "Network error";
+    throw new Error(sanitizePortalError(rawNetMsg));
   }
   if (res.status === 401) {
     localStorage.removeItem(TOKEN_KEY);
@@ -53,27 +142,27 @@ export async function apiRequest<T = any>(
     ) {
       window.location.href = loginPath;
     }
-    throw new Error("Unauthorized");
+    throw new Error("Please sign in to continue.");
   }
   const text = await res.text();
   let json: any = {};
   try {
     json = text ? JSON.parse(text) : {};
   } catch {
-    const trimmed = text.trim();
-    const isHtml = /^<!doctype html|^<html/i.test(trimmed);
-    json = { message: isHtml ? `Backend gateway error (HTTP ${res.status})` : trimmed };
+    json = { message: text.trim() };
   }
   if (!res.ok) {
-    const err = new Error(json?.message || json?.error || `HTTP ${res.status}`);
+    const rawMsg = String(json?.message || json?.error || `HTTP ${res.status}`);
+    const refId = typeof json?.referenceId === "string" ? json.referenceId : undefined;
     if (res.status >= 500) {
-      captureAdminException(err, {
+      captureAdminException(new Error(rawMsg), {
         path,
         method: options.method || "GET",
         status: res.status,
+        referenceId: refId,
       });
     }
-    throw err;
+    throw new Error(sanitizePortalError(rawMsg, res.status, refId));
   }
   return (json?.data !== undefined ? json.data : json?.result !== undefined ? json.result : json) as T;
 }

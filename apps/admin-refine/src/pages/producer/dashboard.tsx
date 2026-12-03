@@ -6,6 +6,7 @@ import { Card, Row, Col, Typography, Table, Tag, Select, Space, Button, Spin, me
 import { LogoutOutlined, ReloadOutlined } from "@ant-design/icons";
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
 import { apiGet, TOKEN_KEY, USER_KEY } from "../../providers/api";
+import { registerPortalDevice } from "../../utils/deviceInfo";
 
 const { Title, Text } = Typography;
 
@@ -38,7 +39,16 @@ export default function ProducerDashboardPage() {
     }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+    try {
+      const key = "maxxpixels.producer-device-registered";
+      if (localStorage.getItem(TOKEN_KEY) && !sessionStorage.getItem(key)) {
+        sessionStorage.setItem(key, "1");
+        registerPortalDevice("PRODUCER_DASHBOARD").catch(() => {});
+      }
+    } catch {}
+  }, []);
 
   const onSelectContent = (id: number) => {
     setSelectedContentId(id);

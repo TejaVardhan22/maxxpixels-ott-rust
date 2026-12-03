@@ -167,11 +167,12 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 		}
 	}
 
+	isAdmin := uid > 0 && s.repo.IsAdminUser(ctx, uid)
 	if !isTrailer && mode != "AVOD" && mode != "FREE" {
 		if uid <= 0 {
 			return nil, NewServiceJSONError(401, map[string]interface{}{"error": "Authentication required", "message": "Authentication and active subscription required to watch content"})
 		}
-		if !s.repo.IsAdminUser(ctx, uid) {
+		if !isAdmin {
 			if mode == "TVOD" {
 				if !s.repo.HasActiveTVODPurchase(ctx, uid, contentID) {
 					return nil, NewServiceJSONError(403, map[string]interface{}{"error": "TVOD rental required", "message": "Rental or purchase required for this content"})
@@ -182,6 +183,43 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 					return nil, NewServiceJSONError(403, map[string]interface{}{"error": "Subscription required", "message": "An active subscription is required to watch this content"})
 				}
 			}
+		}
+	}
+
+	deviceID := ""
+	for _, k := range []string{"deviceId", "device_id"} {
+		if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
+			deviceID = strings.TrimSpace(v)
+			break
+		}
+	}
+	if !isTrailer && uid > 0 && !isAdmin {
+		if deviceID != "" && s.repo.IsUserDeviceRevoked(ctx, uid, deviceID) {
+			return nil, NewServiceJSONError(403, map[string]interface{}{
+				"error":   "Device revoked",
+				"code":    "DEVICE_REVOKED",
+				"message": "This device has been logged out. Please sign in again.",
+			})
+		}
+		plan := s.repo.GetUserActivePlanLimits(ctx, uid)
+		maxStreams := plan.MaxConcurrentStreams
+		if maxStreams <= 0 {
+			maxStreams = 1
+		}
+		activeOthers, cntErr := s.repo.CountActivePlaybackSessions(ctx, uid, deviceID, 3*time.Minute)
+		if cntErr == nil && activeOthers >= int64(maxStreams) {
+			planName := plan.Name
+			if strings.TrimSpace(planName) == "" {
+				planName = "Free"
+			}
+			return nil, NewServiceJSONError(409, map[string]interface{}{
+				"error":                   "Concurrent stream limit reached",
+				"code":                    "CONCURRENT_STREAM_LIMIT_REACHED",
+				"message":                 fmt.Sprintf("Your %s plan allows %d concurrent stream(s). Stop playback on another screen to watch here.", planName, maxStreams),
+				"maxConcurrentStreams":    maxStreams,
+				"activeConcurrentStreams": activeOthers,
+				"planName":                planName,
+			})
 		}
 	}
 
@@ -259,16 +297,12 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 	sessionID := fmt.Sprintf("sess_%d_%d", time.Now().UnixMilli(), time.Now().UnixNano()%1000000)
 	resumePos := int64(0)
 	if streamURL != "" && !isTrailer {
-		deviceID := ""
-		for _, k := range []string{"deviceId", "device_id"} {
-			if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
-				deviceID = strings.TrimSpace(v)
-				break
-			}
-		}
 		s.incrementContentViewDeduped(ctx, contentID, uid, deviceID, clientIP)
 
 		now := time.Now().UTC()
+		if uid > 0 && deviceID != "" {
+			_ = s.repo.DeactivateDevicePlaybackSessions(ctx, uid, deviceID, now)
+		}
 		pid := s.repo.ResolveDefaultProfileID(ctx, uid)
 		sessRow := map[string]interface{}{
 			"session_id": sessionID, "session_token": sessionID, "content_id": contentID,
@@ -339,6 +373,17 @@ func (s *PlaybackDomainService) Heartbeat(ctx context.Context, uid int64, body m
 	now := time.Now().UTC()
 
 	if sessionTok != "" {
+		sessUID, sessDevID, sessActive := s.repo.GetPlaybackSessionMeta(ctx, sessionTok)
+		checkUID := uid
+		if checkUID == 0 {
+			checkUID = sessUID
+		}
+		if (checkUID > 0 && sessDevID != "" && s.repo.IsUserDeviceRevoked(ctx, checkUID, sessDevID)) || (sessUID > 0 && !sessActive) {
+			_, _ = s.repo.UpdatePlaybackSession(ctx, sessionTok, map[string]interface{}{
+				"status": "STOPPED", "is_active": false, "updated_at": now,
+			})
+			return map[string]interface{}{"status": "revoked", "active": false, "code": "DEVICE_REVOKED"}
+		}
 		foundCID, _ := s.repo.UpdatePlaybackSession(ctx, sessionTok, map[string]interface{}{
 			"last_heartbeat": now, "last_heartbeat_at": now,
 			"current_position_seconds": posSecs, "total_duration_seconds": durSecs,

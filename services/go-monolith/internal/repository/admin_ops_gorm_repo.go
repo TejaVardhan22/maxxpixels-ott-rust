@@ -74,25 +74,89 @@ func (r *adminOpsGormRepo) ListAdminUsers(ctx context.Context, search string) ([
 
 func (r *adminOpsGormRepo) ListAdminDevices(ctx context.Context, userID string) ([]map[string]interface{}, error) {
 	rows := make([]map[string]interface{}, 0)
-	q := r.db.WithContext(ctx).Table("devices").
-		Select(`id, user_id, COALESCE(device_type,'') as device_type, COALESCE(device_id,'') as device_id, COALESCE(device_name,'') as device_name, COALESCE(device_model,'') as device_model, COALESCE(app_version,'') as app_version, COALESCE(platform,'') as platform, COALESCE(os_version,'') as os_version, is_active, COALESCE(last_active_at::text, created_at::text, '') as last_seen, COALESCE(created_at::text,'') as created_at`).
-		Order("id DESC").Limit(200)
+	userPhoneSel := "COALESCE(u.phone,'') as user_phone"
+	if r.schema != nil && r.schema.TableColumns("users")["phone_number"] {
+		userPhoneSel = "COALESCE(NULLIF(u.phone,''), u.phone_number, '') as user_phone"
+	}
+	devCols := map[string]bool{}
+	if r.schema != nil {
+		if cols := r.schema.TableColumns("devices"); cols != nil {
+			devCols = cols
+		}
+	}
+	optStr := func(col string) string {
+		if len(devCols) == 0 || devCols[col] {
+			return fmt.Sprintf("COALESCE(d.%s,'') as %s", col, col)
+		}
+		return fmt.Sprintf("'' as %s", col)
+	}
+	optBool := func(col string) string {
+		if len(devCols) == 0 || devCols[col] {
+			return fmt.Sprintf("COALESCE(d.%s,false) as %s", col, col)
+		}
+		return fmt.Sprintf("false as %s", col)
+	}
+	q := r.db.WithContext(ctx).Table("devices d").
+		Joins("LEFT JOIN users u ON u.id = d.user_id").
+		Select(strings.Join([]string{
+			"d.id",
+			"d.user_id",
+			"COALESCE(u.full_name,'') as user_name",
+			"COALESCE(u.email,'') as user_email",
+			userPhoneSel,
+			"COALESCE(NULLIF(d.device_type,''), d.platform, '') as device_type",
+			"COALESCE(d.device_id,'') as device_id",
+			"COALESCE(d.device_name,'') as device_name",
+			optStr("device_brand"),
+			optStr("device_model"),
+			optStr("app_version"),
+			optStr("app_build"),
+			optStr("app_source"),
+			optStr("platform"),
+			optStr("os_name"),
+			optStr("os_version"),
+			optStr("browser_name"),
+			optStr("browser_version"),
+			optStr("ip_address"),
+			optStr("user_agent"),
+			optBool("is_emulator"),
+			optBool("is_tablet"),
+			"d.is_active",
+			"EXISTS (SELECT 1 FROM playback_sessions ps WHERE ps.user_id = d.user_id AND COALESCE(ps.device_id,'') = COALESCE(d.device_id,'') AND COALESCE(ps.device_id,'') <> '' AND UPPER(COALESCE(ps.status,'')) = 'ACTIVE' AND COALESCE(ps.is_active, true) = true AND COALESCE(ps.last_heartbeat, ps.last_heartbeat_at, ps.started_at) >= NOW() - INTERVAL '3 minutes') as is_streaming",
+			"COALESCE(d.last_active_at::text, d.created_at::text, '') as last_seen",
+			"COALESCE(d.created_at::text,'') as created_at",
+		}, ", ")).
+		Order("COALESCE(d.last_active_at, d.created_at) DESC NULLS LAST, d.id DESC").Limit(200)
 	if userID != "" {
-		q = q.Where("user_id = ?", userID)
+		q = q.Where("d.user_id = ?", userID)
 	}
 	if err := q.Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	for i := range rows {
 		rows[i]["userId"] = rows[i]["user_id"]
+		rows[i]["userName"] = rows[i]["user_name"]
+		rows[i]["userEmail"] = rows[i]["user_email"]
+		rows[i]["userPhone"] = rows[i]["user_phone"]
 		rows[i]["deviceType"] = rows[i]["device_type"]
 		rows[i]["deviceId"] = rows[i]["device_id"]
 		rows[i]["deviceName"] = rows[i]["device_name"]
+		rows[i]["deviceBrand"] = rows[i]["device_brand"]
 		rows[i]["deviceModel"] = rows[i]["device_model"]
 		rows[i]["appVersion"] = rows[i]["app_version"]
+		rows[i]["appBuild"] = rows[i]["app_build"]
+		rows[i]["appSource"] = rows[i]["app_source"]
 		rows[i]["platform"] = rows[i]["platform"]
+		rows[i]["osName"] = rows[i]["os_name"]
 		rows[i]["osVersion"] = rows[i]["os_version"]
+		rows[i]["browserName"] = rows[i]["browser_name"]
+		rows[i]["browserVersion"] = rows[i]["browser_version"]
+		rows[i]["ipAddress"] = rows[i]["ip_address"]
+		rows[i]["userAgent"] = rows[i]["user_agent"]
+		rows[i]["isEmulator"] = rows[i]["is_emulator"]
+		rows[i]["isTablet"] = rows[i]["is_tablet"]
 		rows[i]["isActive"] = rows[i]["is_active"]
+		rows[i]["isStreaming"] = rows[i]["is_streaming"]
 		rows[i]["lastSeen"] = rows[i]["last_seen"]
 		rows[i]["createdAt"] = rows[i]["created_at"]
 	}
@@ -714,7 +778,11 @@ func (r *adminOpsGormRepo) UpdateAdminUserStatus(ctx context.Context, id int64, 
 }
 
 func (r *adminOpsGormRepo) RevokeAdminUserDevices(ctx context.Context, userID int64) error {
+	now := time.Now().UTC()
 	_ = r.db.WithContext(ctx).Table("refresh_tokens").Where("user_id = ?", userID).Delete(nil).Error
+	_ = r.db.WithContext(ctx).Table("playback_sessions").
+		Where("user_id = ? AND UPPER(COALESCE(status,'')) = 'ACTIVE'", userID).
+		Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error
 	return r.db.WithContext(ctx).Table("devices").Where("user_id = ?", userID).Update("is_active", false).Error
 }
 
@@ -730,6 +798,17 @@ func (r *adminOpsGormRepo) ResetAdminUserPassword(ctx context.Context, userID in
 }
 
 func (r *adminOpsGormRepo) RevokeDeviceByID(ctx context.Context, id int64) error {
+	var dev struct {
+		UserID   int64
+		DeviceID string
+	}
+	_ = r.db.WithContext(ctx).Table("devices").Select("user_id, COALESCE(device_id,'') as device_id").Where("id = ?", id).Limit(1).Scan(&dev).Error
+	if dev.UserID > 0 && dev.DeviceID != "" {
+		now := time.Now().UTC()
+		_ = r.db.WithContext(ctx).Table("playback_sessions").
+			Where("user_id = ? AND device_id = ? AND UPPER(COALESCE(status,'')) = 'ACTIVE'", dev.UserID, dev.DeviceID).
+			Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error
+	}
 	return r.db.WithContext(ctx).Table("devices").Where("id = ?", id).Update("is_active", false).Error
 }
 
@@ -815,4 +894,79 @@ func (r *adminOpsGormRepo) UpdateDRMRule(ctx context.Context, id int64, body map
 
 func (r *adminOpsGormRepo) DeleteDRMRule(ctx context.Context, id int64) error {
 	return r.db.WithContext(ctx).Table("drm_rules").Where("id = ?", id).Delete(nil).Error
+}
+
+func (r *adminOpsGormRepo) EnsureAppErrorLogsTable() {
+	if r.db == nil {
+		return
+	}
+	ddls := []string{
+		`CREATE TABLE IF NOT EXISTS app_error_logs (
+			id BIGSERIAL PRIMARY KEY,
+			app VARCHAR(32) NOT NULL DEFAULT 'API',
+			level VARCHAR(16) NOT NULL DEFAULT 'ERROR',
+			reference_id VARCHAR(32),
+			method VARCHAR(16),
+			path TEXT,
+			status_code INT DEFAULT 0,
+			user_id BIGINT DEFAULT 0,
+			user_email VARCHAR(255),
+			ip_address VARCHAR(100),
+			message TEXT,
+			raw_error TEXT,
+			stack_trace TEXT,
+			extra_json TEXT,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_app_error_logs_created ON app_error_logs (created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_app_error_logs_app ON app_error_logs (app)`,
+	}
+	for _, stmt := range ddls {
+		_ = r.db.Exec(stmt).Error
+	}
+	if r.schema != nil {
+		r.schema.InvalidateTable("app_error_logs")
+	}
+}
+
+func (r *adminOpsGormRepo) InsertAppErrorLog(ctx context.Context, row map[string]interface{}) error {
+	if r.db == nil {
+		return nil
+	}
+	if _, ok := row["created_at"]; !ok {
+		row["created_at"] = time.Now().UTC()
+	}
+	clean := r.schema.FilterColumns("app_error_logs", row)
+	return r.db.WithContext(ctx).Table("app_error_logs").Create(clean).Error
+}
+
+func (r *adminOpsGormRepo) ListAppErrorLogs(ctx context.Context, limit int, app, level, q string) ([]map[string]interface{}, error) {
+	if r.db == nil {
+		return []map[string]interface{}{}, nil
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	dbq := r.db.WithContext(ctx).Table("app_error_logs").Order("id DESC").Limit(limit)
+	if a := strings.ToUpper(strings.TrimSpace(app)); a != "" && a != "ALL" {
+		dbq = dbq.Where("UPPER(COALESCE(app,'')) = ?", a)
+	}
+	if lv := strings.ToUpper(strings.TrimSpace(level)); lv != "" && lv != "ALL" {
+		dbq = dbq.Where("UPPER(COALESCE(level,'')) = ?", lv)
+	}
+	if s := strings.TrimSpace(q); s != "" {
+		like := "%" + s + "%"
+		dbq = dbq.Where(
+			"COALESCE(reference_id,'') ILIKE ? OR COALESCE(message,'') ILIKE ? OR COALESCE(raw_error,'') ILIKE ? OR COALESCE(path,'') ILIKE ? OR COALESCE(user_email,'') ILIKE ?",
+			like, like, like, like, like,
+		)
+	}
+	rows := make([]map[string]interface{}, 0)
+	if err := dbq.Find(&rows).Error; err != nil {
+		return []map[string]interface{}{}, nil
+	}
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+	}
+	return rows, nil
 }

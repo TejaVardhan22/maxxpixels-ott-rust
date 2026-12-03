@@ -1,8 +1,16 @@
 import * as Sentry from "@sentry/react";
 import React from "react";
-import { USER_KEY } from "./api";
+import { getToken, USER_KEY } from "./api";
 
 let initialized = false;
+
+export function isProducerPortalContext(): boolean {
+  if (typeof window === "undefined") return false;
+  return (
+    window.location.hostname.toLowerCase().startsWith("producer.") ||
+    window.location.pathname.startsWith("/producer")
+  );
+}
 
 export function syncAdminSentryUser(): void {
   if (!initialized) return;
@@ -51,9 +59,49 @@ export function initAdminSentry(): boolean {
 }
 
 export function captureAdminException(error: unknown, extra?: Record<string, unknown>): void {
+  const isProducer = isProducerPortalContext();
+  const appTag = isProducer ? "PRODUCER" : "ADMIN";
+
+  if (typeof window !== "undefined") {
+    const rawPath = String(extra?.path || window.location.pathname || "");
+    if (!rawPath.includes("logs/client-error")) {
+      const token = getToken();
+      let userEmail: string | undefined;
+      try {
+        const rawUser = localStorage.getItem(USER_KEY);
+        if (rawUser) {
+          userEmail = JSON.parse(rawUser)?.email;
+        }
+      } catch {}
+      const errMsg = error instanceof Error ? error.message : String(error || "Portal error");
+      const errStack = error instanceof Error ? error.stack || "" : "";
+      const statusCode = Number(extra?.status || 0);
+      void fetch("/api/v1/logs/client-error", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          app: appTag,
+          level: "ERROR",
+          method: typeof extra?.method === "string" ? extra.method : undefined,
+          path: rawPath,
+          statusCode: Number.isFinite(statusCode) ? statusCode : 0,
+          userEmail,
+          message: errMsg,
+          rawError: errMsg,
+          stackTrace: errStack,
+          extra,
+        }),
+      }).catch(() => {});
+    }
+  }
+
   if (!initialized && !initAdminSentry()) return;
   syncAdminSentryUser();
   Sentry.withScope((scope) => {
+    scope.setTag("portal", isProducer ? "producer" : "admin");
     if (extra) {
       for (const [k, v] of Object.entries(extra)) {
         scope.setExtra(k, v);
@@ -64,13 +112,11 @@ export function captureAdminException(error: unknown, extra?: Record<string, unk
 }
 
 export function AdminErrorFallback({
-  error,
   resetError,
 }: {
   error: unknown;
   resetError: () => void;
 }): React.ReactElement {
-  const message = error instanceof Error ? error.message : String(error || "Unexpected error");
   return React.createElement(
     "div",
     {
@@ -88,7 +134,11 @@ export function AdminErrorFallback({
       },
     },
     React.createElement("h2", { style: { marginBottom: "8px", fontSize: "20px" } }, "Something went wrong"),
-    React.createElement("p", { style: { color: "#94a3b8", marginBottom: "16px", maxWidth: "480px" } }, message),
+    React.createElement(
+      "p",
+      { style: { color: "#94a3b8", marginBottom: "16px", maxWidth: "480px" } },
+      "We ran into a temporary issue loading this view. Our team has been notified."
+    ),
     React.createElement(
       "button",
       {

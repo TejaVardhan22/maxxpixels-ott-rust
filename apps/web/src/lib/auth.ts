@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { setUserToken } from '@ott/shared';
 import type { LoginUserResult, SessionContext } from '@ott/shared';
+import { getWebDeviceId } from '@/lib/device';
 
 const AUTH_KEY = 'ott-auth-user';
 const AUTH_EVENT = 'ott-auth-change';
@@ -180,7 +181,7 @@ export function buildWebSessionContext(
   if (!user?.id || !user.auth_token) return undefined;
   return {
     userId: user.id,
-    deviceId: `web-${user.id}`,
+    deviceId: getWebDeviceId(user.id),
     isKidsProfile: user.parent_control_status === 1,
   };
 }

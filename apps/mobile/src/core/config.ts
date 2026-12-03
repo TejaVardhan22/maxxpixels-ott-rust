@@ -26,7 +26,7 @@ export class AppConfig {
     this._customSentryDsn = clean || undefined;
   }
 
-  static appVersion: string = '1.0.37';
+  static appVersion: string = '1.2.1';
 
   public static get apiBaseUrl(): string {
     if (this._customBaseUrl) return this._customBaseUrl;

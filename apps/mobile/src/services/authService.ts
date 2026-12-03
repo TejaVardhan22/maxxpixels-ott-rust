@@ -3,11 +3,11 @@ import { Platform } from 'react-native';
 import { User, parseUser } from '../types';
 import { ApiClient } from './apiClient';
 import { AppConfig } from '../core/config';
+import { getMobileDeviceMetadata, getPersistentDeviceId, registerCurrentDevice } from './deviceService';
 import { setupPushNotifications } from './pushNotificationService';
 
 const SESSION_KEY = 'ott-mobile-session';
 const REFRESH_TOKEN_KEY = 'ott-mobile-refresh-token';
-const DEVICE_ID_KEY = 'ott-mobile-device-id';
 const LAST_ACTIVE_KEY = 'ott-mobile-last-active';
 
 // Production token obfuscation helper to protect tokens at rest on device
@@ -146,8 +146,9 @@ class AuthServiceClass {
               this._authToken = session.authToken;
               this._refreshToken = storedRefreshToken ? decryptData(storedRefreshToken) : session.refreshToken || null;
               await AsyncStorage.setItem(LAST_ACTIVE_KEY, new Date().toISOString());
-              // Silently sync latest subscription entitlements and register push token in background
+              // Silently sync latest subscription entitlements, register device, and register push token in background
               this.syncSubscription().catch(() => {});
+              registerCurrentDevice(this._authToken || undefined).catch(() => {});
               setupPushNotifications(this._authToken || undefined).catch(() => {});
             }
           } catch {
@@ -164,16 +165,7 @@ class AuthServiceClass {
   }
 
   public async getDeviceId(): Promise<string> {
-    try {
-      let deviceId = await AsyncStorage.getItem(DEVICE_ID_KEY);
-      if (!deviceId) {
-        deviceId = `mobile-${Platform.OS}-${Date.now()}-${Math.floor(Math.random() * 1000000)}`;
-        await AsyncStorage.setItem(DEVICE_ID_KEY, deviceId);
-      }
-      return deviceId;
-    } catch {
-      return `mobile-${Platform.OS}-${Date.now()}`;
-    }
+    return getPersistentDeviceId();
   }
 
   private parseAuthResponse(response: any): { user: User; accessToken: string; refreshToken?: string } {
@@ -211,6 +203,7 @@ class AuthServiceClass {
       });
       await AsyncStorage.setItem(SESSION_KEY, encryptData(sessionJson));
       await AsyncStorage.setItem(LAST_ACTIVE_KEY, new Date().toISOString());
+      registerCurrentDevice(this._authToken || undefined).catch(() => {});
       setupPushNotifications(this._authToken || undefined).catch(() => {});
     } catch (e) {
       console.warn('saveSession error:', e);
@@ -306,7 +299,7 @@ class AuthServiceClass {
       isRegistration?: boolean;
     }
   ): Promise<User> {
-    const deviceId = await this.getDeviceId();
+    const deviceMeta = await getMobileDeviceMetadata();
     const cleanMobile = mobile.trim();
     const e164 = cleanMobile.startsWith('+') ? cleanMobile : `+91${cleanMobile.replace(/\D/g, '')}`;
     const refCode = extra?.referenceCode || extra?.reference_code || extra?.agentCode || undefined;
@@ -318,8 +311,7 @@ class AuthServiceClass {
       otp: otp.trim(),
       mode: extra?.isRegistration ? 'register' : 'login',
       isRegister: extra?.isRegistration === true,
-      deviceId,
-      platform: Platform.OS.toUpperCase(),
+      ...deviceMeta,
     };
     const fn = (fullName || '').trim();
     const first = (extra?.firstName || '').trim();

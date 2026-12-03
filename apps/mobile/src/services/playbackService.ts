@@ -5,6 +5,7 @@ import { CatalogItem, PlaybackConfig } from '../types';
 import { ApiClient } from './apiClient';
 import { AuthService } from './authService';
 import { AppConfig } from '../core/config';
+import { getPersistentDeviceId } from './deviceService';
 
 export class PlaybackService {
   public static normalizePlaybackUrl(rawUrl?: any): string {
@@ -39,6 +40,7 @@ export class PlaybackService {
     if (!cleanId || cleanId === '0' || cleanId === 'NaN' || cleanId === 'undefined')
       throw new Error('No playable title was selected.');
     const devType = Platform.OS === 'ios' ? 'IOS' : 'ANDROID';
+    const deviceId = await getPersistentDeviceId();
     const result = await ApiClient.postApi(
       'video/play',
       {
@@ -50,7 +52,8 @@ export class PlaybackService {
         device: 'mobile',
         device_type: devType,
         deviceType: devType,
-        device_id: `mobile-${Platform.OS}-${AuthService.user?.id || 'client'}`,
+        deviceId,
+        device_id: deviceId,
       },
       { userToken: AuthService.authToken || undefined },
     );
@@ -198,6 +201,7 @@ export class PlaybackService {
   ): Promise<void> {
     if (!sessionToken) return;
     const devType = Platform.OS === 'ios' ? 'IOS' : 'ANDROID';
+    const deviceId = await getPersistentDeviceId();
     try {
       await ApiClient.postApi(
         'playback/heartbeat',
@@ -211,6 +215,8 @@ export class PlaybackService {
           totalDurationSeconds: Math.max(0, Math.floor(params?.durationSeconds || 0)),
           deviceType: devType,
           device_type: devType,
+          deviceId,
+          device_id: deviceId,
         },
         { userToken: AuthService.authToken || undefined },
       );
@@ -229,6 +235,7 @@ export class PlaybackService {
   ): Promise<void> {
     if (!sessionToken) return;
     const devType = Platform.OS === 'ios' ? 'IOS' : 'ANDROID';
+    const deviceId = await getPersistentDeviceId();
     try {
       await ApiClient.postApi(
         'playback/stop',
@@ -242,6 +249,8 @@ export class PlaybackService {
           durationSeconds: Math.max(0, Math.floor(params?.durationSeconds || 0)),
           deviceType: devType,
           device_type: devType,
+          deviceId,
+          device_id: deviceId,
         },
         { userToken: AuthService.authToken || undefined },
       );
@@ -257,6 +266,7 @@ export class PlaybackService {
     try {
       // Direct REST playback progress tracking
       const devType = Platform.OS === 'ios' ? 'IOS' : 'ANDROID';
+      const deviceId = await getPersistentDeviceId();
       await ApiClient.postApi(
         'playback/progress',
         {
@@ -271,7 +281,8 @@ export class PlaybackService {
           device_type: devType,
           deviceType: devType,
           device: 'mobile',
-          device_id: `mobile-${Platform.OS}-${AuthService.user?.id || 'client'}`,
+          deviceId,
+          device_id: deviceId,
         },
         { userToken: AuthService.authToken || undefined },
       );

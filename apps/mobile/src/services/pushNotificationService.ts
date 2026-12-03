@@ -10,6 +10,7 @@ import {
 } from '@react-native-firebase/messaging';
 import { PermissionsAndroid, Platform } from 'react-native';
 import { ApiClient } from './apiClient';
+import { getMobileDeviceMetadata } from './deviceService';
 
 /**
  * Safe getter for messaging instance
@@ -87,13 +88,12 @@ async function registerFcmTokenWithBackend(fcmToken: string): Promise<void> {
   const authToken = ApiClient.getUserToken();
   if (!authToken) return;
 
+  const meta = await getMobileDeviceMetadata();
   const devicePayload = {
+    ...meta,
     fcmToken,
     deviceToken: fcmToken,
     token: fcmToken,
-    platform: Platform.OS.toUpperCase(),
-    deviceId: Platform.OS === 'android' ? 'android-mobile' : 'ios-mobile',
-    deviceName: Platform.OS === 'android' ? 'Android Mobile' : 'iOS Mobile',
   };
 
   try {

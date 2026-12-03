@@ -63,9 +63,7 @@ func (h *UserHandler) Register(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.userService.Register(r.Context(), req.Email, req.Password, req.FullName, req.Phone)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": err.Error(), "message": err.Error()})
+		writeHandlerError(w, http.StatusBadRequest, err)
 		return
 	}
 
@@ -280,7 +278,7 @@ func (h *UserHandler) updateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.userService.UpdateProfile(r.Context(), id, req.FullName, req.Phone, req.AvatarURL); err != nil {
-		http.Error(w, err.Error(), 500)
+		writeHandlerError(w, http.StatusInternalServerError, err)
 		return
 	}
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -135,6 +136,30 @@ func main() {
 		PaymentPerMinute: cfg.RateLimitPaymentPerMinute,
 	})(cached))
 	handler = httpx.MaintenanceMiddleware(db)(handler)
+	httpx.SetServerErrorRecorder(func(rec httpx.ServerErrorRecord) {
+		uid, _ := strconv.ParseInt(rec.UserID, 10, 64)
+		payload := map[string]interface{}{
+			"app":         rec.App,
+			"level":       rec.Level,
+			"referenceId": rec.ReferenceID,
+			"method":      rec.Method,
+			"path":        rec.Path,
+			"statusCode":  rec.Status,
+			"userId":      uid,
+			"userEmail":   rec.UserEmail,
+			"ipAddress":   rec.IPAddress,
+			"message":     rec.Message,
+			"rawError":    rec.RawError,
+			"stackTrace":  rec.StackTrace,
+		}
+		if c.AsyncDispatcher != nil {
+			c.AsyncDispatcher.Go("record-error-log", func(bgCtx context.Context) {
+				c.AdminOpsDomainService.RecordAppErrorLog(bgCtx, payload)
+			})
+			return
+		}
+		go c.AdminOpsDomainService.RecordAppErrorLog(context.Background(), payload)
+	})
 	handler = httpx.SentryMiddleware(cfg.JWTSecret)(handler)
 
 	stop := make(chan os.Signal, 1)

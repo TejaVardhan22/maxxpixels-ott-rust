@@ -69,12 +69,39 @@ type ProducerPerfItem struct {
 	AdsRun        int64   `json:"adsRun"`
 }
 
+// DeviceUpsertInput carries client-supplied metadata persisted when registering or updating a device.
+type DeviceUpsertInput struct {
+	DeviceID       string
+	DeviceName     string
+	DeviceBrand    string
+	DeviceModel    string
+	DeviceType     string
+	Platform       string
+	OSName         string
+	OSVersion      string
+	BrowserName    string
+	BrowserVersion string
+	AppVersion     string
+	AppBuild       string
+	AppSource      string
+	UserAgent      string
+	FCMToken       string
+	IPAddress      string
+	IsEmulator     *bool
+	IsTablet       *bool
+}
+
 // AuthAccountRepository handles user auth accounts, OTP logins, profiles, user devices, and referrals.
 type AuthAccountRepository interface {
+	EnsureDevicesSchema()
 	FindUserByPhones(ctx context.Context, phones []string) (map[string]interface{}, error)
 	CreateOTPUser(ctx context.Context, uuid, email, plusPhone, fullName string, now time.Time) (int64, error)
 	UpdateUserLogin(ctx context.Context, userID int64, email string, now time.Time) error
-	UpsertUserDevice(ctx context.Context, userID int64, deviceID, deviceName, fcmToken, platform string, now time.Time) error
+	GetUserDeviceByDeviceID(ctx context.Context, userID int64, deviceID string) (exists bool, isActive bool, err error)
+	CountActiveUserDevices(ctx context.Context, userID int64) (int64, error)
+	IsAdminOrProducerUser(ctx context.Context, userID int64) bool
+	ListActiveStreamingDeviceIDs(ctx context.Context, userID int64, staleWindow time.Duration) ([]string, int64, error)
+	UpsertUserDevice(ctx context.Context, userID int64, input DeviceUpsertInput, now time.Time) error
 	GetUserRoleNames(ctx context.Context, userID int64) ([]string, error)
 	GetUserSummaryByID(ctx context.Context, userID int64) (map[string]interface{}, error)
 	GetUserAuthSecrets(ctx context.Context, userID int64) (passwordHash, parentalPIN string, err error)
@@ -166,6 +193,11 @@ type PlaybackAdminRepository interface {
 	ResolveDefaultProfileID(ctx context.Context, userID int64) int64
 	CreatePlaybackSession(ctx context.Context, row map[string]interface{}) error
 	UpdatePlaybackSession(ctx context.Context, sessionTok string, updates map[string]interface{}) (int64, error)
+	GetUserActivePlanLimits(ctx context.Context, userID int64) DevicePlanLimits
+	IsUserDeviceRevoked(ctx context.Context, userID int64, deviceID string) bool
+	CountActivePlaybackSessions(ctx context.Context, userID int64, excludeDeviceID string, staleWindow time.Duration) (int64, error)
+	DeactivateDevicePlaybackSessions(ctx context.Context, userID int64, deviceID string, now time.Time) error
+	GetPlaybackSessionMeta(ctx context.Context, sessionTok string) (userID int64, deviceID string, isActive bool)
 	GetWatchHistoryResumePosition(ctx context.Context, userID, contentID int64) int64
 	UpsertWatchHistory(ctx context.Context, uid, pid, contentID, episodeID, posSecs, durSecs int64, pct float64, completed bool, now time.Time) error
 	DeleteWatchHistory(ctx context.Context, userID, contentID int64) error
@@ -336,6 +368,9 @@ type AdminOpsRepository interface {
 
 	ListActivityLogs(ctx context.Context, limit int, action, module, q string) ([]map[string]interface{}, error)
 	ListServiceLogs(ctx context.Context, limit int, level, service, q string) ([]map[string]interface{}, error)
+	EnsureAppErrorLogsTable()
+	InsertAppErrorLog(ctx context.Context, row map[string]interface{}) error
+	ListAppErrorLogs(ctx context.Context, limit int, app, level, q string) ([]map[string]interface{}, error)
 	ListOutboxEvents(ctx context.Context, status string, limit int) ([]map[string]interface{}, error)
 	RetryFailedOutboxEvents(ctx context.Context) (int64, error)
 	ListDRMRules(ctx context.Context) ([]map[string]interface{}, error)

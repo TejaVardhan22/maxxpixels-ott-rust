@@ -81,7 +81,7 @@ func (h *StorageHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := r.ParseMultipartForm(64 << 20); err != nil {
-		http.Error(w, "failed to parse multipart form: "+err.Error(), 400)
+		writeHandlerError(w, http.StatusBadRequest, fmt.Errorf("invalid upload form: %w", err))
 		return
 	}
 
@@ -127,13 +127,13 @@ func (h *StorageHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	if h.bunnyEnabled {
 		publicURL, err = h.uploadToBunny(folder, filename, data, header.Header.Get("Content-Type"))
 		if err != nil {
-			http.Error(w, "bunny upload failed: "+err.Error(), 502)
+			writeHandlerError(w, http.StatusBadGateway, fmt.Errorf("bunny upload failed: %w", err))
 			return
 		}
 	} else {
 		publicURL, err = h.uploadToLocal(folder, filename, data)
 		if err != nil {
-			http.Error(w, "local upload failed: "+err.Error(), 500)
+			writeHandlerError(w, http.StatusInternalServerError, fmt.Errorf("local upload failed: %w", err))
 			return
 		}
 	}
@@ -146,7 +146,7 @@ func (h *StorageHandler) Upload(w http.ResponseWriter, r *http.Request) {
 
 func (h *StorageHandler) uploadVideoToBunnyStream(w http.ResponseWriter, r *http.Request, file multipart.File, header *multipart.FileHeader, filename string) {
 	if h.bunnyStream == nil || strings.TrimSpace(h.bunnyStream.APIKey) == "" || strings.TrimSpace(h.bunnyStream.LibraryID) == "" {
-		http.Error(w, "bunny stream is not configured (BUNNY_STREAM_LIBRARY_ID/BUNNY_STREAM_API_KEY)", 503)
+		writeHandlerError(w, http.StatusServiceUnavailable, fmt.Errorf("bunny stream is not configured"))
 		return
 	}
 
@@ -160,7 +160,7 @@ func (h *StorageHandler) uploadVideoToBunnyStream(w http.ResponseWriter, r *http
 
 	created, err := h.bunnyStream.CreateVideo(ctx, title)
 	if err != nil {
-		http.Error(w, "bunny stream create failed: "+err.Error(), 502)
+		writeHandlerError(w, http.StatusBadGateway, fmt.Errorf("bunny stream create failed: %w", err))
 		return
 	}
 
@@ -171,7 +171,7 @@ func (h *StorageHandler) uploadVideoToBunnyStream(w http.ResponseWriter, r *http
 		err = h.bunnyStream.UploadStream(ctx, created.GUID, file, contentLength)
 	}
 	if err != nil {
-		http.Error(w, "bunny stream upload failed: "+err.Error(), 502)
+		writeHandlerError(w, http.StatusBadGateway, fmt.Errorf("bunny stream upload failed: %w", err))
 		return
 	}
 

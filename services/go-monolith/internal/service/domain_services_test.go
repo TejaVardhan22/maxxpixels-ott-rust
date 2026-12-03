@@ -208,6 +208,8 @@ type stubAuthRepo struct {
 	gotReferred   int64
 }
 
+func (s *stubAuthRepo) EnsureDevicesSchema() {}
+
 func (s *stubAuthRepo) CountUserReferralsAsReferred(_ context.Context, _ int64) (int64, error) {
 	return s.referredCount, nil
 }
@@ -384,6 +386,8 @@ func TestProducerDomainService_IDORAndNilAsyncSafety(t *testing.T) {
 type stubRefreshAuthRepo struct {
 	repositories.AuthAccountRepository
 }
+
+func (s *stubRefreshAuthRepo) EnsureDevicesSchema() {}
 
 func (s *stubRefreshAuthRepo) GetUserSummaryByID(_ context.Context, userID int64) (map[string]interface{}, error) {
 	return map[string]interface{}{"id": userID, "email": "u@maxxpixels.com", "phone": "+919876543210"}, nil
@@ -566,5 +570,226 @@ func TestCommerceDomainService_ListPublicPlans_HidesUsedSingleUseAndStripsJunkDe
 	plansUsed, _ := resUsed["plans"].([]map[string]interface{})
 	if len(plansUsed) != 1 || plansUsed[0]["id"] != int64(2) {
 		t.Fatalf("expected single-use plan 4 hidden for user 99, got %+v", plansUsed)
+	}
+}
+
+type stubDeviceAuthRepo struct {
+	repositories.AuthAccountRepository
+	gotUserID     int64
+	gotInput      repositories.DeviceUpsertInput
+	existingDevs  map[string]bool
+	activeCount   int64
+	maxDevices    int
+	isAdminOrProd bool
+	userDevices   []map[string]interface{}
+}
+
+func (s *stubDeviceAuthRepo) EnsureDevicesSchema() {}
+
+func (s *stubDeviceAuthRepo) GetUserDeviceByDeviceID(_ context.Context, _ int64, deviceID string) (bool, bool, error) {
+	if s.existingDevs == nil {
+		return false, false, nil
+	}
+	active, exists := s.existingDevs[deviceID]
+	return exists, active, nil
+}
+
+func (s *stubDeviceAuthRepo) CountActiveUserDevices(_ context.Context, _ int64) (int64, error) {
+	return s.activeCount, nil
+}
+
+func (s *stubDeviceAuthRepo) IsAdminOrProducerUser(_ context.Context, _ int64) bool {
+	return s.isAdminOrProd
+}
+
+func (s *stubDeviceAuthRepo) GetUserActivePlanLimits(_ context.Context, _ int64) repositories.DevicePlanLimits {
+	maxDev := s.maxDevices
+	if maxDev <= 0 {
+		maxDev = 2
+	}
+	return repositories.DevicePlanLimits{Name: "VIP", MaxDevices: maxDev, MaxConcurrentStreams: 1, MaxProfiles: 2}
+}
+
+func (s *stubDeviceAuthRepo) ListUserDevices(_ context.Context, _ int64) ([]map[string]interface{}, error) {
+	return s.userDevices, nil
+}
+
+func (s *stubDeviceAuthRepo) UpsertUserDevice(_ context.Context, userID int64, input repositories.DeviceUpsertInput, _ time.Time) error {
+	s.gotUserID = userID
+	s.gotInput = input
+	return nil
+}
+
+func TestAuthDeviceRegistrationMetadata(t *testing.T) {
+	ctx := context.Background()
+	repo := &stubDeviceAuthRepo{maxDevices: 5}
+	svc := NewAuthDomainService(repo, nil, nil, nil, nil)
+
+	res, err := svc.RegisterDevice(ctx, 77, "ANDROID", map[string]interface{}{
+		"deviceId":    "mob-android-123",
+		"deviceName":  "Samsung SM-S918B",
+		"deviceBrand": "Samsung",
+		"deviceModel": "SM-S918B",
+		"deviceType":  "android",
+		"platform":    "android",
+		"osName":      "Android",
+		"osVersion":   "14",
+		"appVersion":  "1.2.1",
+		"appBuild":    "59",
+		"appSource":   "mobile_android",
+		"userAgent":   "Dalvik/2.1.0",
+		"ipAddress":   "1.2.3.4",
+		"isTablet":    false,
+		"isEmulator":  true,
+		"fcmToken":    "fcm-tok-abc",
+	})
+	if err != nil {
+		t.Fatalf("RegisterDevice failed: %v", err)
+	}
+	if repo.gotUserID != 77 || repo.gotInput.DeviceID != "mob-android-123" ||
+		repo.gotInput.DeviceBrand != "Samsung" || repo.gotInput.DeviceModel != "SM-S918B" ||
+		repo.gotInput.DeviceType != "ANDROID" || repo.gotInput.Platform != "ANDROID" ||
+		repo.gotInput.OSName != "Android" || repo.gotInput.OSVersion != "14" ||
+		repo.gotInput.AppVersion != "1.2.1" || repo.gotInput.AppBuild != "59" ||
+		repo.gotInput.AppSource != "MOBILE_ANDROID" || repo.gotInput.UserAgent != "Dalvik/2.1.0" ||
+		repo.gotInput.IPAddress != "1.2.3.4" || repo.gotInput.FCMToken != "fcm-tok-abc" ||
+		repo.gotInput.IsTablet == nil || *repo.gotInput.IsTablet != false ||
+		repo.gotInput.IsEmulator == nil || *repo.gotInput.IsEmulator != true {
+		t.Fatalf("RegisterDevice did not preserve metadata: %+v", repo.gotInput)
+	}
+	if res["success"] != true {
+		t.Fatalf("expected success=true, got %+v", res)
+	}
+
+	_, err = svc.SaveDeviceToken(ctx, 88, "WEB", map[string]interface{}{
+		"device_id":       "web-uuid-456",
+		"device_name":     "Chrome on macOS",
+		"device_model":    "Chrome (macOS)",
+		"device_type":     float64(3),
+		"platform":        "web",
+		"browser_name":    "Chrome",
+		"browser_version": "131.0",
+		"os_name":         "macOS",
+		"os_version":      "15.1",
+		"app_version":     "web-0.1.0",
+		"app_source":      "web",
+		"device_token":    "web-push-tok",
+	})
+	if err != nil {
+		t.Fatalf("SaveDeviceToken failed: %v", err)
+	}
+	if repo.gotUserID != 88 || repo.gotInput.DeviceID != "web-uuid-456" ||
+		repo.gotInput.DeviceType != "WEB" || repo.gotInput.Platform != "WEB" ||
+		repo.gotInput.BrowserName != "Chrome" || repo.gotInput.BrowserVersion != "131.0" ||
+		repo.gotInput.OSName != "macOS" || repo.gotInput.OSVersion != "15.1" ||
+		repo.gotInput.AppVersion != "web-0.1.0" || repo.gotInput.AppSource != "WEB" ||
+		repo.gotInput.FCMToken != "web-push-tok" {
+		t.Fatalf("SaveDeviceToken did not map metadata/numeric device_type: %+v", repo.gotInput)
+	}
+}
+
+func TestAuthDeviceLimitEnforcement(t *testing.T) {
+	ctx := context.Background()
+	repo := &stubDeviceAuthRepo{
+		existingDevs: map[string]bool{"dev-1": true, "dev-2": true},
+		activeCount:  2,
+		maxDevices:   2,
+		userDevices: []map[string]interface{}{
+			{"id": int64(1), "deviceId": "dev-1", "deviceName": "Chrome on macOS", "isActive": true},
+			{"id": int64(2), "deviceId": "dev-2", "deviceName": "Samsung S24", "isActive": true},
+		},
+	}
+	svc := NewAuthDomainService(repo, nil, nil, nil, nil)
+
+	// Re-registering existing active device succeeds
+	if _, err := svc.RegisterDevice(ctx, 50, "WEB", map[string]interface{}{"deviceId": "dev-1"}); err != nil {
+		t.Fatalf("expected existing active device to succeed, got %v", err)
+	}
+
+	// Registering 3rd new device fails with 403 DEVICE_LIMIT_REACHED
+	_, err := svc.RegisterDevice(ctx, 50, "ANDROID", map[string]interface{}{"deviceId": "dev-3"})
+	if status, _, payload := ExtractServiceError(err); status != 403 || payload["code"] != "DEVICE_LIMIT_REACHED" {
+		t.Fatalf("expected 403 DEVICE_LIMIT_REACHED, got status=%d payload=%#v err=%v", status, payload, err)
+	}
+
+	// Admin/Producer bypasses limit
+	repo.isAdminOrProd = true
+	if _, err := svc.RegisterDevice(ctx, 50, "WEB", map[string]interface{}{"deviceId": "dev-3"}); err != nil {
+		t.Fatalf("expected admin/producer bypass, got %v", err)
+	}
+}
+
+type stubPlaybackRepo struct {
+	repositories.PlaybackAdminRepository
+	revoked      bool
+	otherActive  int64
+	maxStreams   int
+	deactivated  string
+}
+
+func (s *stubPlaybackRepo) GetContentForPlayback(_ context.Context, contentID int64) (map[string]interface{}, error) {
+	return map[string]interface{}{
+		"id":           contentID,
+		"monetization": "SVOD",
+		"hls_url":      "https://cdn.example.com/movie.m3u8",
+	}, nil
+}
+func (s *stubPlaybackRepo) IsAdminUser(_ context.Context, _ int64) bool           { return false }
+func (s *stubPlaybackRepo) HasActiveSubscription(_ context.Context, _ int64) (bool, map[string]interface{}) {
+	return true, nil
+}
+func (s *stubPlaybackRepo) IsUserDeviceRevoked(_ context.Context, _ int64, _ string) bool { return s.revoked }
+func (s *stubPlaybackRepo) GetUserActivePlanLimits(_ context.Context, _ int64) repositories.DevicePlanLimits {
+	ms := s.maxStreams
+	if ms <= 0 {
+		ms = 1
+	}
+	return repositories.DevicePlanLimits{Name: "Basic", MaxDevices: 2, MaxConcurrentStreams: ms}
+}
+func (s *stubPlaybackRepo) CountActivePlaybackSessions(_ context.Context, _ int64, _ string, _ time.Duration) (int64, error) {
+	return s.otherActive, nil
+}
+func (s *stubPlaybackRepo) DeactivateDevicePlaybackSessions(_ context.Context, _ int64, deviceID string, _ time.Time) error {
+	s.deactivated = deviceID
+	return nil
+}
+func (s *stubPlaybackRepo) ResolveDefaultProfileID(_ context.Context, _ int64) int64          { return 1 }
+func (s *stubPlaybackRepo) DirectIncrementViewCount(_ context.Context, _ int64) error         { return nil }
+func (s *stubPlaybackRepo) CreatePlaybackSession(_ context.Context, _ map[string]interface{}) error {
+	return nil
+}
+func (s *stubPlaybackRepo) GetWatchHistoryResumePosition(_ context.Context, _, _ int64) int64 { return 0 }
+func (s *stubPlaybackRepo) UpsertWatchHistory(_ context.Context, _, _, _, _, _, _ int64, _ float64, _ bool, _ time.Time) error {
+	return nil
+}
+
+func TestPlaybackConcurrentStreamAndRevokedDeviceEnforcement(t *testing.T) {
+	ctx := context.Background()
+
+	// Revoked device -> 403 DEVICE_REVOKED
+	repo := &stubPlaybackRepo{revoked: true, maxStreams: 1}
+	svc := NewPlaybackDomainService(repo, nil, nil)
+	_, err := svc.PlayVideo(ctx, 10, 5, 0, "ANDROID", "1.2.3.4", map[string]interface{}{"deviceId": "dev-revoked"})
+	if status, _, payload := ExtractServiceError(err); status != 403 || payload["code"] != "DEVICE_REVOKED" {
+		t.Fatalf("expected 403 DEVICE_REVOKED, got status=%d payload=%#v err=%v", status, payload, err)
+	}
+
+	// Concurrent stream limit reached on another device -> 409 CONCURRENT_STREAM_LIMIT_REACHED
+	repo = &stubPlaybackRepo{revoked: false, otherActive: 1, maxStreams: 1}
+	svc = NewPlaybackDomainService(repo, nil, nil)
+	_, err = svc.PlayVideo(ctx, 10, 5, 0, "WEB", "1.2.3.4", map[string]interface{}{"deviceId": "dev-B"})
+	if status, _, payload := ExtractServiceError(err); status != 409 || payload["code"] != "CONCURRENT_STREAM_LIMIT_REACHED" {
+		t.Fatalf("expected 409 CONCURRENT_STREAM_LIMIT_REACHED, got status=%d payload=%#v err=%v", status, payload, err)
+	}
+
+	// Same device / within limit succeeds and deactivates old session on same device
+	repo = &stubPlaybackRepo{revoked: false, otherActive: 0, maxStreams: 1}
+	svc = NewPlaybackDomainService(repo, nil, nil)
+	res, err := svc.PlayVideo(ctx, 10, 5, 0, "ANDROID", "1.2.3.4", map[string]interface{}{"deviceId": "dev-A"})
+	if err != nil {
+		t.Fatalf("expected PlayVideo to succeed within limit, got %v", err)
+	}
+	if repo.deactivated != "dev-A" || res["status"] != "ok" {
+		t.Fatalf("expected dev-A previous session deactivated and ok response, deactivated=%q res=%#v", repo.deactivated, res)
 	}
 }

@@ -65,6 +65,16 @@ func (h *SchemaHelper) TableColumns(table string) map[string]bool {
 	return m
 }
 
+// InvalidateTable evicts cached column metadata for a table (e.g., after runtime ALTER TABLE).
+func (h *SchemaHelper) InvalidateTable(table string) {
+	if h == nil || table == "" {
+		return
+	}
+	h.tableColsMu.Lock()
+	delete(h.tableCols, table)
+	h.tableColsMu.Unlock()
+}
+
 // FilterColumns strips keys that do not exist in the target table.
 func (h *SchemaHelper) FilterColumns(table string, data map[string]interface{}) map[string]interface{} {
 	if data == nil {

@@ -77,6 +77,7 @@ func registerAdminRoutes(r *http.ServeMux, c *wire.Container) {
 		r.HandleFunc(pfx+"/drm/rules", ops.AdminDRMRules)
 		r.HandleFunc(pfx+"/drm/rules/", ops.AdminDRMRules)
 		r.HandleFunc(pfx+"/logs", ops.AdminServiceLogs)
+		r.HandleFunc(pfx+"/error-logs", ops.AdminAppErrorLogs)
 		r.HandleFunc(pfx+"/audit-logs", ops.AdminSecurityAuditLogs)
 		r.HandleFunc(pfx+"/security/audit-logs", ops.AdminSecurityAuditLogs)
 		r.HandleFunc(pfx+"/security/roles", ops.AdminSecurityRoles)
@@ -133,6 +134,9 @@ func registerAdminRoutes(r *http.ServeMux, c *wire.Container) {
 	}
 	for _, pfx := range []string{"/admin/activity-logs", "/api/admin/activity-logs", "/api/v1/admin/activity-logs"} {
 		r.HandleFunc(pfx, ops.AdminActivityLogs)
+	}
+	for _, pfx := range []string{"/logs/client-error", "/api/logs/client-error", "/api/v1/logs/client-error"} {
+		r.HandleFunc(pfx, ops.RecordClientErrorLog)
 	}
 	for _, pfx := range []string{"/admin/backup", "/api/admin/backup", "/api/v1/admin/backup"} {
 		r.HandleFunc(pfx, ops.AdminBackup)

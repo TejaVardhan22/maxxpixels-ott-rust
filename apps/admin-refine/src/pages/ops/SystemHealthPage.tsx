@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useNavigate } from "react-router";
 import {
   Card,
   Tabs,
@@ -7,6 +8,9 @@ import {
   Tag,
   Space,
   Select,
+  Input,
+  Drawer,
+  Descriptions,
   Popconfirm,
   Typography,
   Row,
@@ -21,18 +25,28 @@ import {
   DeleteOutlined,
   RedoOutlined,
   CheckCircleOutlined,
+  BugOutlined,
+  EyeOutlined,
+  SearchOutlined,
+  LinkOutlined,
 } from "@ant-design/icons";
 import { apiGet, apiPost, apiDelete, extractArray, API_BASE } from "../../providers/api";
 
 const { Title, Text } = Typography;
 
 export const SystemHealthPage: React.FC = () => {
+  const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
   const [backups, setBackups] = useState<any[]>([]);
   const [migrations, setMigrations] = useState<any[]>([]);
   const [logs, setLogs] = useState<any[]>([]);
+  const [errorLogs, setErrorLogs] = useState<any[]>([]);
   const [outbox, setOutbox] = useState<any[]>([]);
   const [logLevel, setLogLevel] = useState<string>("");
+  const [errorApp, setErrorApp] = useState<string>("ALL");
+  const [errorLevel, setErrorLevel] = useState<string>("ALL");
+  const [errorSearch, setErrorSearch] = useState<string>("");
+  const [inspectError, setInspectError] = useState<any>(null);
   const [outboxStatus, setOutboxStatus] = useState<string>("");
   const [exporting, setExporting] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -42,15 +56,21 @@ export const SystemHealthPage: React.FC = () => {
     try {
       const logQuery = logLevel ? `?level=${logLevel}&limit=100` : "?limit=100";
       const outboxQuery = outboxStatus ? `?status=${outboxStatus}&limit=100` : "?limit=100";
-      const [bRes, mRes, lRes, oRes] = await Promise.all([
+      const errParams = new URLSearchParams({ limit: "200" });
+      if (errorApp && errorApp !== "ALL") errParams.set("app", errorApp);
+      if (errorLevel && errorLevel !== "ALL") errParams.set("level", errorLevel);
+      if (errorSearch.trim()) errParams.set("q", errorSearch.trim());
+      const [bRes, mRes, lRes, eRes, oRes] = await Promise.all([
         apiGet("/admin/backup/list").catch(() => []),
         apiGet("/admin/backup/migrations").catch(() => []),
         apiGet(`/admin/logs${logQuery}`).catch(() => []),
+        apiGet(`/admin/error-logs?${errParams.toString()}`).catch(() => []),
         apiGet(`/admin/outbox${outboxQuery}`).catch(() => []),
       ]);
       setBackups(extractArray(bRes));
       setMigrations(extractArray(mRes));
       setLogs(extractArray(lRes));
+      setErrorLogs(extractArray(eRes));
       setOutbox(extractArray(oRes));
     } catch (e: any) {
       message.error(e.message || "Failed to load system health");
@@ -61,7 +81,7 @@ export const SystemHealthPage: React.FC = () => {
 
   useEffect(() => {
     loadAll();
-  }, [logLevel, outboxStatus]);
+  }, [logLevel, outboxStatus, errorApp, errorLevel]);
 
   const triggerBackup = async () => {
     setExporting(true);
@@ -100,7 +120,24 @@ export const SystemHealthPage: React.FC = () => {
   };
 
   const failedOutboxCount = outbox.filter((e) => e.status === "FAILED").length;
-  const errorLogsCount = logs.filter((l) => (l.level || "").toUpperCase() === "ERROR").length;
+  const errorLogsCount = errorLogs.length || logs.filter((l) => (l.level || "").toUpperCase() === "ERROR").length;
+
+  const appTagColor = (app?: string) => {
+    switch (String(app || "").toUpperCase()) {
+      case "API":
+        return "red";
+      case "WEB":
+        return "purple";
+      case "MOBILE":
+        return "green";
+      case "PRODUCER":
+        return "orange";
+      case "ADMIN":
+        return "blue";
+      default:
+        return "default";
+    }
+  };
 
   return (
     <div>
@@ -134,8 +171,9 @@ export const SystemHealthPage: React.FC = () => {
         <Col xs={12} md={6}>
           <Card>
             <Statistic
-              title="Recent Error Logs"
+              title="Captured Error Events"
               value={errorLogsCount}
+              prefix={<BugOutlined />}
               valueStyle={{ color: errorLogsCount > 0 ? "#ff4d4f" : "#52c41a" }}
             />
           </Card>
@@ -153,6 +191,150 @@ export const SystemHealthPage: React.FC = () => {
 
       <Tabs
         items={[
+          {
+            key: "error-logs",
+            label: `All Apps Error Logs (${errorLogs.length})`,
+            children: (
+              <Space direction="vertical" size={16} style={{ width: "100%" }}>
+                <Card
+                  size="small"
+                  title="Where to Check Logs (Admin, Producer, Web, Mobile & API)"
+                  extra={
+                    <Space>
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<LinkOutlined />}
+                        href="https://sentry.maxxpixels.com/"
+                        target="_blank"
+                      >
+                        Open GlitchTip / Sentry
+                      </Button>
+                      <Button size="small" onClick={() => navigate("/admin-audit-logs")}>
+                        Admin Action Audit Logs
+                      </Button>
+                    </Space>
+                  }
+                >
+                  <Row gutter={[12, 12]}>
+                    <Col xs={24} md={12}>
+                      <div><strong>1. Sentry / GlitchTip (All 4 Live Projects):</strong> <a href="https://sentry.maxxpixels.com/" target="_blank" rel="noreferrer">https://sentry.maxxpixels.com/</a></div>
+                      <div style={{ fontSize: 12, opacity: 0.78 }}>
+                        Projects: <Tag>maxx-api</Tag> <Tag>maxx-web</Tag> <Tag>maxx-admin</Tag> (Admin + Producer) <Tag>maxx-mobile</Tag>
+                      </div>
+                    </Col>
+                    <Col xs={24} md={12}>
+                      <div><strong>2. Local Metrics &amp; Traces:</strong> Grafana <code>:3002</code> · Prometheus <code>:9090</code> · Jaeger <code>:16686</code></div>
+                      <div style={{ fontSize: 12, opacity: 0.78 }}>
+                        VPS live container logs: <Typography.Text code copyable>docker logs -f --tail=200 maxxpixels-api</Typography.Text> (or <code>maxxpixels-web</code> / <code>maxxpixels-admin</code> / <code>maxxpixels-nginx</code>)
+                      </div>
+                    </Col>
+                  </Row>
+                </Card>
+
+                <Card
+                  extra={
+                    <Space wrap>
+                      <Input
+                        prefix={<SearchOutlined />}
+                        placeholder="Search Ref ID, path, email, error..."
+                        value={errorSearch}
+                        onChange={(e) => setErrorSearch(e.target.value)}
+                        onPressEnter={loadAll}
+                        style={{ width: 240 }}
+                      />
+                      <Select
+                        style={{ width: 140 }}
+                        value={errorApp}
+                        onChange={setErrorApp}
+                        options={[
+                          { value: "ALL", label: "All Apps" },
+                          { value: "API", label: "Go API" },
+                          { value: "WEB", label: "Web" },
+                          { value: "MOBILE", label: "Mobile" },
+                          { value: "PRODUCER", label: "Producer" },
+                          { value: "ADMIN", label: "Admin" },
+                        ]}
+                      />
+                      <Select
+                        style={{ width: 130 }}
+                        value={errorLevel}
+                        onChange={setErrorLevel}
+                        options={[
+                          { value: "ALL", label: "All Levels" },
+                          { value: "ERROR", label: "ERROR" },
+                          { value: "WARN", label: "WARN" },
+                        ]}
+                      />
+                    </Space>
+                  }
+                >
+                  <Table
+                    rowKey={(r) => String(r.id || Math.random())}
+                    loading={loading}
+                    dataSource={errorLogs}
+                    size="small"
+                    pagination={{ pageSize: 15 }}
+                    columns={[
+                      {
+                        title: "App",
+                        dataIndex: "app",
+                        width: 110,
+                        render: (v) => <Tag color={appTagColor(v)}>{String(v || "API").toUpperCase()}</Tag>,
+                      },
+                      {
+                        title: "Ref ID",
+                        dataIndex: "referenceId",
+                        width: 120,
+                        render: (v) => (v ? <Tag color="volcano">{v}</Tag> : "—"),
+                      },
+                      {
+                        title: "Summary / Path",
+                        dataIndex: "message",
+                        render: (v, r) => (
+                          <div>
+                            <div><strong>{v || r.rawError || "—"}</strong></div>
+                            {(r.method || r.path) && (
+                              <div style={{ fontSize: 12, opacity: 0.7 }}>
+                                {[r.method, r.path].filter(Boolean).join(" ")}
+                              </div>
+                            )}
+                          </div>
+                        ),
+                      },
+                      {
+                        title: "Status",
+                        dataIndex: "statusCode",
+                        width: 85,
+                        render: (v) => (v ? <Tag color={Number(v) >= 500 ? "red" : "orange"}>{v}</Tag> : "—"),
+                      },
+                      {
+                        title: "User",
+                        dataIndex: "userEmail",
+                        width: 180,
+                        render: (v, r) => v || (r.userId ? `#${r.userId}` : "Guest"),
+                      },
+                      {
+                        title: "Time",
+                        dataIndex: "createdAt",
+                        width: 170,
+                        render: (v) => <Text type="secondary">{v ? new Date(v).toLocaleString() : "-"}</Text>,
+                      },
+                      {
+                        title: "Inspect",
+                        width: 90,
+                        render: (_, r) => (
+                          <Button size="small" icon={<EyeOutlined />} onClick={() => setInspectError(r)}>
+                            View
+                          </Button>
+                        ),
+                      },
+                    ]}
+                  />
+                </Card>
+              </Space>
+            ),
+          },
           {
             key: "backups",
             label: `Backups (${backups.length})`,
@@ -341,6 +523,49 @@ export const SystemHealthPage: React.FC = () => {
           },
         ]}
       />
+      <Drawer
+        title={inspectError ? `Error Telemetry ${inspectError.referenceId || ""}` : "Error Telemetry"}
+        open={Boolean(inspectError)}
+        onClose={() => setInspectError(null)}
+        width={620}
+      >
+        {inspectError && (
+          <Descriptions size="small" column={1} bordered>
+            <Descriptions.Item label="App">
+              <Tag color={appTagColor(inspectError.app)}>{String(inspectError.app || "API").toUpperCase()}</Tag>
+            </Descriptions.Item>
+            <Descriptions.Item label="Level">{inspectError.level || "ERROR"}</Descriptions.Item>
+            <Descriptions.Item label="Reference ID">{inspectError.referenceId || "—"}</Descriptions.Item>
+            <Descriptions.Item label="Endpoint / Screen">
+              {[inspectError.method, inspectError.path].filter(Boolean).join(" ") || "—"}
+            </Descriptions.Item>
+            <Descriptions.Item label="HTTP Status">{inspectError.statusCode || "—"}</Descriptions.Item>
+            <Descriptions.Item label="User">
+              {[inspectError.userEmail, inspectError.userId ? `#${inspectError.userId}` : ""].filter(Boolean).join(" · ") || "Guest"}
+            </Descriptions.Item>
+            <Descriptions.Item label="IP Address">{inspectError.ipAddress || "—"}</Descriptions.Item>
+            <Descriptions.Item label="Friendly / Logged Summary">{inspectError.message || "—"}</Descriptions.Item>
+            <Descriptions.Item label="Raw Technical Error">
+              <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 12 }}>
+                {inspectError.rawError || "—"}
+              </pre>
+            </Descriptions.Item>
+            <Descriptions.Item label="Stack Trace">
+              <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 11, maxHeight: 260, overflow: "auto" }}>
+                {inspectError.stackTrace || "—"}
+              </pre>
+            </Descriptions.Item>
+            <Descriptions.Item label="Extra Context">
+              <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 11 }}>
+                {inspectError.extraJson || "—"}
+              </pre>
+            </Descriptions.Item>
+            <Descriptions.Item label="Captured At">
+              {inspectError.createdAt ? new Date(inspectError.createdAt).toLocaleString() : "—"}
+            </Descriptions.Item>
+          </Descriptions>
+        )}
+      </Drawer>
     </div>
   );
 };

@@ -34,12 +34,30 @@ func (c *AuthController) SendOTP(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, resp)
 }
 
+func attachRequestDeviceMeta(r *http.Request, body map[string]interface{}) map[string]interface{} {
+	if body == nil {
+		body = map[string]interface{}{}
+	}
+	if _, ok := body["ipAddress"]; !ok {
+		if _, ok2 := body["ip_address"]; !ok2 {
+			body["ipAddress"] = ClientIPFromRequest(r)
+		}
+	}
+	if _, ok := body["userAgent"]; !ok {
+		if _, ok2 := body["user_agent"]; !ok2 {
+			body["userAgent"] = r.Header.Get("User-Agent")
+		}
+	}
+	return body
+}
+
 func (c *AuthController) VerifyOTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	body, _ := DecodeJSONMap(r, true)
+	body = attachRequestDeviceMeta(r, body)
 	resp, err := c.svc.VerifyOTP(r.Context(), body)
 	if err != nil {
 		WriteServiceError(w, err)
@@ -165,6 +183,7 @@ func (c *AuthController) RegisterDevice(w http.ResponseWriter, r *http.Request) 
 		WriteErrorJSON(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+	body = attachRequestDeviceMeta(r, body)
 	resp, svcErr := c.svc.RegisterDevice(r.Context(), uid, DetectClientPlatform(r, body), body)
 	if svcErr != nil {
 		WriteServiceError(w, svcErr)
@@ -190,6 +209,7 @@ func (c *AuthController) SaveDeviceToken(w http.ResponseWriter, r *http.Request)
 	}
 	uid := ExtractUserID(r, c.jwtSecret)
 	body, _ := DecodeJSONMap(r, true)
+	body = attachRequestDeviceMeta(r, body)
 	resp, err := c.svc.SaveDeviceToken(r.Context(), uid, DetectClientPlatform(r, body), body)
 	if err != nil {
 		WriteServiceError(w, err)

@@ -162,37 +162,59 @@ export class ApiClient {
         } else if (typeof payload === 'string' && payload.trim().length > 0) {
           errorMsg = payload.trim();
         }
+        const rawErrorMsg =
+          typeof errorMsg === 'string' && errorMsg.trim() ? errorMsg.trim() : `HTTP ${response.status}`;
         if (typeof errorMsg === 'string') {
           const lower = errorMsg.toLowerCase();
-          // Keep technical/internal details out of user-facing messages, except for auth/session expiry.
-          if (
-            lower.includes('ambiguous') ||
-            lower.includes('handler') ||
-            lower.includes('internal error') ||
-            lower.includes('exception') ||
-            lower.includes('sql')
-          ) {
-            errorMsg = 'Unable to complete your request at this time. Please try again shortly.';
-          } else if (response.status >= 500) {
-            // Keep meaningful server messages for 5xx; fall back to generic only when absent.
-            const hasSpecificMessage =
-              payload &&
-              typeof payload === 'object' &&
-              typeof payload.message === 'string' &&
-              payload.message.trim().length > 0 &&
-              payload.message.trim() !== errorMsg.trim();
-            if (!hasSpecificMessage && errorMsg === `API request failed with HTTP ${response.status}`) {
-              errorMsg = 'Unable to complete your request at this time. Please try again shortly.';
-            }
+          const techLeaks = [
+            'ambiguous',
+            'handler',
+            'internal error',
+            'internal server error',
+            'exception',
+            'sqlstate',
+            'sql:',
+            'sql ',
+            'pq:',
+            'gorm',
+            'postgres',
+            'redis',
+            'panic',
+            'dial tcp',
+            'connection refused',
+            'econnrefused',
+            'bunny',
+            'razorpay',
+            'firebase',
+            'nginx',
+            'cloudflare',
+            'bad gateway',
+            'golang',
+            'json:',
+            'unmarshal',
+            'strconv',
+            'syntax error',
+            '<!doctype',
+            '<html',
+          ];
+          const refId =
+            payload && typeof payload === 'object' && typeof payload.referenceId === 'string'
+              ? payload.referenceId
+              : '';
+          const refSuffix = refId ? ` (Ref: ${refId})` : '';
+          if (response.status >= 500) {
+            errorMsg = `Unable to complete your request at this time. Please try again shortly.${refSuffix}`;
+          } else if (techLeaks.some((k) => lower.includes(k))) {
+            errorMsg = `Unable to complete your request at this time. Please try again shortly.${refSuffix}`;
           }
         } else if (response.status >= 500) {
           errorMsg = 'Unable to complete your request at this time. Please try again shortly.';
         }
-        const err: any = new Error(typeof errorMsg === 'string' ? errorMsg : JSON.stringify(errorMsg));
+        const err: any = new Error(typeof errorMsg === 'string' ? errorMsg : 'Unable to complete your request at this time.');
         err.status = response.status;
         err.payload = payload;
         if (response.status >= 500) {
-          this.errorReporter?.(err, {
+          this.errorReporter?.(new Error(rawErrorMsg), {
             action: 'API_HTTP_5XX',
             extra: { method, path, status: response.status },
           });
@@ -238,8 +260,9 @@ export class ApiClient {
           action: 'API_NETWORK_ERROR',
           extra: { method, path },
         });
+        throw new Error('Unable to connect right now. Please check your internet connection and try again.');
       }
-      throw new Error(e.message || 'Network request failed');
+      throw new Error(e.message || 'Unable to complete your request at this time. Please try again shortly.');
     }
   }
 

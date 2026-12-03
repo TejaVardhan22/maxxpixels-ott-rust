@@ -1,30 +1,33 @@
 'use client';
 
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { getMessaging, getToken, isSupported, onMessage } from 'firebase/messaging';
-import { postJson } from '@ott/shared';
+import { getUserToken, postJson } from '@ott/shared';
 import { getFirebaseApp } from '@/lib/firebase';
 import { getStoredUser, useStoredUser } from '@/lib/auth';
-
-const DEVICE_ID_KEY = 'maxxpixels.web-device-id';
-
-function webDeviceId(): string {
-  const existing = localStorage.getItem(DEVICE_ID_KEY);
-  if (existing) return existing;
-  const id = `web-${crypto.randomUUID()}`;
-  localStorage.setItem(DEVICE_ID_KEY, id);
-  return id;
-}
+import { detectWebDeviceInfo, getWebDeviceId } from '@/lib/device';
 
 async function registerToken(token: string): Promise<void> {
   const user = getStoredUser();
   if (!user?.id) throw new Error('Sign in before enabling browser notifications.');
 
+  const info = detectWebDeviceInfo();
   await postJson('update_device_token', {
     user_id: user.id,
-    device_id: webDeviceId(),
-    device_name: navigator.userAgentData?.platform || navigator.platform || 'Web Browser',
-    device_type: 3,
+    device_id: getWebDeviceId(user.id),
+    device_name: info.deviceName,
+    device_brand: info.deviceBrand,
+    device_model: info.deviceModel,
+    device_type: info.deviceType,
+    platform: info.platform,
+    browser_name: info.browserName,
+    browser_version: info.browserVersion,
+    os_name: info.osName,
+    os_version: info.osVersion,
+    app_version: info.appVersion,
+    app_source: info.appSource,
+    user_agent: info.userAgent,
+    is_tablet: info.isTablet,
     device_token: token,
   });
 }
@@ -53,7 +56,71 @@ export async function enableWebPushNotifications(): Promise<boolean> {
 
 /** Kept under the existing provider name to avoid changing application composition. */
 export function OneSignalProvider() {
-  const { isLoggedIn } = useStoredUser();
+  const { user, isLoggedIn } = useStoredUser();
+  const registeredUserRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!isLoggedIn || !user?.id) {
+      registeredUserRef.current = null;
+      return;
+    }
+    const uidKey = String(user.id);
+    if (registeredUserRef.current === uidKey) return;
+    const token = getUserToken() || user.auth_token;
+    if (!token) return;
+
+    const sessionKey = `maxxpixels.device-reg.${uidKey}`;
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage.getItem(sessionKey) === '1') {
+        registeredUserRef.current = uidKey;
+        return;
+      }
+    } catch {}
+
+    registeredUserRef.current = uidKey;
+    const info = detectWebDeviceInfo();
+    const deviceId = getWebDeviceId(user.id);
+    fetch('/api/v1/devices/register', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        deviceId,
+        deviceName: info.deviceName,
+        deviceBrand: info.deviceBrand,
+        deviceModel: info.deviceModel,
+        deviceType: info.deviceType,
+        platform: info.platform,
+        browserName: info.browserName,
+        browserVersion: info.browserVersion,
+        osName: info.osName,
+        osVersion: info.osVersion,
+        appVersion: info.appVersion,
+        appSource: info.appSource,
+        userAgent: info.userAgent,
+        isTablet: info.isTablet,
+      }),
+    })
+      .then(async (res) => {
+        if (res.ok && typeof window !== 'undefined') {
+          try {
+            window.sessionStorage.setItem(sessionKey, '1');
+          } catch {}
+        } else if (res.status === 403 && typeof window !== 'undefined') {
+          try {
+            const payload = await res.json();
+            if (payload?.code === 'DEVICE_LIMIT_REACHED') {
+              window.dispatchEvent(new CustomEvent('ott:device-limit-reached', { detail: payload }));
+            }
+          } catch {}
+        }
+      })
+      .catch(() => {
+        registeredUserRef.current = null;
+      });
+  }, [isLoggedIn, user?.id, user?.auth_token]);
 
   const showForegroundNotification = useCallback((payload: { notification?: { title?: string; body?: string; image?: string }; data?: Record<string, string> }) => {
     if (Notification.permission !== 'granted') return;
@@ -80,10 +147,4 @@ export function OneSignalProvider() {
   }, [isLoggedIn, showForegroundNotification]);
 
   return null;
-}
-
-declare global {
-  interface Navigator {
-    userAgentData?: { platform?: string };
-  }
 }

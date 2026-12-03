@@ -87,6 +87,7 @@ class ErrorTrackerService {
       extra: context?.extra,
     };
 
+    const activeScreen = context?.screen || this.currentScreen;
     if (__DEV__) {
       console.warn('🔴 [MOBILE ERROR TRACKER]', JSON.stringify(report, null, 2));
     } else {
@@ -95,11 +96,35 @@ class ErrorTrackerService {
       } catch (e) {}
     }
 
+    const reqPath = String(context?.extra?.path || activeScreen || '');
+    if (!reqPath.includes('logs/client-error')) {
+      const baseUrl = AppConfig.apiBaseUrl.replace(/\/+$/, '');
+      const token = AuthService.authToken;
+      void fetch(`${baseUrl}/logs/client-error`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: token.startsWith('Bearer ') ? token : `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          app: 'MOBILE',
+          level: 'ERROR',
+          method: typeof context?.extra?.method === 'string' ? context.extra.method : undefined,
+          path: reqPath,
+          statusCode: Number(context?.extra?.status || 0) || 0,
+          userEmail: AuthService.user?.email || undefined,
+          message: errorMsg,
+          rawError: errorMsg,
+          stackTrace: stack || '',
+          extra: { screen: activeScreen, action: context?.action, ...(context?.extra || {}) },
+        }),
+      }).catch(() => {});
+    }
+
     const dsn = AppConfig.sentryDsn;
     if (dsn) {
       const frames = parseStackFrames(stack);
       const isFatal = context?.action === 'FATAL_GLOBAL_ERROR';
-      const activeScreen = context?.screen || this.currentScreen;
       const tags: Record<string, string> = {
         os: Platform.OS,
         os_version: String(Platform.Version),
