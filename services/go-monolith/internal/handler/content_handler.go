@@ -158,9 +158,11 @@ func (h *ContentHandler) ListContent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pathLower := strings.ToLower(strings.TrimRight(r.URL.Path, "/"))
-	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	if status == "" && !strings.Contains(pathLower, "/admin") {
-		status = "PUBLISHED"
+	status := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	if !strings.Contains(pathLower, "/admin") {
+		if status != "SCHEDULED" {
+			status = "PUBLISHED"
+		}
 	}
 	contentType := strings.TrimSpace(r.URL.Query().Get("type"))
 	if contentType == "" {
@@ -204,6 +206,8 @@ func (h *ContentHandler) ListContent(w http.ResponseWriter, r *http.Request) {
 			"title":                  c.Title,
 			"slug":                   c.Slug,
 			"description":            c.Description,
+			"short_description":      c.ShortDescription,
+			"shortDescription":       c.ShortDescription,
 			"content_type":           c.ContentType,
 			"contentType":            c.ContentType,
 			"status":                 c.Status,
@@ -229,6 +233,10 @@ func (h *ContentHandler) ListContent(w http.ResponseWriter, r *http.Request) {
 			"durationSeconds":        c.DurationSeconds,
 			"release_year":           c.ReleaseYear,
 			"releaseYear":            c.ReleaseYear,
+			"release_date":           c.ReleaseDate,
+			"releaseDate":            c.ReleaseDate,
+			"scheduled_publish_at":   c.ScheduledPublishAt,
+			"scheduledPublishAt":     c.ScheduledPublishAt,
 			"access_type":            c.AccessType,
 			"accessType":             c.AccessType,
 			"monetization":           c.Monetization,

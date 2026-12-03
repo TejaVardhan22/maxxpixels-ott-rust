@@ -89,6 +89,39 @@ func (s *CommerceDomainService) GetPublicSubscriptionStatus(ctx context.Context,
 	}
 }
 
+func isStaleAdminPlanDesc(s string) bool {
+	return strings.Contains(strings.ToLower(s), "updated from admin portal")
+}
+
+func isPlanSingleUse(n map[string]interface{}) bool {
+	for _, k := range []string{"singleUseOnly", "single_use_only"} {
+		switch v := n[k].(type) {
+		case bool:
+			if v {
+				return true
+			}
+		case int:
+			if v != 0 {
+				return true
+			}
+		case int64:
+			if v != 0 {
+				return true
+			}
+		case float64:
+			if v != 0 {
+				return true
+			}
+		case string:
+			s := strings.TrimSpace(strings.ToLower(v))
+			if s == "true" || s == "1" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *CommerceDomainService) ListPublicSubscriptionPlans(ctx context.Context, uid int64) (map[string]interface{}, error) {
 	var (
 		activePlanID int64
@@ -117,6 +150,14 @@ func (s *CommerceDomainService) ListPublicSubscriptionPlans(ctx context.Context,
 
 	out := make([]map[string]interface{}, 0, len(rows))
 	for _, n := range rows {
+		planID := repository.ToInt64(n["id"])
+		singleUse := isPlanSingleUse(n)
+		if uid > 0 && singleUse && s.repo.HasUserUsedSingleUsePlan(ctx, uid, planID) {
+			continue
+		}
+		if desc, ok := n["description"].(string); ok && isStaleAdminPlanDesc(desc) {
+			n["description"] = ""
+		}
 		if v, ok := n["isActive"]; ok {
 			n["active"] = v
 		}
@@ -127,7 +168,6 @@ func (s *CommerceDomainService) ListPublicSubscriptionPlans(ctx context.Context,
 		if n["data"] == nil {
 			n["data"] = []interface{}{}
 		}
-		planID := repository.ToInt64(n["id"])
 		if activePlanID > 0 && planID == activePlanID {
 			n["is_active_plan"] = 1
 			n["isActivePlan"] = true
@@ -930,11 +970,24 @@ func (s *CommerceDomainService) SyncRazorpay(ctx context.Context) (map[string]in
 }
 
 func (s *CommerceDomainService) AdminListPlans(ctx context.Context) ([]map[string]interface{}, error) {
-	return s.repo.AdminListPlans(ctx)
+	rows, err := s.repo.AdminListPlans(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if desc, ok := row["description"].(string); ok && isStaleAdminPlanDesc(desc) {
+			row["description"] = ""
+		}
+	}
+	return rows, nil
 }
 
 func (s *CommerceDomainService) AdminCreatePlan(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
-	return s.repo.AdminCreatePlan(ctx, repository.NormalizePlanBody(body))
+	norm := repository.NormalizePlanBody(body)
+	if desc, ok := norm["description"].(string); ok && isStaleAdminPlanDesc(desc) {
+		norm["description"] = nil
+	}
+	return s.repo.AdminCreatePlan(ctx, norm)
 }
 
 func (s *CommerceDomainService) AdminTogglePlanStatus(ctx context.Context, id int64) (bool, error) {
@@ -942,7 +995,11 @@ func (s *CommerceDomainService) AdminTogglePlanStatus(ctx context.Context, id in
 }
 
 func (s *CommerceDomainService) AdminUpdatePlan(ctx context.Context, id int64, body map[string]interface{}) error {
-	return s.repo.AdminUpdatePlan(ctx, id, repository.NormalizePlanBody(body))
+	norm := repository.NormalizePlanBody(body)
+	if desc, ok := norm["description"].(string); ok && isStaleAdminPlanDesc(desc) {
+		norm["description"] = nil
+	}
+	return s.repo.AdminUpdatePlan(ctx, id, norm)
 }
 
 func (s *CommerceDomainService) AdminDeletePlan(ctx context.Context, id int64) error {

@@ -27,10 +27,7 @@ import {
   Film,
   Calendar,
   Trophy,
-  Star,
-  Info,
   Crown,
-  Clapperboard,
 } from 'lucide-react-native';
 import { AppTheme } from '../../core/theme';
 import { AppConfig } from '../../core/config';
@@ -40,14 +37,13 @@ import { AuthService } from '../../services/authService';
 import { CatalogItem, getBackgroundUrl, getPosterUrl } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { Toast } from '../../components/Toast';
-import { SweetAlert } from '../../components/SweetAlert';
 import { AdMobBanner } from '../../components/AdMobBanner';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const CARD_MEDIA_HEIGHT = Math.round((SCREEN_WIDTH - 32) * (9 / 16));
 
-type HotTabType = 'all' | 'coming_soon' | 'trending' | 'top10' | 'ai_cinema';
+type HotTabType = 'all' | 'coming_soon' | 'trending' | 'top10';
 
 interface HotTabOption {
   id: HotTabType;
@@ -64,50 +60,135 @@ const TAB_OPTIONS: HotTabOption[] = [
 
 const MONTH_NAMES = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 
+const LANGUAGE_LABELS: Record<string, string> = {
+  kn: 'Kannada',
+  kannada: 'Kannada',
+  hi: 'Hindi',
+  hindi: 'Hindi',
+  ta: 'Tamil',
+  tamil: 'Tamil',
+  te: 'Telugu',
+  telugu: 'Telugu',
+  ml: 'Malayalam',
+  malayalam: 'Malayalam',
+  mr: 'Marathi',
+  marathi: 'Marathi',
+  bn: 'Bengali',
+  bengali: 'Bengali',
+  gu: 'Gujarati',
+  gujarati: 'Gujarati',
+  pa: 'Punjabi',
+  punjabi: 'Punjabi',
+  en: 'English',
+  english: 'English',
+};
+
+const formatLanguageLabel = (raw?: string): string => {
+  if (!raw) return '';
+  const trimmed = String(raw).trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  return LANGUAGE_LABELS[lower] || trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+};
+
+const formatMaturityLabel = (raw?: string): string => {
+  if (!raw) return '';
+  const cleaned = String(raw).trim().toUpperCase().replace(/_/g, ' ');
+  if (cleaned === 'UA 13+' || cleaned === 'UA13+') return 'U/A 13+';
+  if (cleaned === 'UA 16+' || cleaned === 'UA16+') return 'U/A 16+';
+  if (cleaned === 'UA 7+' || cleaned === 'UA7+') return 'U/A 7+';
+  return cleaned;
+};
+
+const formatDurationLabel = (seconds?: number): string => {
+  if (!seconds || seconds <= 0) return '';
+  const totalMins = Math.max(1, Math.round(seconds / 60));
+  if (totalMins >= 60) {
+    const hrs = Math.floor(totalMins / 60);
+    const mins = totalMins % 60;
+    return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+  }
+  return `${totalMins} min`;
+};
+
+const CONTENT_TYPE_LABELS: Record<number, string> = {
+  1: 'Movie',
+  2: 'Song',
+  3: 'Short Film',
+  4: 'Micro-Drama',
+  5: 'Podcast',
+  6: 'Web Series',
+  7: 'AI Cinema',
+};
+
 type ReleaseDateDetails = {
   month: string;
   day: string;
   releaseBadge: string;
   fullText: string;
+  isFuture: boolean;
 } | null;
 
-const getReleaseDateDetails = (item: CatalogItem, _index: number): ReleaseDateDetails => {
-  // Only show release date info when the backend provides a real date — never fabricate dates.
-  if (item.releaseDate) {
-    const parsed = new Date(item.releaseDate);
-    if (!isNaN(parsed.getTime())) {
-      const m = MONTH_NAMES[parsed.getMonth()];
-      const d = String(parsed.getDate()).padStart(2, '0');
-      const year = parsed.getFullYear();
-      const now = new Date();
-      const isFuture = parsed > now;
-      return {
-        month: m,
-        day: d,
-        releaseBadge: isFuture ? `Coming ${d} ${m}` : `Released ${d} ${m}`,
-        fullText: isFuture ? `Arriving ${d} ${m} ${year}` : `Released ${d} ${m} ${year}`,
-      };
-    }
-
-    const isoMatch = item.releaseDate.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-    if (isoMatch) {
-      const monthIdx = parseInt(isoMatch[2], 10) - 1;
-      const m = MONTH_NAMES[Math.max(0, Math.min(11, monthIdx))];
-      const d = String(parseInt(isoMatch[3], 10)).padStart(2, '0');
-      const now = new Date();
-      const itemDate = new Date(`${isoMatch[1]}-${String(isoMatch[2]).padStart(2, '0')}-${String(isoMatch[3]).padStart(2, '0')}`);
-      const isFuture = itemDate > now;
-      return {
-        month: m,
-        day: d,
-        releaseBadge: isFuture ? `Coming ${d} ${m}` : `Released ${d} ${m}`,
-        fullText: isFuture ? `Coming ${d} ${m} ${isoMatch[1]}` : `Released ${d} ${m} ${isoMatch[1]}`,
-      };
-    }
+const parseRealDate = (raw?: string): Date | null => {
+  if (!raw) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed || /^\d{4}$/.test(trimmed)) return null;
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    const d = new Date(
+      Number(isoMatch[1]),
+      Number(isoMatch[2]) - 1,
+      Number(isoMatch[3]),
+    );
+    return isNaN(d.getTime()) ? null : d;
   }
+  const parsed = new Date(trimmed);
+  return isNaN(parsed.getTime()) ? null : parsed;
+};
 
-  // No real release date — return null so no fake "Coming Soon" badge is shown.
-  return null;
+const getReleaseDateDetails = (item: CatalogItem): ReleaseDateDetails => {
+  const rawDate = item.scheduledPublishAt || item.releaseDate;
+  const parsed = parseRealDate(rawDate);
+  if (!parsed) return null;
+
+  const m = MONTH_NAMES[parsed.getMonth()];
+  const d = String(parsed.getDate()).padStart(2, '0');
+  const year = parsed.getFullYear();
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  const isFuture = parsed > todayStart || String(item.status || '').toUpperCase() === 'SCHEDULED';
+
+  return {
+    month: m,
+    day: d,
+    releaseBadge: isFuture ? `Coming ${d} ${m}` : `Released ${d} ${m}`,
+    fullText: isFuture ? `Arriving ${d} ${m} ${year}` : `Released ${d} ${m} ${year}`,
+    isFuture,
+  };
+};
+
+const dedupeCatalogItems = (items: CatalogItem[]): CatalogItem[] => {
+  const seen = new Set<string>();
+  const out: CatalogItem[] = [];
+  for (const item of items) {
+    const key = String(item?.id ?? '').trim();
+    if (!key || key === '0' || !item.name || item.name === 'Untitled' || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+};
+
+const itemTimestamp = (item: CatalogItem): number => {
+  const rel = parseRealDate(item.releaseDate);
+  if (rel) return rel.getTime();
+  if (item.createdAt) {
+    const cr = new Date(item.createdAt);
+    if (!isNaN(cr.getTime())) return cr.getTime();
+  }
+  return 0;
 };
 
 export const NewHotScreen: React.FC = () => {
@@ -117,7 +198,9 @@ export const NewHotScreen: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<HotTabType>('all');
   const [allItems, setAllItems] = useState<CatalogItem[]>([]);
+  const [comingSoonItems, setComingSoonItems] = useState<CatalogItem[]>([]);
   const [trendingItems, setTrendingItems] = useState<CatalogItem[]>([]);
+  const [top10Items, setTop10Items] = useState<CatalogItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -139,33 +222,70 @@ export const NewHotScreen: React.FC = () => {
   const loadData = useCallback(async (isRefresh = false) => {
     if (!isRefresh) setLoading(true);
     try {
-      const [newHot, homeCatalog] = await Promise.all([
-        CatalogService.getNewAndHot().catch(() => []),
-        CatalogService.getHomeCatalog(0).catch(() => ({ banners: [], sections: [], latest: [], types: [], categories: [], errors: [] })),
+      const [latestReleases, trendingList, scheduledList] = await Promise.all([
+        CatalogService.getLatestReleases(30),
+        CatalogService.getNewAndHot(),
+        CatalogService.getComingSoon(20),
       ]);
 
-      const combined = [
-        ...newHot,
-        ...homeCatalog.latest,
-        ...homeCatalog.banners,
-        ...homeCatalog.sections.flatMap((s) => s.data),
-      ];
-
-      // Deduplicate by ID
-      const seen = new Set<string | number>();
-      const uniqueItems: CatalogItem[] = [];
-      for (const item of combined) {
-        if (item && item.id !== undefined && !seen.has(item.id)) {
-          seen.add(item.id);
-          uniqueItems.push(item);
-        }
+      let fallbackSections: CatalogItem[] = [];
+      if (latestReleases.length === 0 && trendingList.length === 0) {
+        const homeCatalog = await CatalogService.getHomeCatalog(0).catch(() => ({
+          banners: [],
+          sections: [],
+          latest: [],
+          types: [],
+          categories: [],
+          errors: [],
+        }));
+        fallbackSections = [
+          ...homeCatalog.latest,
+          ...homeCatalog.sections.flatMap((s) => s.data),
+        ];
       }
 
-      setAllItems(uniqueItems);
-      setTrendingItems(newHot.length > 0 ? newHot : uniqueItems.slice(0, 10));
+      const uniqueAll = dedupeCatalogItems([...latestReleases, ...fallbackSections]).sort(
+        (a, b) => itemTimestamp(b) - itemTimestamp(a),
+      );
+
+      const now = new Date();
+      const upcomingFromAll = uniqueAll.filter((item) => {
+        const dt = parseRealDate(item.scheduledPublishAt || item.releaseDate);
+        return (
+          String(item.status || '').toUpperCase() === 'SCHEDULED' ||
+          Boolean(dt && dt > now)
+        );
+      });
+      const uniqueComingSoon = dedupeCatalogItems([...scheduledList, ...upcomingFromAll]).sort(
+        (a, b) => {
+          const tA = parseRealDate(a.scheduledPublishAt || a.releaseDate)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+          const tB = parseRealDate(b.scheduledPublishAt || b.releaseDate)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+          return tA - tB;
+        },
+      );
+
+      const uniqueTrending = dedupeCatalogItems([
+        ...trendingList,
+        ...[...uniqueAll].sort((a, b) => Number(b.viewCount || 0) - Number(a.viewCount || 0)),
+      ]);
+
+      const rankedTop10 = [...uniqueTrending]
+        .sort((a, b) => {
+          const viewsDiff = Number(b.viewCount || 0) - Number(a.viewCount || 0);
+          if (viewsDiff !== 0) return viewsDiff;
+          return Number(Boolean(b.isTrending)) - Number(Boolean(a.isTrending));
+        })
+        .slice(0, 10);
+
+      setAllItems(uniqueAll);
+      setComingSoonItems(uniqueComingSoon);
+      setTrendingItems(uniqueTrending.slice(0, 20));
+      setTop10Items(rankedTop10);
     } catch {
       setAllItems([]);
+      setComingSoonItems([]);
       setTrendingItems([]);
+      setTop10Items([]);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -262,27 +382,17 @@ export const NewHotScreen: React.FC = () => {
     } catch {}
   };
 
-  // Filter content by active tab
   const getFilteredItems = (): CatalogItem[] => {
-    const now = new Date();
     switch (activeTab) {
       case 'coming_soon':
-        return allItems
-          .filter((i) => {
-            if (!i.releaseDate) return false;
-            const parsed = new Date(i.releaseDate);
-            return !isNaN(parsed.getTime()) && parsed > now;
-          })
-          .slice(0, 15);
+        return comingSoonItems;
       case 'trending':
-        return trendingItems.length > 0 ? trendingItems : allItems.slice(0, 15);
+        return trendingItems;
       case 'top10':
-        return (trendingItems.length > 0 ? trendingItems : allItems).slice(0, 10);
-      case 'ai_cinema':
-        return allItems.slice(0, 8);
+        return top10Items;
       case 'all':
       default:
-        return allItems.length > 0 ? allItems : trendingItems;
+        return allItems;
     }
   };
 
@@ -299,7 +409,7 @@ export const NewHotScreen: React.FC = () => {
           <View>
             <Text style={styles.headerTitle}>New & Hot</Text>
             <Text style={styles.headerSubtitle}>
-              Fresh drops, trending trailers & upcoming blockbusters
+              Fresh drops, trending titles & upcoming premieres
             </Text>
           </View>
         </View>
@@ -356,40 +466,29 @@ export const NewHotScreen: React.FC = () => {
               colors={[AppTheme.primary]}
             />
           }
-          ListHeaderComponent={
-            activeTab === 'ai_cinema' ? (
-              <TouchableOpacity
-                activeOpacity={0.9}
-                onPress={() =>
-                  SweetAlert.info(
-                    'MAXX AI MOVIES',
-                    'AI Cinema Lab is currently under active production and will launch soon with groundbreaking interactive AI cinema!'
-                  )
-                }
-                style={styles.aiSpotlightCard}
-              >
-                <Image
-                  source={require('../../assets/images/banner_ai_movies.jpg')}
-                  style={styles.aiSpotlightImage}
-                  resizeMode="cover"
-                />
-                <View style={styles.aiSpotlightOverlay}>
-                  <View style={styles.aiBadgeRow}>
-                    <View style={styles.aiGlowBadge}>
-                      <Sparkles size={12} color="#FBBF24" />
-                      <Text style={styles.aiGlowBadgeText}>AI CINEMA LAB</Text>
-                    </View>
-                    <View style={styles.aiComingSoonPill}>
-                      <Text style={styles.aiComingSoonText}>COMING SOON</Text>
-                    </View>
-                  </View>
-                  <Text style={styles.aiSpotlightTitle}>MAXX AI MOVIES</Text>
-                  <Text style={styles.aiSpotlightSubtitle}>
-                    Next-Gen AI Generated Cinema & Interactive Stories
-                  </Text>
-                </View>
-              </TouchableOpacity>
-            ) : undefined
+          ListEmptyComponent={
+            <View style={styles.emptyContainer}>
+              <Calendar size={42} color="#64748B" />
+              <Text style={styles.emptyTitle}>
+                {activeTab === 'coming_soon'
+                  ? 'No Upcoming Scheduled Releases Yet'
+                  : 'Nothing Here Right Now'}
+              </Text>
+              <Text style={styles.emptySub}>
+                {activeTab === 'coming_soon'
+                  ? 'Check out the latest drops and trending titles in All New.'
+                  : 'Pull down to refresh or check back shortly for new premieres.'}
+              </Text>
+              {activeTab !== 'all' && (
+                <TouchableOpacity
+                  activeOpacity={0.85}
+                  onPress={() => setActiveTab('all')}
+                  style={styles.emptyActionBtn}
+                >
+                  <Text style={styles.emptyActionText}>Browse All New</Text>
+                </TouchableOpacity>
+              )}
+            </View>
           }
           renderItem={({ item, index }) => {
             const backdrop = getBackgroundUrl(item) || getPosterUrl(item);
@@ -397,14 +496,19 @@ export const NewHotScreen: React.FC = () => {
             const isWatchlisted = !!watchlistMap[String(item.id)];
             const isTop10 = activeTab === 'top10';
             const rank = index + 1;
-            const dateInfo = getReleaseDateDetails(item, index);
+            const dateInfo = getReleaseDateDetails(item);
             const hasReleaseDate = !!dateInfo;
+            const isUpcoming =
+              activeTab === 'coming_soon' ||
+              String(item.status || '').toUpperCase() === 'SCHEDULED' ||
+              Boolean(dateInfo?.isFuture);
 
             const metadataList = [
-              item.categoryName,
-              item.language,
-              item.maturityRating || 'U/A 13+',
-              item.videoDuration ? `${Math.floor(item.videoDuration / 60)} min` : '',
+              item.categoryName || CONTENT_TYPE_LABELS[item.typeId] || '',
+              formatLanguageLabel(item.language || item.originalLanguageCode),
+              !hasReleaseDate && item.releaseYear ? item.releaseYear : '',
+              formatMaturityLabel(item.maturityRating) || 'U/A 13+',
+              formatDurationLabel(item.videoDuration),
             ].filter(Boolean);
 
             return (
@@ -441,7 +545,7 @@ export const NewHotScreen: React.FC = () => {
                   </View>
                 </View>
 
-                {/* Media Artwork with Hotstar Cinematic Glow */}
+                {/* Media Artwork */}
                 <TouchableOpacity
                   activeOpacity={0.92}
                   onPress={() => navigation.navigate('Details', { movie: item })}
@@ -467,7 +571,7 @@ export const NewHotScreen: React.FC = () => {
                     <Rect x="0" y="0" width="100%" height="100%" fill={`url(#cardGrad-${item.id}-${index})`} />
                   </Svg>
 
-                  {/* Center Play Trailer Button */}
+                  {/* Center Play Button */}
                   <View style={styles.playOverlay}>
                     <View style={styles.playCircle}>
                       <Play size={22} color="#08090C" fill="#08090C" style={{ marginLeft: 2 }} />
@@ -475,7 +579,7 @@ export const NewHotScreen: React.FC = () => {
                   </View>
 
                   {/* Status Pill Badge */}
-                  {hasReleaseDate ? (
+                  {isTop10 || hasReleaseDate ? (
                     <View style={styles.cardStatusBadge}>
                       <Text style={styles.cardStatusText}>
                         {isTop10 ? `#${rank} in India` : dateInfo!.releaseBadge.toUpperCase()}
@@ -484,34 +588,46 @@ export const NewHotScreen: React.FC = () => {
                   ) : null}
                 </TouchableOpacity>
 
-                {/* Hotstar JioHotstar Action Bar */}
+                {/* Action Bar */}
                 <View style={styles.actionRow}>
-                  {/* Left: Quick Watch Primary Button */}
-                  <TouchableOpacity
-                    activeOpacity={0.85}
-                    onPress={() => navigation.navigate('Details', { movie: item })}
-                    style={styles.watchNowButton}
-                  >
-                    <Play size={16} color="#08090C" fill="#08090C" />
-                    <Text style={styles.watchNowText}>Watch Now</Text>
-                  </TouchableOpacity>
-
-                  {/* Right Action Icons: Remind Me, Watchlist, Share */}
-                  <View style={styles.actionsRight}>
+                  {isUpcoming ? (
                     <TouchableOpacity
-                      activeOpacity={0.7}
+                      activeOpacity={0.85}
                       onPress={() => toggleRemind(item)}
-                      style={styles.iconBtn}
+                      style={styles.watchNowButton}
                     >
                       {isReminded ? (
-                        <BellRing size={20} color="#FBBF24" fill="#FBBF24" />
+                        <BellRing size={16} color="#08090C" fill="#F59E0B" />
                       ) : (
-                        <Bell size={20} color="#94A3B8" />
+                        <Bell size={16} color="#08090C" />
                       )}
-                      <Text style={[styles.btnLabel, isReminded && { color: '#FBBF24' }]}>
+                      <Text style={styles.watchNowText}>
                         {isReminded ? 'Reminded' : 'Remind Me'}
                       </Text>
                     </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      activeOpacity={0.85}
+                      onPress={() => navigation.navigate('Details', { movie: item })}
+                      style={styles.watchNowButton}
+                    >
+                      <Play size={16} color="#08090C" fill="#08090C" />
+                      <Text style={styles.watchNowText}>Watch Now</Text>
+                    </TouchableOpacity>
+                  )}
+
+                  {/* Right Action Icons */}
+                  <View style={styles.actionsRight}>
+                    {isUpcoming && (
+                      <TouchableOpacity
+                        activeOpacity={0.7}
+                        onPress={() => navigation.navigate('Details', { movie: item })}
+                        style={styles.iconBtn}
+                      >
+                        <Play size={20} color="#94A3B8" />
+                        <Text style={styles.btnLabel}>Trailer</Text>
+                      </TouchableOpacity>
+                    )}
 
                     <TouchableOpacity
                       activeOpacity={0.7}
@@ -546,7 +662,7 @@ export const NewHotScreen: React.FC = () => {
                   </Text>
                 ) : (
                   <Text style={styles.description} numberOfLines={2}>
-                    Experience cinematic storytelling in ultra crisp 4K with immersive sound only on {AppConfig.appName}.
+                    Stream {item.name} in high definition only on {AppConfig.appName}.
                   </Text>
                 )}
               </View>
@@ -824,76 +940,6 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     marginTop: 12,
   },
-  aiSpotlightCard: {
-    marginHorizontal: 16,
-    marginBottom: 16,
-    height: 140,
-    borderRadius: 14,
-    overflow: 'hidden',
-    position: 'relative',
-    backgroundColor: '#18181B',
-    borderWidth: 1,
-    borderColor: 'rgba(234, 179, 8, 0.3)',
-  },
-  aiSpotlightImage: {
-    width: '100%',
-    height: '100%',
-  },
-  aiSpotlightOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(10, 10, 15, 0.72)',
-    padding: 14,
-    justifyContent: 'flex-end',
-  },
-  aiBadgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 6,
-  },
-  aiGlowBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(234, 179, 8, 0.25)',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#FBBF24',
-  },
-  aiGlowBadgeText: {
-    color: '#FEF08A',
-    fontSize: 10,
-    fontWeight: '900',
-    letterSpacing: 0.5,
-  },
-  aiComingSoonPill: {
-    backgroundColor: '#EF4444',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-  },
-  aiComingSoonText: {
-    color: '#FFFFFF',
-    fontSize: 9,
-    fontWeight: '900',
-  },
-  aiSpotlightTitle: {
-    color: '#FFFFFF',
-    fontSize: 17,
-    fontWeight: '900',
-  },
-  aiSpotlightSubtitle: {
-    color: '#D4D4D8',
-    fontSize: 11,
-    fontWeight: '500',
-    marginTop: 2,
-  },
   centerLoading: {
     flex: 1,
     justifyContent: 'center',
@@ -905,5 +951,36 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     marginTop: 12,
+  },
+  emptyContainer: {
+    paddingHorizontal: 32,
+    paddingVertical: 72,
+    alignItems: 'center',
+  },
+  emptyTitle: {
+    color: '#FFFFFF',
+    fontSize: 17,
+    fontWeight: '800',
+    marginTop: 14,
+    textAlign: 'center',
+  },
+  emptySub: {
+    color: '#94A3B8',
+    fontSize: 13,
+    textAlign: 'center',
+    marginTop: 6,
+    lineHeight: 19,
+  },
+  emptyActionBtn: {
+    marginTop: 18,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 20,
+  },
+  emptyActionText: {
+    color: '#08090C',
+    fontSize: 13,
+    fontWeight: '800',
   },
 });

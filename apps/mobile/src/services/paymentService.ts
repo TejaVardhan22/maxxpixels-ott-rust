@@ -34,6 +34,32 @@ export class PaymentService {
     return rows.map((p: any) => parseSubscriptionPlan(p));
   }
 
+  public static async getUsedPlanIds(): Promise<Set<string>> {
+    const used = new Set<string>();
+    if (!AuthService.authToken) return used;
+    try {
+      const raw = await ApiClient.getApi('subscriptions', { userToken: AuthService.authToken || undefined });
+      const rows = Array.isArray(raw)
+        ? raw
+        : Array.isArray((raw as any)?.subscriptions)
+        ? (raw as any).subscriptions
+        : Array.isArray((raw as any)?.data)
+        ? (raw as any).data
+        : Array.isArray((raw as any)?.result)
+        ? (raw as any).result
+        : [];
+      for (const s of rows) {
+        const pid = s?.planId ?? s?.plan_id ?? s?.package_id ?? s?.packageId;
+        if (pid !== undefined && pid !== null && String(pid).trim() !== '' && Number(pid) > 0) {
+          used.add(String(pid));
+        }
+      }
+    } catch {
+      // ignore if user has no subscription history
+    }
+    return used;
+  }
+
   public static async getCurrentSubscription(): Promise<{
     is_buy: number;
     isBuy: number;

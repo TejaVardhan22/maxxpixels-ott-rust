@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -53,14 +54,32 @@ func TestNormalizeIndianPhone(t *testing.T) {
 
 type stubCommerceRepo struct {
 	repositories.CommerceAdminRepository
-	coupon       map[string]interface{}
-	plan         map[string]interface{}
-	createdOrder map[string]interface{}
-	producerOnly bool
-	err          error
+	coupon             map[string]interface{}
+	plan               map[string]interface{}
+	activePlans        []map[string]interface{}
+	usedSingleUsePlans map[string]bool
+	createdOrder       map[string]interface{}
+	producerOnly       bool
+	err                error
 }
 
 func (s *stubCommerceRepo) EnsureWebhookEventsTable() {}
+
+func (s *stubCommerceRepo) HasActiveSubscription(_ context.Context, _ int64) (bool, map[string]interface{}) {
+	return false, nil
+}
+
+func (s *stubCommerceRepo) ListActivePlans(_ context.Context) ([]map[string]interface{}, error) {
+	out := make([]map[string]interface{}, 0, len(s.activePlans))
+	for _, p := range s.activePlans {
+		cp := make(map[string]interface{}, len(p))
+		for k, v := range p {
+			cp[k] = v
+		}
+		out = append(out, cp)
+	}
+	return out, nil
+}
 
 func (s *stubCommerceRepo) GetActiveCouponByCode(_ context.Context, _ string) (map[string]interface{}, error) {
 	if s.err != nil {
@@ -76,8 +95,15 @@ func (s *stubCommerceRepo) GetPlanByID(_ context.Context, _ int64) (map[string]i
 	return s.plan, nil
 }
 
-func (s *stubCommerceRepo) HasUserUsedSingleUsePlan(_ context.Context, _, _ int64) bool {
-	return false
+func (s *stubCommerceRepo) HasUserUsedSingleUsePlan(_ context.Context, userID, planID int64) bool {
+	if s.usedSingleUsePlans == nil {
+		return false
+	}
+	return s.usedSingleUsePlans[fmtKey(userID, planID)]
+}
+
+func fmtKey(userID, planID int64) string {
+	return fmt.Sprintf("%d:%d", userID, planID)
 }
 
 func (s *stubCommerceRepo) CountUserCouponRedemptions(_ context.Context, _ int64, _ string) int64 {
@@ -491,5 +517,54 @@ func TestCommerceDomainService_BlocksProducerOnlyAccounts(t *testing.T) {
 	repo.producerOnly = false
 	if _, err := svc.CreatePaymentOrder(ctx, 221, map[string]interface{}{"planId": 4, "couponCode": "FREE100"}); err != nil {
 		t.Fatalf("expected regular/dual user order to succeed, got %v", err)
+	}
+}
+
+func TestCommerceDomainService_ListPublicPlans_HidesUsedSingleUseAndStripsJunkDesc(t *testing.T) {
+	ctx := context.Background()
+	repo := &stubCommerceRepo{
+		activePlans: []map[string]interface{}{
+			{
+				"id":            int64(2),
+				"name":          "Monthly",
+				"price":         float64(59),
+				"singleUseOnly": false,
+				"description":   "Full HD 1080p • Ad-free",
+			},
+			{
+				"id":            int64(4),
+				"name":          "1-Day VIP Trial Pass",
+				"price":         float64(1),
+				"singleUseOnly": true,
+				"description":   "Updated from admin portal: 30 days unlimited access",
+			},
+		},
+		usedSingleUsePlans: map[string]bool{
+			"99:4": true,
+		},
+	}
+	svc := NewCommerceDomainService(repo, nil, nil, nil, nil)
+
+	// Guest / unused user (uid=50) sees both plans, with stale description stripped to "".
+	resGuest, err := svc.ListPublicSubscriptionPlans(ctx, 50)
+	if err != nil {
+		t.Fatalf("ListPublicSubscriptionPlans(50) failed: %v", err)
+	}
+	plansGuest, _ := resGuest["plans"].([]map[string]interface{})
+	if len(plansGuest) != 2 {
+		t.Fatalf("expected 2 plans for unused user, got %d", len(plansGuest))
+	}
+	if plansGuest[1]["description"] != "" {
+		t.Fatalf("expected stale admin description cleared, got %q", plansGuest[1]["description"])
+	}
+
+	// User 99 who already used single-use plan 4 only sees plan 2.
+	resUsed, err := svc.ListPublicSubscriptionPlans(ctx, 99)
+	if err != nil {
+		t.Fatalf("ListPublicSubscriptionPlans(99) failed: %v", err)
+	}
+	plansUsed, _ := resUsed["plans"].([]map[string]interface{})
+	if len(plansUsed) != 1 || plansUsed[0]["id"] != int64(2) {
+		t.Fatalf("expected single-use plan 4 hidden for user 99, got %+v", plansUsed)
 	}
 }

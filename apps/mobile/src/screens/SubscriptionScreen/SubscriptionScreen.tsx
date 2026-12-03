@@ -65,10 +65,12 @@ export const SubscriptionScreen: React.FC = () => {
     setLoading(true);
     setLoadError('');
     try {
-      const fetched = await PaymentService.getPlans();
-      setPlans(fetched);
       if (isLoggedIn) {
-        const subscription = await PaymentService.getCurrentSubscription();
+        const [fetched, subscription, usedPlanIds] = await Promise.all([
+          PaymentService.getPlans(),
+          PaymentService.getCurrentSubscription(),
+          PaymentService.getUsedPlanIds(),
+        ]);
         const active = Number(subscription?.is_buy) === 1;
         setCurrentPlanId(active ? String(subscription.package_id) : null);
         if (active) {
@@ -77,7 +79,18 @@ export const SubscriptionScreen: React.FC = () => {
             subscription.expire_date || (subscription as any).expiry_date
           );
         }
-      } else setCurrentPlanId(null);
+        const visiblePlans = fetched.filter((p) => {
+          if (!p.singleUseOnly) return true;
+          if (p.alreadyUsed || usedPlanIds.has(p.id)) return false;
+          if (active && String(subscription.package_id) === p.id) return false;
+          return true;
+        });
+        setPlans(visiblePlans);
+      } else {
+        const fetched = await PaymentService.getPlans();
+        setPlans(fetched);
+        setCurrentPlanId(null);
+      }
     } catch (e) {
       console.warn('SubscriptionScreen fetchPackages error:', e);
       setPlans([]);
@@ -412,14 +425,20 @@ export const SubscriptionScreen: React.FC = () => {
                     )}
                   </View>
 
-                  {typeof plan.description === 'string' && plan.description.trim() ? (
+                  {typeof plan.description === 'string' &&
+                  plan.description.trim() &&
+                  !/updated\s+from\s+admin\s+portal/i.test(plan.description) ? (
                     <View style={styles.featureList}>
-                      {plan.description.split('•').map((feat, idx) => (
-                        <View key={idx} style={styles.featureRow}>
-                          <CheckCircle2 size={16} color={AppTheme.primary} />
-                          <Text style={styles.featureText}>{String(feat || '').trim()}</Text>
-                        </View>
-                      ))}
+                      {plan.description
+                        .split('•')
+                        .map((feat) => String(feat || '').trim())
+                        .filter((feat) => feat && !/updated\s+from\s+admin\s+portal/i.test(feat))
+                        .map((feat, idx) => (
+                          <View key={idx} style={styles.featureRow}>
+                            <CheckCircle2 size={16} color={AppTheme.primary} />
+                            <Text style={styles.featureText}>{feat}</Text>
+                          </View>
+                        ))}
                     </View>
                   ) : null}
 

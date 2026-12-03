@@ -117,9 +117,20 @@ func (r *gormContentRepository) List(ctx context.Context, opts repositories.List
 		return nil, 0, fmt.Errorf("content count: %w", err)
 	}
 
-	orderBy := opts.OrderBy
-	if orderBy == "" {
-		orderBy = "created_at DESC"
+	orderBy := "created_at DESC"
+	switch strings.ToLower(strings.TrimSpace(opts.OrderBy)) {
+	case "popular", "views", "view_count desc", "top":
+		orderBy = "COALESCE(view_count, 0) DESC, created_at DESC"
+	case "trending":
+		orderBy = "COALESCE(is_trending, false) DESC, COALESCE(view_count, 0) DESC, created_at DESC"
+	case "latest", "newest", "release_date desc":
+		orderBy = "COALESCE(release_date, created_at) DESC, created_at DESC"
+	case "upcoming", "release_date asc":
+		orderBy = "COALESCE(scheduled_publish_at, release_date, created_at) ASC"
+	case "created_at asc":
+		orderBy = "created_at ASC"
+	case "title asc":
+		orderBy = "title ASC"
 	}
 	offset := (opts.Page - 1) * opts.Size
 	if offset < 0 {

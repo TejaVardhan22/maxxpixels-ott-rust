@@ -180,6 +180,7 @@ export const PlansPage: React.FC = () => {
     setEditing(null);
     form.resetFields();
     form.setFieldsValue({
+      description: "",
       billingUnit: "DAY",
       billingCount: 1,
       price: 49,
@@ -200,9 +201,12 @@ export const PlansPage: React.FC = () => {
   const openEdit = (rec: any) => {
     setEditing(rec);
     const parsed = parseBillingPeriod(rec.billingPeriod || rec.billing_period);
+    const rawDesc = String(rec.description || "");
+    const cleanDesc = /updated\s+from\s+admin\s+portal/i.test(rawDesc) ? "" : rawDesc;
     form.setFieldsValue({
       name: rec.name,
       code: rec.code,
+      description: cleanDesc,
       billingUnit: parsed.unit,
       billingCount: parsed.count,
       price: Number(rec.price || 0),
@@ -225,8 +229,12 @@ export const PlansPage: React.FC = () => {
     setSaving(true);
     try {
       const { billingPeriod, durationDays } = computeBillingPeriod(vals.billingUnit, vals.billingCount);
+      const cleanDescription = /updated\s+from\s+admin\s+portal/i.test(String(vals.description || ""))
+        ? ""
+        : String(vals.description || "").trim();
       const payload = {
         name: String(vals.name || "").trim(),
+        description: cleanDescription,
         code: vals.code
           ? String(vals.code).trim().toUpperCase()
           : String(vals.name || "PLAN")
@@ -466,6 +474,9 @@ export const PlansPage: React.FC = () => {
         <Form form={form} layout="vertical" onFinish={handleSave}>
           <Form.Item name="name" label="Subscription Plan Name" rules={[{ required: true }]}>
             <Input placeholder="e.g. 1-Day Event VIP Pass or Premium 4K Ultra" />
+          </Form.Item>
+          <Form.Item name="description" label="Plan Description / Highlights (Optional)">
+            <Input.TextArea rows={2} placeholder="Separate bullet points with • (e.g. Full HD 1080p • Watch on 2 devices)" />
           </Form.Item>
 
           <Row gutter={12}>

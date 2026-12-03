@@ -232,12 +232,62 @@ export class CatalogService {
     return [];
   }
 
+  private static unwrapContentList(results: any): any[] {
+    if (Array.isArray(results)) return results;
+    if (results && typeof results === 'object') {
+      for (const k of ['content', 'data', 'result', 'items']) {
+        if (Array.isArray(results[k])) return results[k];
+      }
+    }
+    return [];
+  }
+
   public static async getNewAndHot(): Promise<CatalogItem[]> {
     try {
-      const results = await ApiClient.getApi('content/trending');
-      if (Array.isArray(results)) {
-        return results.map((r: any) => this.mapContentToCatalogItem(r));
+      const [trendingRaw, popularRaw] = await Promise.all([
+        ApiClient.getApi('content/trending', { queryParams: { size: 20 } }).catch(() => []),
+        ApiClient.getApi('contents', { queryParams: { size: 20, order_by: 'popular' } }).catch(() => []),
+      ]);
+      const trending = this.unwrapContentList(trendingRaw).map((r: any) => this.mapContentToCatalogItem(r));
+      const popular = this.unwrapContentList(popularRaw).map((r: any) => this.mapContentToCatalogItem(r));
+
+      const seen = new Set<string>();
+      const merged: CatalogItem[] = [];
+      for (const item of [...trending, ...popular]) {
+        const key = String(item?.id ?? '').trim();
+        if (!key || key === '0' || !item.name || item.name === 'Untitled' || seen.has(key)) continue;
+        seen.add(key);
+        merged.push(item);
       }
+      return merged.sort((a, b) => {
+        const trendDiff = Number(Boolean(b.isTrending)) - Number(Boolean(a.isTrending));
+        if (trendDiff !== 0) return trendDiff;
+        return Number(b.viewCount || 0) - Number(a.viewCount || 0);
+      });
+    } catch {}
+    return [];
+  }
+
+  public static async getLatestReleases(size: number = 30): Promise<CatalogItem[]> {
+    try {
+      const raw = await ApiClient.getApi('contents', {
+        queryParams: { size, order_by: 'latest' },
+      });
+      return this.unwrapContentList(raw)
+        .map((r: any) => this.mapContentToCatalogItem(r))
+        .filter((item) => item.id && item.name && item.name !== 'Untitled');
+    } catch {}
+    return [];
+  }
+
+  public static async getComingSoon(size: number = 20): Promise<CatalogItem[]> {
+    try {
+      const raw = await ApiClient.getApi('contents', {
+        queryParams: { status: 'SCHEDULED', size, order_by: 'upcoming' },
+      });
+      return this.unwrapContentList(raw)
+        .map((r: any) => this.mapContentToCatalogItem(r))
+        .filter((item) => item.id && item.name && item.name !== 'Untitled');
     } catch {}
     return [];
   }

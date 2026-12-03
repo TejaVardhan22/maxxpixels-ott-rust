@@ -162,6 +162,11 @@ export interface CatalogItem {
   video2kUrl?: string;
   video4kUrl?: string;
   trailerUrl?: string;
+  viewCount?: number;
+  isTrending?: boolean;
+  createdAt?: string;
+  scheduledPublishAt?: string;
+  status?: string;
 }
 
 export function parseCatalogItem(json: any): CatalogItem {
@@ -290,6 +295,16 @@ export function parseCatalogItem(json: any): CatalogItem {
 
   const rawSlug = json.slug || (typeof rawId === 'string' && isNaN(Number(rawId)) ? rawId : undefined);
 
+  const rawReleaseDate = String(json.release_date || json.releaseDate || '').trim();
+  const cleanReleaseDate =
+    rawReleaseDate && !/^\d{4}$/.test(rawReleaseDate) ? rawReleaseDate : undefined;
+
+  const rawDesc = String(json.description || json.synopsis || json.shortDescription || json.short_description || '').trim();
+  const cleanDesc =
+    rawDesc && !/^(description here\.{0,3}|enter description\.{0,3})$/i.test(rawDesc)
+      ? rawDesc
+      : undefined;
+
   return {
     id: parsedId,
     slug: rawSlug,
@@ -300,8 +315,8 @@ export function parseCatalogItem(json: any): CatalogItem {
     thumbnail: AppConfig.normalizeMediaUrl(rawThumb, versionKey),
     landscape: AppConfig.normalizeMediaUrl(rawLand, versionKey),
     image: AppConfig.normalizeMediaUrl(rawImg, versionKey),
-    description: json.description || json.synopsis || json.shortDescription,
-    releaseDate: json.release_date || json.releaseDate || (json.releaseYear ? String(json.releaseYear) : undefined),
+    description: cleanDesc,
+    releaseDate: cleanReleaseDate,
     releaseYear: String(json.release_year || json.releaseYear || '').trim() || undefined,
     maturityRating: json.maturity_rating || json.age_rating || json.ageRating,
     language: typeof json.language === 'string' ? json.language : (json.language?.name || json.language_name || json.original_language_code || json.originalLanguageCode),
@@ -341,6 +356,14 @@ export function parseCatalogItem(json: any): CatalogItem {
     video2kUrl: json.video2kUrl || json.video_2k_url,
     video4kUrl: json.video4kUrl || json.video_4k_url,
     trailerUrl: json.trailerUrl || json.trailer_url,
+    viewCount: Number(json.view_count ?? json.viewCount ?? 0) || 0,
+    isTrending: Boolean(json.is_trending === true || json.isTrending === true || json.is_trending === 1 || json.isTrending === 1),
+    createdAt: json.created_at || json.createdAt ? String(json.created_at || json.createdAt) : undefined,
+    scheduledPublishAt:
+      json.scheduled_publish_at || json.scheduledPublishAt
+        ? String(json.scheduled_publish_at || json.scheduledPublishAt)
+        : undefined,
+    status: json.status ? String(json.status) : undefined,
   };
 }
 
@@ -418,6 +441,8 @@ export interface SubscriptionPlan {
   autopayEnabled: boolean;
   isAutopayEligible: boolean;
   razorpayPlanId?: string;
+  singleUseOnly: boolean;
+  alreadyUsed?: boolean;
   isActive: boolean;
   sortOrder: number;
 }
@@ -428,10 +453,13 @@ export function parseSubscriptionPlan(json: any): SubscriptionPlan {
   let nameVal = json.name || json.title || json.package_title || 'VIP Membership';
 
   let desc = json.description as string | undefined;
+  if (typeof desc === 'string' && /updated\s+from\s+admin\s+portal/i.test(desc)) {
+    desc = undefined;
+  }
   if ((!desc || desc.length === 0) && Array.isArray(json.data)) {
     const features = json.data
       .map((e: any) => (typeof e === 'object' && e ? (e.package_title || e.title || e.name || '') : ''))
-      .filter((s: string) => s.length > 0)
+      .filter((s: string) => s.length > 0 && !/updated\s+from\s+admin\s+portal/i.test(s))
       .join(' • ');
     if (features) desc = features;
   }
@@ -472,6 +500,19 @@ export function parseSubscriptionPlan(json: any): SubscriptionPlan {
     autopayEnabled: isAutopay,
     isAutopayEligible: isAutopay,
     razorpayPlanId: json.razorpayPlanId || json.razorpay_plan_id || undefined,
+    singleUseOnly: Boolean(
+      json.singleUseOnly === true ||
+      json.single_use_only === true ||
+      json.singleUseOnly === 1 ||
+      json.single_use_only === 1 ||
+      String(json.singleUseOnly ?? json.single_use_only ?? '').toLowerCase() === 'true'
+    ),
+    alreadyUsed: Boolean(
+      json.alreadyUsed === true ||
+      json.already_used === true ||
+      json.alreadyUsed === 1 ||
+      json.already_used === 1
+    ),
     isActive: json.is_active === true || json.status === 1 || json.is_active === undefined,
     sortOrder: json.sort_order ? parseInt(String(json.sort_order), 10) : 0,
   };

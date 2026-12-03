@@ -129,10 +129,13 @@ func (r *commerceGormRepo) GetPlanByID(ctx context.Context, planID int64) (map[s
 }
 
 func (r *commerceGormRepo) HasUserUsedSingleUsePlan(ctx context.Context, userID, planID int64) bool {
+	if userID <= 0 || planID <= 0 {
+		return false
+	}
 	var cnt int64
 	r.db.WithContext(ctx).Table("subscriptions").Where("user_id=? AND plan_id=?", userID, planID).Count(&cnt)
 	var poCnt int64
-	r.db.WithContext(ctx).Table("payment_orders").Where("user_id=? AND plan_id=? AND status='PAID'", userID, planID).Count(&poCnt)
+	r.db.WithContext(ctx).Table("payment_orders").Where("user_id=? AND plan_id=? AND UPPER(COALESCE(status,'')) IN ('PAID','CAPTURED','SUCCESS')", userID, planID).Count(&poCnt)
 	return cnt > 0 || poCnt > 0
 }
 
@@ -526,6 +529,8 @@ func (r *commerceGormRepo) EnsureWebhookEventsTable() {
 		created_at TIMESTAMPTZ DEFAULT NOW()
 	)`).Error
 	_ = r.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_events_provider_event ON webhook_events(provider, event_id) WHERE event_id IS NOT NULL AND event_id <> ''`).Error
+	// Remove legacy placeholder description created by older admin portal builds.
+	_ = r.db.Exec(`UPDATE plans SET description = NULL WHERE LOWER(COALESCE(description, '')) LIKE '%updated from admin portal%'`).Error
 }
 
 func (r *commerceGormRepo) IsWebhookProcessedOrInsert(ctx context.Context, provider, eventID, eventType string) bool {
