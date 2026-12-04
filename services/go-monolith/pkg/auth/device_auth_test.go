@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 func TestDeviceAccessUsesOriginalAuthenticationTime(t *testing.T) {
@@ -31,6 +33,63 @@ func TestDeviceAccessUsesOriginalAuthenticationTime(t *testing.T) {
 	handler.ServeHTTP(res, req)
 	if res.Code != http.StatusUnauthorized {
 		t.Fatalf("revoked device returned %d", res.Code)
+	}
+}
+
+func TestAccountLogoutRevokesLegacyAndDeviceAccess(t *testing.T) {
+	const secret = "account-logout-test-only"
+	tm := NewTokenManager(secret, time.Hour, time.Hour)
+	logoutAt := time.Now().Add(-time.Minute)
+	oldSignIn := logoutAt.Add(-time.Minute)
+	legacyToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, Claims{
+		TokenType: "access",
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject: "42", IssuedAt: jwt.NewNumericDate(oldSignIn), ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		},
+	}).SignedString([]byte(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkDevice := func(context.Context, int64, string, time.Time) error { return nil }
+	checkAccount := func(_ context.Context, id int64, authenticatedAt time.Time) error {
+		if id == 42 && !authenticatedAt.After(logoutAt) {
+			return ErrSessionRevoked
+		}
+		return nil
+	}
+	handler := tm.CheckDeviceAccess(checkDevice, checkAccount)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, tc := range []struct {
+		name          string
+		userID        int64
+		authenticated time.Time
+		deviceID      string
+		legacy        bool
+		want          int
+	}{
+		{"legacy token", 42, oldSignIn, "", true, http.StatusUnauthorized},
+		{"old device token", 42, oldSignIn, "old-device", false, http.StatusUnauthorized},
+		{"fresh sign-in", 42, time.Now(), "old-device", false, http.StatusNoContent},
+		{"unrelated account", 15, oldSignIn, "other-device", false, http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token := legacyToken
+			if !tc.legacy {
+				var err error
+				token, err = tm.SignDeviceAccessTokenAt(tc.userID, "", "", nil, tc.deviceID, time.Hour, tc.authenticated)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			if res.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %s", res.Code, tc.want, res.Body)
+			}
+		})
 	}
 }
 

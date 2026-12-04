@@ -137,7 +137,7 @@ func main() {
 		AuthPerMinute:    cfg.RateLimitAuthPerMinute,
 		PaymentPerMinute: cfg.RateLimitPaymentPerMinute,
 	})(adminGuarded))
-	handler = c.TokenManager.CheckDeviceAccess(c.AuthDomainService.CheckDeviceAccess, c.UserService.IsActiveAccount)(handler)
+	handler = c.TokenManager.CheckDeviceAccess(c.AuthDomainService.CheckDeviceAccess, c.UserService.CheckAccountSession)(handler)
 	handler = httpx.MaintenanceMiddleware(db)(handler)
 	httpx.SetServerErrorRecorder(func(rec httpx.ServerErrorRecord) {
 		uid, _ := strconv.ParseInt(rec.UserID, 10, 64)

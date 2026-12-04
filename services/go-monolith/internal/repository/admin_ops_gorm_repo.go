@@ -778,12 +778,26 @@ func (r *adminOpsGormRepo) UpdateAdminUserStatus(ctx context.Context, id int64, 
 }
 
 func (r *adminOpsGormRepo) RevokeAdminUserDevices(ctx context.Context, userID int64) error {
-	now := time.Now().UTC()
-	_ = r.db.WithContext(ctx).Table("refresh_tokens").Where("user_id = ?", userID).Delete(nil).Error
-	_ = r.db.WithContext(ctx).Table("playback_sessions").
-		Where("user_id = ? AND UPPER(COALESCE(status,'')) = 'ACTIVE'", userID).
-		Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error
-	return r.db.WithContext(ctx).Table("devices").Where("user_id = ?", userID).Updates(map[string]interface{}{"is_active": false, "revoked_at": time.Now().UTC()}).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		result := tx.Table("users").Where("id = ?", userID).
+			Update("sessions_revoked_at", gorm.Expr("GREATEST(sessions_revoked_at, ?)", now))
+		if result.Error != nil {
+			return fmt.Errorf("record account session revocation: %w", result.Error)
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		if err := revokeUserCredentials(tx, userID, now); err != nil {
+			return fmt.Errorf("revoke refresh tokens and devices: %w", err)
+		}
+		if err := tx.Table("playback_sessions").
+			Where("user_id = ? AND UPPER(COALESCE(status,'')) = 'ACTIVE'", userID).
+			Updates(map[string]interface{}{"status": "STOPPED", "is_active": false}).Error; err != nil {
+			return fmt.Errorf("stop active playback sessions: %w", err)
+		}
+		return nil
+	})
 }
 
 func (r *adminOpsGormRepo) ResetAdminUserPassword(ctx context.Context, userID int64, passwordHash string, now time.Time) (string, error) {
@@ -798,7 +812,7 @@ func (r *adminOpsGormRepo) ResetAdminUserPassword(ctx context.Context, userID in
 		if result.RowsAffected == 0 {
 			return gorm.ErrRecordNotFound
 		}
-		if err := revokeCredentialsAfterPasswordChange(tx, userID, now); err != nil {
+		if err := revokeUserCredentials(tx, userID, now); err != nil {
 			return err
 		}
 		return tx.Table("users").Select("COALESCE(email,'')").Where("id = ?", userID).Scan(&email).Error

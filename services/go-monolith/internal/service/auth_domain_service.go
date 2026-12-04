@@ -771,7 +771,7 @@ func (s *AuthDomainService) refreshToken(ctx context.Context, refreshToken strin
 			return nil, err
 		}
 	}
-	access, err := s.tokenManager.SignDeviceAccessTokenAt(uid, email, phone, roles, claims.DeviceID, ttl, time.Unix(0, claims.DeviceAuthTime), claims.LoginMethod)
+	access, err := s.tokenManager.SignDeviceAccessTokenAt(uid, email, phone, roles, claims.DeviceID, ttl, claims.AuthenticatedAt(), claims.LoginMethod)
 	if err != nil {
 		return nil, NewServiceError(500, "failed to sign access token")
 	}

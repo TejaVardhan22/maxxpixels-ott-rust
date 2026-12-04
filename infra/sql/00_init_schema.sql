@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS users (
     preferred_languages VARCHAR(255),
     last_active_at TIMESTAMPTZ,
     last_login_at TIMESTAMPTZ,
+    sessions_revoked_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

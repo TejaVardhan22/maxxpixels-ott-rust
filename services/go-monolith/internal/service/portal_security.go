@@ -44,9 +44,18 @@ func hasPortalRole(roles []string) bool {
 	return false
 }
 
-func (s *UserService) IsActiveAccount(ctx context.Context, userID int64) bool {
+func (s *UserService) CheckAccountSession(ctx context.Context, userID int64, authenticatedAt time.Time) error {
 	u, err := s.GetProfile(ctx, userID)
-	return err == nil && u != nil && AccountAllowsLogin(u.Status)
+	if err != nil {
+		return err
+	}
+	if u == nil || !AccountAllowsLogin(u.Status) {
+		return UnauthorizedErr("This account is unavailable")
+	}
+	if u.SessionsRevokedAt != nil && !authenticatedAt.After(*u.SessionsRevokedAt) {
+		return auth.ErrSessionRevoked
+	}
+	return nil
 }
 
 func (p SecurityPolicy) PortalIPRestricted(roles []string) bool {

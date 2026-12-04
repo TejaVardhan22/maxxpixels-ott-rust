@@ -58,6 +58,16 @@ func (c *Claims) ParsedUserID() (int64, error) {
 	return strconv.ParseInt(c.Sub, 10, 64)
 }
 
+func (c *Claims) AuthenticatedAt() time.Time {
+	if c.DeviceAuthTime > 0 {
+		return time.Unix(0, c.DeviceAuthTime)
+	}
+	if c.IssuedAt != nil {
+		return c.IssuedAt.Time
+	}
+	return time.Time{}
+}
+
 func (c *Claims) IsAdmin() bool {
 	for _, r := range c.Roles {
 		up := strings.ToUpper(strings.TrimSpace(r))
@@ -79,7 +89,10 @@ type AccessRevocations interface {
 	AccessCredentialRevoked(ctx context.Context, id string) (bool, error)
 }
 
-var ErrInvalidRefresh = errors.New("invalid refresh session")
+var (
+	ErrInvalidRefresh = errors.New("invalid refresh session")
+	ErrSessionRevoked = errors.New("session revoked")
+)
 
 type TokenManager struct {
 	refreshSessions   RefreshSessions
@@ -213,7 +226,7 @@ func (tm *TokenManager) RotateRefreshToken(ctx context.Context, raw string) (str
 	if tm.refreshSessions == nil {
 		return "", errors.New("refresh sessions unavailable")
 	}
-	token, err := tm.signRefresh(uid, claims.SessionID, claims.DeviceID, claims.ExpiresAt.Time, time.Unix(0, claims.DeviceAuthTime), claims.LoginMethod)
+	token, err := tm.signRefresh(uid, claims.SessionID, claims.DeviceID, claims.ExpiresAt.Time, claims.AuthenticatedAt(), claims.LoginMethod)
 	if err != nil {
 		return "", err
 	}
@@ -292,7 +305,7 @@ func (tm *TokenManager) RequestAccessClaims(r *http.Request) (*Claims, error) {
 }
 
 // CheckDeviceAccess validates the device associated with a signed access token.
-func (tm *TokenManager) CheckDeviceAccess(check func(context.Context, int64, string, time.Time) error, account ...func(context.Context, int64) bool) func(http.Handler) http.Handler {
+func (tm *TokenManager) CheckDeviceAccess(check func(context.Context, int64, string, time.Time) error, account ...func(context.Context, int64, time.Time) error) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if httpx.IsCredentialRoute(r) {
@@ -314,9 +327,18 @@ func (tm *TokenManager) CheckDeviceAccess(check func(context.Context, int64, str
 						}
 					}
 					uid, subjectErr := claims.ParsedUserID()
-					if subjectErr != nil || uid <= 0 || (len(account) != 0 && !account[0](r.Context(), uid)) {
+					if subjectErr != nil || uid <= 0 {
 						httpx.Error(w, http.StatusUnauthorized, "This account is unavailable", "ACCOUNT_UNAVAILABLE")
 						return
+					}
+					if len(account) != 0 {
+						if err := account[0](r.Context(), uid, claims.AuthenticatedAt()); errors.Is(err, ErrSessionRevoked) {
+							httpx.Error(w, http.StatusUnauthorized, "This session has been signed out", "SESSION_REVOKED")
+							return
+						} else if err != nil {
+							httpx.Error(w, http.StatusUnauthorized, "This account is unavailable", "ACCOUNT_UNAVAILABLE")
+							return
+						}
 					}
 					if claims.DeviceID != "" && check(r.Context(), uid, claims.DeviceID, time.Unix(0, claims.DeviceAuthTime)) != nil {
 						httpx.Error(w, http.StatusUnauthorized, "This device has been signed out", "DEVICE_REVOKED")

@@ -617,7 +617,7 @@ func (r *authAccountGormRepo) RevokeUserDevice(ctx context.Context, userID int64
 	return r.db.WithContext(ctx).Table("devices").Where("user_id=? AND device_id=?", userID, deviceID).Updates(map[string]interface{}{"is_active": false, "updated_at": now, "revoked_at": now}).Error
 }
 
-func revokeCredentialsAfterPasswordChange(tx *gorm.DB, userID int64, now time.Time) error {
+func revokeUserCredentials(tx *gorm.DB, userID int64, now time.Time) error {
 	if err := tx.Exec("DELETE FROM refresh_tokens WHERE user_id = ?", userID).Error; err != nil {
 		return err
 	}

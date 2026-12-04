@@ -815,6 +815,8 @@ type User struct {
 	LastLoginAt    *time.Time `gorm:"column:last_login_at" json:"lastLoginAt,omitempty"`
 	CreatedAt      time.Time `gorm:"column:created_at;default:now()" json:"createdAt,omitempty"`
 	UpdatedAt      time.Time `gorm:"column:updated_at;default:now()" json:"updatedAt,omitempty"`
+
+	SessionsRevokedAt *time.Time `gorm:"column:sessions_revoked_at;->" json:"-"`
 }
 
 func (User) TableName() string { return "users" }

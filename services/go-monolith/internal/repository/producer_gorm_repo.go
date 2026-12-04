@@ -229,7 +229,7 @@ func (r *producerGormRepo) ResetProducerPassword(ctx context.Context, id int64, 
 		if err := tx.Exec("UPDATE users SET password_hash=?, updated_at=NOW() WHERE id=?", passwordHash, target.ID).Error; err != nil {
 			return err
 		}
-		if err := revokeCredentialsAfterPasswordChange(tx, target.ID, time.Now().UTC()); err != nil {
+		if err := revokeUserCredentials(tx, target.ID, time.Now().UTC()); err != nil {
 			return err
 		}
 		email = target.Email

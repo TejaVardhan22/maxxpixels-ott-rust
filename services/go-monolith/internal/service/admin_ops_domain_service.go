@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -799,6 +800,9 @@ func (s *AdminOpsDomainService) RevokeAdminUserDevices(ctx context.Context, user
 		return nil, BadRequestErr("invalid user id")
 	}
 	if err := s.repo.RevokeAdminUserDevices(ctx, userID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFoundErr("User not found")
+		}
 		return nil, err
 	}
 	return map[string]interface{}{"status": "ok", "userId": userID}, nil

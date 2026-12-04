@@ -46,9 +46,9 @@ docker compose config -q
 | Games | Set `GAMES_DATABASE_URL` to the separate Games database and configure `PLAYFORFUN_TENANT_ID` and `PLAYFORFUN_SECRET`. Configure the Razorpay keys and webhook secret for recharges. |
 | Backups | Follow the [backup and recovery runbook](DB_BACKUP_RECOVERY.md) for key files, the backup login, optional RLS, and private Bunny Storage. |
 
-## 2. Apply both login migrations to the existing OTT database
+## 2. Apply session migrations to the existing OTT database
 
-Run each command as the database table owner. Both migrations are additive and safe to rerun. If the previous repair already printed `COMMIT`, the corresponding migration is in place. The API can use the new columns without a restart.
+Run each command as the database table owner. The migrations are additive and safe to rerun. If a previous repair already printed `COMMIT`, the corresponding migration is in place.
 
 ```bash
 docker exec -i -u postgres maxxpixels-postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d maxxpixels_ott < infra/sql/05_refresh_token_sessions.sql
@@ -58,8 +58,13 @@ docker exec -i -u postgres maxxpixels-postgres psql -X -v ON_ERROR_STOP=1 -U pos
 docker exec -i -u postgres maxxpixels-postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d maxxpixels_ott < infra/sql/06_device_session_columns.sql
 ```
 
+```bash
+docker exec -i -u postgres maxxpixels-postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d maxxpixels_ott < infra/sql/08_user_session_revocation.sql
+```
+
 - **`ERR-C3368C` after entering the authenticator code.** The first migration adds `refresh_tokens.session_id`, its unique index, and the nullable companion columns. Sign-in can then store a refresh session.
 - **Successful Admin sign-in sends the browser back to login.** The second migration adds `devices.revoked_at` and `devices.updated_at`. The dashboard can then validate the session and enforce device revocation.
+- **Admin Logout All.** Apply `08_user_session_revocation.sql` before deploying the Go API update. The API uses the account's revocation time to reject older sessions, including sessions without a device ID.
 
 ## 3. Build and start the server services
 
