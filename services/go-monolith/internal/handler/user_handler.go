@@ -261,7 +261,7 @@ func (h *UserHandler) login(w http.ResponseWriter, r *http.Request, portal bool)
 			if u.Phone != nil {
 				phone = *u.Phone
 			}
-			step, err := h.authService.VerifyPortalAuthenticator(r.Context(), u.ID, u.Email, phone, deviceID, u.PasswordHash, req.PortalAuthenticatorRequest)
+			step, err := h.authService.VerifyPortalAuthenticator(r.Context(), u.ID, u.Email, phone, deviceID, u.PasswordHash, loginMethod, req.PortalAuthenticatorRequest)
 			if err != nil {
 				status, _, _ := service.ExtractServiceError(err)
 				writeHandlerError(w, status, err)

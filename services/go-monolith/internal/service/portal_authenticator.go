@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
+	"github.com/maxxpixels/go-monolith/pkg/auth"
 	"github.com/maxxpixels/go-monolith/pkg/fieldcrypto"
 	"github.com/maxxpixels/go-monolith/pkg/httpx"
 )
@@ -115,8 +116,8 @@ func (a *portalAuthenticator) newEnrollment(email, challenge string, aad []byte,
 	}, nil
 }
 
-// VerifyPortalAuthenticator requires an authenticator for portal tokens. The existing contact proves identity once for enrollment.
-func (s *AuthDomainService) VerifyPortalAuthenticator(ctx context.Context, userID int64, email, phone, deviceID, passwordHash string, in PortalAuthenticatorRequest) (*PortalAuthenticatorStep, error) {
+// VerifyPortalAuthenticator checks the portal authenticator after the handler validates the password and role.
+func (s *AuthDomainService) VerifyPortalAuthenticator(ctx context.Context, userID int64, email, phone, deviceID, passwordHash, loginMethod string, in PortalAuthenticatorRequest) (*PortalAuthenticatorStep, error) {
 	a := s.portalAuthenticator
 	if a == nil || deviceID == "" || len(deviceID) > 256 {
 		return nil, NewServiceError(http.StatusServiceUnavailable, "Authenticator sign-in is unavailable for this session")
@@ -127,8 +128,16 @@ func (s *AuthDomainService) VerifyPortalAuthenticator(ctx context.Context, userI
 	}
 	credentialAAD := fieldcrypto.PortalCredentialAAD(userID)
 	enrollmentAAD := fmt.Appendf(nil, "portal-totp:enroll:%d:%q:%q:%q:%q", userID, email, phone, deviceID, passwordHash)
+	adminEnrollment := loginMethod == auth.PortalAdminTOTP
+	if adminEnrollment {
+		// Admin enrollment uses its own token scope because it has no contact challenge.
+		enrollmentAAD = append(enrollmentAAD, ":admin"...)
+	}
 	now := time.Now().UTC()
 	if sealed == nil && in.EnrollmentToken == "" {
+		if adminEnrollment {
+			return a.newEnrollment(email, "", enrollmentAAD, now)
+		}
 		challenge, err := s.PortalChallenge(ctx, userID, email, phone, deviceID, in.MFAChallenge, in.MFACode)
 		if err != nil {
 			return nil, err
