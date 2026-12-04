@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   AreaChart,
@@ -36,6 +36,7 @@ import {
 } from "@ant-design/icons";
 import {
   Card,
+  Alert,
   Row,
   Col,
   Button,
@@ -62,12 +63,22 @@ interface TrendPoint {
   streams: number;
 }
 
-const DEFAULT_INFRA = [
-  { serviceName: "PostgreSQL Database Engine", meta: "Connected • Port 5432 • Pooled", status: "Healthy", statusClass: "green" },
-  { serviceName: "Redis Cache & Session Broker", meta: "Active • Port 6379 • Cluster Ready", status: "Healthy", statusClass: "green" },
-  { serviceName: "Bunny.net Stream CDN", meta: "Global Edge Transcoding • Low Latency", status: "Operational", statusClass: "green" },
-  { serviceName: "SSAI Dynamic Ad Engine", meta: "VAST 4.2 / VMAP Compliant Insertion", status: "Operational", statusClass: "green" },
-];
+interface DashboardLive {
+  metrics: {
+    totalViews: number;
+    uniqueViews24h: number;
+    concurrentStreams: number;
+    monthlyRevenue: number;
+    paymentCount: number;
+    successful: number;
+    failed: number;
+    autopayRenewals: number;
+    lastPaymentChange?: string;
+    topViews?: { id: number; title: string; contentType: string; totalViews: number; rating?: string }[];
+  };
+  updatedAt: string;
+  activeStreams?: any[];
+}
 
 const CHAT_ROOMS = [
   { id: "general", name: "General Ops" },
@@ -80,9 +91,14 @@ const DEVICE_COLORS = ["#00d2ff", "#1a4cd8", "#c725a3", "#00e676", "#ffab00"];
 const DashboardPage: React.FC = () => {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
+  const loadingOverview = useRef(false);
+  const overviewRequestedAt = useRef(0);
+  const [overviewError, setOverviewError] = useState(false);
+  const [liveError, setLiveError] = useState(false);
+  const [live, setLive] = useState<DashboardLive>();
   const [timeframe, setTimeframe] = useState<"7d" | "30d" | "90d" | "12m">("7d");
 
-  const [metrics, setMetrics] = useState<any>({
+  const [overviewMetrics, setMetrics] = useState({
     totalUsers: 0,
     activeSubscribers: 0,
     monthlyRevenue: 0,
@@ -90,7 +106,7 @@ const DashboardPage: React.FC = () => {
     pendingApprovals: 0,
     concurrentStreams: 0,
     storageUsedGb: 0,
-    storageTotalGb: 100,
+    storageTotalGb: 0,
     avgCompletionRate: 0,
     dailyActiveUsers: 0,
     weeklyActiveUsers: 0,
@@ -99,6 +115,7 @@ const DashboardPage: React.FC = () => {
     totalViews: 0,
     uniqueViews24h: 0,
   });
+  const metrics = { ...overviewMetrics, ...live?.metrics };
 
   const [trendsMap, setTrendsMap] = useState<Record<string, TrendPoint[]>>({});
   const [weeklyWatchHours, setWeeklyWatchHours] = useState<any[]>([]);
@@ -106,7 +123,7 @@ const DashboardPage: React.FC = () => {
   const [topTrending, setTopTrending] = useState<any[]>([]);
   const [liveStreams, setLiveStreams] = useState<any[]>([]);
   const [deviceBreakdown, setDeviceBreakdown] = useState<any[]>([]);
-  const [infra, setInfra] = useState<any[]>(DEFAULT_INFRA);
+  const [infra, setInfra] = useState<any[]>([]);
 
   // Depth intelligence
   const [arpu, setArpu] = useState(0);
@@ -125,24 +142,25 @@ const DashboardPage: React.FC = () => {
   const [sendingChat, setSendingChat] = useState(false);
 
   const loadDashboard = async () => {
+    if (loadingOverview.current) return;
+    loadingOverview.current = true;
+    overviewRequestedAt.current = Date.now();
     setLoading(true);
     try {
-      const [d, live, chatRes] = await Promise.all([
-        apiGet<any>("/admin/analytics/dashboard").catch(() => ({})),
-        apiGet<any>("/admin/analytics/live").catch(() => ({})),
+      const [data, chatRes] = await Promise.all([
+        apiGet<any>("/admin/analytics/dashboard"),
         apiGet<any>("/admin/dashboard/ops-chat").catch(() => []),
       ]);
 
-      const data = d || {};
       setMetrics({
         totalUsers: data.totalUsers ?? data.total_users ?? 0,
         activeSubscribers: data.activeSubscribers ?? data.active_subscribers ?? 0,
-        monthlyRevenue: Number(data.monthlyRevenue ?? data.total_revenue_inr ?? 0),
+        monthlyRevenue: Number(data.monthlyRevenue ?? 0),
         totalContent: data.totalContent ?? data.total_titles ?? 0,
         pendingApprovals: data.pendingApprovals ?? data.pending_kyc_reviews ?? 0,
-        concurrentStreams: live?.concurrentStreams ?? data.concurrentStreams ?? data.concurrent_streams ?? 0,
+        concurrentStreams: data.concurrentStreams ?? data.concurrent_streams ?? 0,
         storageUsedGb: Number(data.storageUsedGb ?? data.storage_used_gb ?? 0),
-        storageTotalGb: Number(data.storageTotalGb ?? data.storage_total_gb ?? 100),
+        storageTotalGb: Number(data.storageTotalGb ?? data.storage_total_gb ?? 0),
         avgCompletionRate: Number(data.avgCompletionRate ?? data.avg_completion_rate ?? 0),
         dailyActiveUsers: data.dailyActiveUsers ?? data.daily_active_users ?? 0,
         weeklyActiveUsers: data.weeklyActiveUsers ?? data.weekly_active_users ?? 0,
@@ -165,33 +183,19 @@ const DashboardPage: React.FC = () => {
         setDeviceBreakdown(data.deviceBreakdown || data.device_breakdown);
       }
       const infraArr = data.infrastructureTelemetry || data.infrastructure_telemetry;
-      if (Array.isArray(infraArr) && infraArr.length) {
+      if (Array.isArray(infraArr)) {
         setInfra(
           infraArr.map((t: any) => ({
             serviceName: t.serviceName || t.service_name || t.name,
             meta: t.meta || t.description || t.details,
-            status: t.status || "Operational",
-            statusClass: t.statusClass || t.status_class || "green",
+            status: t.status || "Unknown",
+            statusClass: t.statusClass || t.status_class || "default",
           }))
         );
       }
 
       const topArr = data.topContent || data.top_content || [];
-      if (Array.isArray(topArr) && topArr.length) {
-        setTopTrending(topArr);
-      } else {
-        const mv = await apiGet("/admin/movies?size=6").catch(() => []);
-        setTopTrending(
-          extractArray(mv).map((m: any) => ({
-            title: m.title,
-            contentType: m.contentType || "MOVIE",
-            totalViews: m.viewCount || m.totalViews || 0,
-            watchHours: m.watchHours ? Number(m.watchHours).toFixed(1) : "0",
-            totalRevenue: m.totalRevenue || 0,
-            rating: m.maturityRating || m.rating || "U/A 13+",
-          }))
-        );
-      }
+      setTopTrending(Array.isArray(topArr) ? topArr : []);
 
       setArpu(Number(data.arpu ?? 0));
       setArppu(Number(data.arppu ?? 0));
@@ -202,19 +206,53 @@ const DashboardPage: React.FC = () => {
       setFunnelMetrics(data.funnelMetrics || data.funnel_metrics || {});
       setGeoMetrics(data.geoMetrics || data.geo_metrics || {});
 
-      setLiveStreams(Array.isArray(live?.activeStreams) ? live.activeStreams : []);
+      setLiveStreams(Array.isArray(data.liveStreams) ? data.liveStreams : []);
       setChatMessages(extractArray(chatRes));
-    } catch (e: any) {
-      message.error(e.message || "Failed to load dashboard");
+      setOverviewError(false);
+    } catch {
+      setOverviewError(true);
     } finally {
+      loadingOverview.current = false;
       setLoading(false);
     }
   };
 
   useEffect(() => {
     loadDashboard();
-    const timer = setInterval(loadDashboard, 45000);
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") loadDashboard();
+    }, 60000);
     return () => clearInterval(timer);
+  }, []);
+
+  const lastPaymentChange = live?.metrics.lastPaymentChange;
+  useEffect(() => {
+    if (lastPaymentChange && Date.now() - overviewRequestedAt.current >= 15000) {
+      loadDashboard();
+    }
+  }, [lastPaymentChange]);
+
+  useEffect(() => {
+    let mounted = true;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        if (document.visibilityState === "visible") {
+          const snapshot = await apiGet<DashboardLive>("/admin/analytics/dashboard-live");
+          if (!snapshot?.metrics || !snapshot.updatedAt) throw new Error("Missing dashboard metrics");
+          if (mounted) {
+            setLive(snapshot);
+            setLiveError(false);
+          }
+        }
+      } catch {
+        if (mounted) setLiveError(true);
+      } finally {
+        if (mounted) timer = window.setTimeout(poll, 5000);
+      }
+    };
+    poll();
+    return () => { mounted = false; window.clearTimeout(timer); };
   }, []);
 
   const sendChat = async () => {
@@ -245,17 +283,13 @@ const DashboardPage: React.FC = () => {
   const fmtCurrency = (v: number) =>
     `₹${Number(v || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-  const currentTrends: TrendPoint[] =
-    trendsMap[timeframe] ||
-    trendsMap["7d"] || [
-      { label: "Mon", revenue: 0, users: 0, watchHours: 0, streams: 0 },
-      { label: "Tue", revenue: 0, users: 0, watchHours: 0, streams: 0 },
-      { label: "Wed", revenue: 0, users: 0, watchHours: 0, streams: 0 },
-      { label: "Thu", revenue: 0, users: 0, watchHours: 0, streams: 0 },
-      { label: "Fri", revenue: 0, users: 0, watchHours: 0, streams: 0 },
-      { label: "Sat", revenue: 0, users: 0, watchHours: 0, streams: 0 },
-      { label: "Sun", revenue: metrics.monthlyRevenue, users: metrics.totalUsers, watchHours: metrics.totalWatchHoursToday, streams: metrics.concurrentStreams },
-    ];
+  const currentTrends = trendsMap[timeframe] || [];
+  const contentRows = live?.metrics.topViews?.map((row) => ({
+    ...topTrending.find((item) => item.id === row.id), ...row,
+  })) ?? topTrending;
+  const paymentSuccessRate = live
+    ? (live.metrics.successful * 100) / Math.max(1, live.metrics.paymentCount)
+    : Number(paymentMetrics?.successRate ?? 0);
 
   const peakRev = Math.max(...currentTrends.map((p) => Number(p.revenue || 0)), 0);
   const peakUsers = Math.max(...currentTrends.map((p) => Number(p.users || 0)), 0);
@@ -295,7 +329,7 @@ const DashboardPage: React.FC = () => {
           <Tag color="blue" style={{ marginBottom: 4 }}>PLATFORM EXECUTIVE INTELLIGENCE &amp; TELEMETRY</Tag>
           <Title level={3} style={{ margin: "0 0 2px" }}>Executive Analytics Dashboard</Title>
           <Text type="secondary">
-            Real-time revenue curves, streaming watch hours, platform growth, portal engagement &amp; infrastructure telemetry
+            {live ? `Live metrics as of ${new Date(live.updatedAt).toLocaleTimeString()}` : "Waiting for live metrics"}
           </Text>
         </div>
         <Space wrap>
@@ -318,6 +352,10 @@ const DashboardPage: React.FC = () => {
           </Button>
         </Space>
       </div>
+      {(overviewError || liveError) && (
+        <Alert type="warning" showIcon style={{ marginBottom: 16 }}
+          title={liveError ? "Live metrics are unavailable. Displayed values may be stale." : "Historical reports could not be refreshed."} />
+      )}
 
       {/* 2. 7 EXECUTIVE KPI CARDS */}
       <Row gutter={[14, 14]} style={{ marginBottom: 20 }}>
@@ -325,19 +363,19 @@ const DashboardPage: React.FC = () => {
           <Card size="small">
             <Space style={{ marginBottom: 4 }}><UserOutlined style={{ color: "#00d2ff" }} /><Text type="secondary">Total Registered Users</Text></Space>
             <div style={{ fontSize: 24, fontWeight: 800 }}>{Number(metrics.totalUsers).toLocaleString()}</div>
-            <Text style={{ fontSize: 12, color: "#52c41a" }}>{metrics.dailyActiveUsers} active today</Text>
+            <Text style={{ fontSize: 12, color: "#52c41a" }}>{metrics.dailyActiveUsers} active in the last 24h</Text>
           </Card>
         </Col>
         <Col xs={24} sm={12} lg={6}>
           <Card size="small">
-            <Space style={{ marginBottom: 4 }}><CreditCardOutlined style={{ color: "#c725a3" }} /><Text type="secondary">Active Paid Subscribers</Text></Space>
+            <Space style={{ marginBottom: 4 }}><CreditCardOutlined style={{ color: "#c725a3" }} /><Text type="secondary">Active Subscribers</Text></Space>
             <div style={{ fontSize: 24, fontWeight: 800 }}>{Number(metrics.activeSubscribers).toLocaleString()}</div>
-            <Text style={{ fontSize: 12, color: "#52c41a" }}>{conversionPct}% conversion rate</Text>
+            <Text style={{ fontSize: 12, color: "#52c41a" }}>{conversionPct}% of registered users</Text>
           </Card>
         </Col>
         <Col xs={24} sm={12} lg={6}>
           <Card size="small">
-            <Space style={{ marginBottom: 4 }}><BankOutlined style={{ color: "#ffab00" }} /><Text type="secondary">Monthly Revenue (MRR)</Text></Space>
+            <Space style={{ marginBottom: 4 }}><BankOutlined style={{ color: "#ffab00" }} /><Text type="secondary">Net Payments (30d)</Text></Space>
             <div style={{ fontSize: 24, fontWeight: 800 }}>{fmtCurrency(metrics.monthlyRevenue)}</div>
             <Text style={{ fontSize: 12, color: "#52c41a" }}>ARPU ₹{arpu.toFixed(2)}</Text>
           </Card>
@@ -358,14 +396,14 @@ const DashboardPage: React.FC = () => {
         </Col>
         <Col xs={24} sm={12} lg={8}>
           <Card size="small">
-            <Space style={{ marginBottom: 4 }}><ClockCircleOutlined style={{ color: "#a855f7" }} /><Text type="secondary">Streaming Watch Time</Text></Space>
+            <Space style={{ marginBottom: 4 }}><ClockCircleOutlined style={{ color: "#a855f7" }} /><Text type="secondary">Streaming Watch Time (24h)</Text></Space>
             <div style={{ fontSize: 24, fontWeight: 800 }}>{metrics.totalWatchHoursToday} Hrs</div>
             <Text style={{ fontSize: 12, color: "#52c41a" }}>{metrics.avgCompletionRate}% Completion Rate</Text>
           </Card>
         </Col>
         <Col xs={24} sm={24} lg={8}>
           <Card size="small">
-            <Space style={{ marginBottom: 4 }}><CloudServerOutlined style={{ color: "#c725a3" }} /><Text type="secondary">Bunny.net CDN &amp; Storage</Text></Space>
+            <Space style={{ marginBottom: 4 }}><CloudServerOutlined style={{ color: "#c725a3" }} /><Text type="secondary">API Filesystem Usage</Text></Space>
             <div style={{ fontSize: 20, fontWeight: 800 }}>
               {metrics.storageUsedGb.toFixed(2)} GB / {metrics.storageTotalGb} GB
             </div>
@@ -402,11 +440,11 @@ const DashboardPage: React.FC = () => {
                 <div style={{ fontSize: 16, fontWeight: 700, color: "#00d2ff" }}>{fmtCurrency(peakRev)}</div>
               </Col>
               <Col span={8}>
-                <Text type="secondary" style={{ fontSize: 11 }}>Peak Concurrent Viewers</Text>
+                <Text type="secondary" style={{ fontSize: 11 }}>Peak New Registrations</Text>
                 <div style={{ fontSize: 16, fontWeight: 700, color: "#c725a3" }}>{peakUsers.toLocaleString()}</div>
               </Col>
               <Col span={8}>
-                <Text type="secondary" style={{ fontSize: 11 }}>Avg Daily Watch Hours</Text>
+                <Text type="secondary" style={{ fontSize: 11 }}>Average Watch Hours per Interval</Text>
                 <div style={{ fontSize: 16, fontWeight: 700, color: "#52c41a" }}>{avgWatch.toFixed(1)}h</div>
               </Col>
             </Row>
@@ -418,7 +456,7 @@ const DashboardPage: React.FC = () => {
                 <Tooltip />
                 <Legend />
                 <Area type="monotone" dataKey="revenue" name="Revenue (₹)" stroke="#1a4cd8" fill="#1a4cd8" fillOpacity={0.28} />
-                <Area type="monotone" dataKey="users" name="Active Users" stroke="#c725a3" fill="#c725a3" fillOpacity={0.2} />
+                <Area type="monotone" dataKey="users" name="New registrations" stroke="#c725a3" fill="#c725a3" fillOpacity={0.2} />
               </AreaChart>
             </ResponsiveContainer>
           </Card>
@@ -426,21 +464,7 @@ const DashboardPage: React.FC = () => {
           {/* GRAPH 2: Weekly Streaming Traffic */}
           <Card style={{ marginBottom: 16 }} title="Weekly Streaming Traffic & Playback Consumption">
             <ResponsiveContainer width="100%" height={200}>
-              <BarChart
-                data={
-                  weeklyWatchHours.length > 0
-                    ? weeklyWatchHours
-                    : [
-                        { day: "Mon", hours: 0, streams: 0 },
-                        { day: "Tue", hours: 0, streams: 0 },
-                        { day: "Wed", hours: 0, streams: 0 },
-                        { day: "Thu", hours: 0, streams: 0 },
-                        { day: "Fri", hours: 0, streams: 0 },
-                        { day: "Sat", hours: 0, streams: 0 },
-                        { day: "Sun", hours: metrics.totalWatchHoursToday, streams: metrics.concurrentStreams },
-                      ]
-                }
-              >
+              <BarChart data={weeklyWatchHours}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#252538" vertical={false} />
                 <XAxis dataKey="day" stroke="#8e8ea0" fontSize={11} />
                 <YAxis stroke="#8e8ea0" fontSize={11} />
@@ -479,15 +503,15 @@ const DashboardPage: React.FC = () => {
           >
             <Table
               rowKey={(r, i) => String(r.id || r.title || i)}
-              dataSource={topTrending}
+              dataSource={contentRows}
               pagination={false}
               size="small"
               columns={[
                 { title: "Title", dataIndex: "title", render: (v) => <strong>{v}</strong> },
                 { title: "Type", dataIndex: "contentType", render: (v) => <Tag color="blue">{v || "MOVIE"}</Tag> },
                 { title: "Views", dataIndex: "totalViews", render: (v) => Number(v || 0).toLocaleString() },
-                { title: "Watch Hrs", dataIndex: "watchHours", render: (v) => `${Number(v || 0).toFixed(2)} hrs` },
-                { title: "Revenue", dataIndex: "totalRevenue", render: (v) => <Text style={{ color: "#52c41a" }}>{fmtCurrency(v)}</Text> },
+                { title: "Watch Hrs", dataIndex: "watchHours", render: (v) => v == null ? "—" : `${Number(v).toFixed(2)} hrs` },
+                { title: "Revenue", dataIndex: "totalRevenue", render: (v) => v == null ? "—" : <Text style={{ color: "#52c41a" }}>{fmtCurrency(v)}</Text> },
                 { title: "Rating", dataIndex: "rating", render: (v) => <Tag>{v || "U/A 13+"}</Tag> },
               ]}
             />
@@ -501,7 +525,7 @@ const DashboardPage: React.FC = () => {
           >
             <Table
               rowKey={(r, i) => String(r.sessionId || i)}
-              dataSource={liveStreams}
+              dataSource={live?.activeStreams ?? liveStreams}
               pagination={false}
               size="small"
               locale={{ emptyText: "No concurrent video streams active right now." }}
@@ -539,8 +563,10 @@ const DashboardPage: React.FC = () => {
               <Col xs={12} md={8}>
                 <Card size="small">
                   <Text type="secondary" style={{ fontSize: 11 }}>Payment Success Rate</Text>
-                  <div style={{ fontSize: 20, fontWeight: 800 }}>{Number(paymentMetrics?.successRate || 0).toFixed(1)}%</div>
-                  <Text style={{ fontSize: 11, color: "#52c41a" }}>Collected: ₹{Number(paymentMetrics?.totalCollected || 0).toLocaleString()}</Text>
+                  <div style={{ fontSize: 20, fontWeight: 800 }}>{paymentSuccessRate.toFixed(1)}%</div>
+                  <Text style={{ fontSize: 11, color: "#52c41a" }}>Net collected (30d): {fmtCurrency(live?.metrics.monthlyRevenue ?? paymentMetrics?.totalCollected)}</Text>
+                  {live && <div><Text type="secondary" style={{ fontSize: 11 }}>Autopay renewals (30d): {live.metrics.autopayRenewals.toLocaleString()}</Text></div>}
+                  {live?.metrics.lastPaymentChange && <div><Text type="secondary" style={{ fontSize: 11 }}>Last payment update {new Date(live.metrics.lastPaymentChange).toLocaleTimeString()}</Text></div>}
                 </Card>
               </Col>
               <Col xs={12} md={8}>

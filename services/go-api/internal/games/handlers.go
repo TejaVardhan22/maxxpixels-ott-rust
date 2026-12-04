@@ -136,6 +136,7 @@ func (s *Service) requireBearer(r *http.Request) (string, error) {
 }
 
 func (s *Service) handleLaunch(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	bearer, err := s.requireBearer(r)
 	if err != nil {
 		writeErr(w, err)

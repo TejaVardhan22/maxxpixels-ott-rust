@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -42,12 +43,22 @@ func TestBuildLaunchURLAndHMAC(t *testing.T) {
 		t.Fatalf("expected game=ludo, got %v", res["game"])
 	}
 
-	arenaRes, err := svc.BuildLaunchURL(player, "unknown-game")
+	newRelease, err := svc.BuildLaunchURL(player, " Space-Race_2 ")
 	if err != nil {
-		t.Fatalf("BuildLaunchURL arena error: %v", err)
+		t.Fatal(err)
 	}
-	if !strings.HasPrefix(arenaRes["launchUrl"].(string), "https://playforfun.in/arena?") {
-		t.Fatalf("expected /arena fallback, got %v", arenaRes["launchUrl"])
+	parsed, err := url.Parse(newRelease["launchUrl"].(string))
+	if err != nil || parsed.Host != "playforfun.in" || parsed.Path != "/play/space-race_2" || parsed.Query().Get("user") != uid {
+		t.Fatalf("new game did not use the signed vendor launch: %v, %v", parsed, err)
+	}
+	for _, slug := range []string{"", "../arena", "x?tenant=other", "https://other.example/game", "space%2frace", strings.Repeat("a", 81)} {
+		arenaRes, err := svc.BuildLaunchURL(player, slug)
+		if err != nil {
+			t.Fatalf("BuildLaunchURL arena error: %v", err)
+		}
+		if !strings.HasPrefix(arenaRes["launchUrl"].(string), "https://playforfun.in/arena?") {
+			t.Fatalf("expected /arena fallback for %q", slug)
+		}
 	}
 }
 

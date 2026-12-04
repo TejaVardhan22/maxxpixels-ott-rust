@@ -3,6 +3,7 @@ package wire
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/maxxpixels/go-monolith/internal/controller"
@@ -17,6 +18,7 @@ import (
 	"github.com/maxxpixels/go-monolith/pkg/auth"
 	"github.com/maxxpixels/go-monolith/pkg/cache"
 	"github.com/maxxpixels/go-monolith/pkg/config"
+	"github.com/maxxpixels/go-monolith/pkg/dashboardevents"
 	"gorm.io/gorm"
 )
 
@@ -165,6 +167,7 @@ type Container struct {
 	ScheduledPublishWorker *worker.ScheduledPublishWorker
 	BackupWorker           *worker.BackupWorker
 	ViewCountWorker        *worker.ViewCountWorker
+	DashboardEventsWorker  *dashboardevents.Worker
 
 	// --- Media Streamer & Notifications ---
 	StreamPipeline *mediastreamer.StreamPipeline
@@ -338,6 +341,19 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, redisStore *cache.Store) *
 	scheduledPublishWorker := worker.NewScheduledPublishWorker(db)
 	backupWorker := worker.NewBackupWorker(db, cfg)
 	viewCountWorker := worker.NewViewCountWorker(db, redisStore)
+	var dashboardEventsWorker *dashboardevents.Worker
+	dashboardCtx, cancelDashboard := context.WithTimeout(context.Background(), 5*time.Second)
+	dashboardStore, dashboardErr := dashboardevents.Open(dashboardCtx, db, strings.EqualFold(cfg.Env, "development"))
+	cancelDashboard()
+	if dashboardErr != nil {
+		slog.Warn("dashboard events unavailable; using existing view counters", "error", dashboardErr)
+	} else {
+		if redisStore != nil {
+			dashboardStore.UseRedis(redisStore.Client())
+		}
+		playbackDomainSvc.SetViewEvents(dashboardStore, cfg.JWTSecret)
+		dashboardEventsWorker = dashboardevents.NewWorker(dashboardStore)
+	}
 
 	return &Container{
 		Cfg:             cfg,
@@ -474,6 +490,7 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, redisStore *cache.Store) *
 		ScheduledPublishWorker: scheduledPublishWorker,
 		BackupWorker:           backupWorker,
 		ViewCountWorker:        viewCountWorker,
+		DashboardEventsWorker:  dashboardEventsWorker,
 
 		StreamPipeline: streamPipeline,
 		BunnyClient:    bunnyClient,
@@ -497,10 +514,16 @@ func (c *Container) StartWorkers() {
 	if c.ViewCountWorker != nil {
 		c.ViewCountWorker.Start()
 	}
+	if c.DashboardEventsWorker != nil {
+		c.DashboardEventsWorker.Start()
+	}
 }
 
 // StopWorkers gracefully shuts down all background workers and drains in-flight async tasks.
 func (c *Container) StopWorkers() {
+	if c.DashboardEventsWorker != nil {
+		c.DashboardEventsWorker.Stop()
+	}
 	if c.ViewCountWorker != nil {
 		c.ViewCountWorker.Stop()
 	}

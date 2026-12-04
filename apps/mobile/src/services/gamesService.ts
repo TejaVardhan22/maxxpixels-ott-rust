@@ -1,9 +1,28 @@
 import { ApiClient } from './apiClient';
 
+const playForFunOrigin = /^https:\/\/playforfun\.in(?=[/?#]|$)/i;
+const gamePath = /^\/play\/([a-z0-9]+(?:[-_][a-z0-9]+)*)$/;
+
+export function isPlayForFunURL(url: string): boolean {
+  return playForFunOrigin.test(url) && !/[\\\s]/.test(url);
+}
+
+export function parsePlayForFunLaunch(url: string): { game?: string } | null {
+  if (!isPlayForFunURL(url)) return null;
+  try {
+    const pathname = new URL(url).pathname;
+    if (pathname === '/arena') return {};
+    const slug = gamePath.exec(pathname)?.[1];
+    return slug && slug.length <= 80 ? { game: slug } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * MaxxPixels Games (PlayforFun + coin wallet) — maps the games-service endpoints.
  *
- * - GET  games/playforfun/launch?game=ludo|carrom|snooker|chess → signed SSO launch URL
+ * - GET  games/playforfun/launch?game=<game-slug>               → signed SSO launch URL
  * - GET  games/playforfun/me                                   → full gamer record (coins, stats, sessions)
  * - GET  games/coins/packs                                     → coin recharge catalog
  * - POST games/coins/order { packId }                          → Razorpay order for a coin pack
@@ -11,8 +30,6 @@ import { ApiClient } from './apiClient';
  *
  * All endpoints require the user's Bearer token (same JWT as the rest of the app).
  */
-
-export type PlayforGame = 'ludo' | 'carrom' | 'snooker' | 'chess';
 
 export interface GameLaunchResult {
   launchUrl: string;
@@ -99,7 +116,7 @@ function unwrap(res: any): any {
 
 export class GamesService {
   /** Signed PlayforFun SSO launch URL. No game → full arena. */
-  static async launchGame(game?: PlayforGame | string): Promise<GameLaunchResult> {
+  static async launchGame(game?: string): Promise<GameLaunchResult> {
     const res = await ApiClient.getApi('games/playforfun/launch', {
       queryParams: game ? { game } : undefined,
     });

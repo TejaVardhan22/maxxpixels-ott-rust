@@ -116,7 +116,7 @@ export const PortalSelectionScreen: React.FC = () => {
     if (!AuthService.isLoggedIn) {
       Alert.alert(
         'Sign in required',
-        'Please sign in to play Ludo, Carrom, Snooker and Chess on MAXX GAMES.',
+        'Please sign in to play on MAXX GAMES.',
         [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Sign In', onPress: () => navigation.navigate('Login') },

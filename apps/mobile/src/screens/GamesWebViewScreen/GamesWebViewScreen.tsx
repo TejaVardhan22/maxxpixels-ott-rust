@@ -17,11 +17,9 @@ import { ArrowLeft, Coins, RefreshCw, X } from 'lucide-react-native';
 import { AppTheme } from '../../core/theme';
 import { AppConfig } from '../../core/config';
 import { AuthService } from '../../services/authService';
-import { GamesService, PlayforGame } from '../../services/gamesService';
+import { GamesService, isPlayForFunURL, parsePlayForFunLaunch } from '../../services/gamesService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { PFF_SUB_GRANT_KEY } from '../SubscriptionScreen/SubscriptionScreen';
-
-const isArenaUrl = (url: string) => /^https:\/\/playforfun\.in(?=[/?#]|$)/i.test(url) && !/[\\\s]/.test(url);
 
 export const GamesWebViewScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
@@ -36,21 +34,8 @@ export const GamesWebViewScreen: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [canGoBack, setCanGoBack] = useState(false);
-  const pageLoadedOnceRef = useRef(false);
-
-  // Docs: https://playforfun.in/arena?... (all games) or https://playforfun.in/play/<game>?...
-  const isValidLaunchUrl = useCallback((url: string): boolean => {
-    if (!isArenaUrl(url)) return false;
-    try {
-      const parsed = new URL(url);
-      return (
-        parsed.pathname === '/arena' ||
-        /^\/play\/(ludo|carrom|snooker|chess)$/.test(parsed.pathname)
-      );
-    } catch {
-      return false;
-    }
-  }, []);
+  const [arenaVisible, setArenaVisible] = useState(false);
+  const gameParam: string | undefined = typeof route.params?.game === 'string' ? route.params.game : undefined;
 
   const withPublicKey = useCallback((url: string): string => {
     const pk = (AppConfig.playForFunPublicKey || '').trim();
@@ -68,9 +53,10 @@ export const GamesWebViewScreen: React.FC = () => {
     }
   }, []);
 
-  const fetchLaunchUrl = useCallback(async () => {
-    if (initialUrl) {
-      if (!isValidLaunchUrl(initialUrl)) {
+  const fetchLaunchUrl = useCallback(async (fresh = false, allGames = false) => {
+    const initialLaunch = initialUrl ? parsePlayForFunLaunch(initialUrl) : null;
+    if (initialUrl && !fresh) {
+      if (!initialLaunch) {
         setError('Invalid game launch URL.');
         setLoading(false);
         return;
@@ -93,10 +79,10 @@ export const GamesWebViewScreen: React.FC = () => {
 
       // Backend generates signed SSO URL per docs (secret stays server-side).
       // GET /api/v1/games/playforfun/launch?game=... -> https://playforfun.in/arena or /play/<game>
-      const game = (route.params?.game || undefined) as PlayforGame | undefined;
+      const game = allGames ? undefined : gameParam || initialLaunch?.game;
       const launch = await GamesService.launchGame(game);
       const url = launch.launchUrl;
-      if (!isValidLaunchUrl(url)) {
+      if (!parsePlayForFunLaunch(url)) {
         throw new Error('Received an invalid game launch URL.');
       }
       setLaunchUrl(withPublicKey(url));
@@ -110,7 +96,7 @@ export const GamesWebViewScreen: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [initialUrl, isValidLaunchUrl, withPublicKey, route.params?.game]);
+  }, [gameParam, initialUrl, withPublicKey]);
 
   useEffect(() => {
     fetchLaunchUrl();
@@ -197,7 +183,7 @@ export const GamesWebViewScreen: React.FC = () => {
   const handlePffMessage = useCallback(
     ({ nativeEvent }: WebViewMessageEvent) => {
       const { url, data: message } = nativeEvent;
-      if (!url || !isArenaUrl(url) || typeof message !== 'string' || message.length > 4096) return;
+      if (!url || !isPlayForFunURL(url) || typeof message !== 'string' || message.length > 4096) return;
       try {
         const data = JSON.parse(message);
         if (data?.type !== 'PFF_BUY_COINS' && data?.event !== 'PFF_BUY_COINS') return;
@@ -236,7 +222,7 @@ export const GamesWebViewScreen: React.FC = () => {
           <Text style={styles.errorTitle}>Couldn’t open games</Text>
           <Text style={styles.errorText}>{error}</Text>
           <View style={styles.actionsRow}>
-            <TouchableOpacity style={styles.retryBtn} onPress={fetchLaunchUrl}>
+            <TouchableOpacity style={styles.retryBtn} onPress={() => fetchLaunchUrl(true)}>
               <RefreshCw size={16} color="#050A15" />
               <Text style={styles.retryText}>Try Again</Text>
             </TouchableOpacity>
@@ -282,6 +268,11 @@ export const GamesWebViewScreen: React.FC = () => {
         </TouchableOpacity>
         <Text style={styles.headerTitle} numberOfLines={1}>{title}</Text>
         <View style={styles.headerRight}>
+          {arenaVisible && !loading && (
+            <TouchableOpacity accessibilityLabel="Refresh games" style={styles.iconBtn} onPress={() => fetchLaunchUrl(true, true)}>
+              <RefreshCw size={19} color="#FFFFFF" />
+            </TouchableOpacity>
+          )}
           <TouchableOpacity
             style={styles.iconBtn}
             onPress={() => navigation.navigate('GamesWallet')}
@@ -318,24 +309,20 @@ export const GamesWebViewScreen: React.FC = () => {
           originWhitelist={['*']}
           onMessage={handlePffMessage}
           onLoadStart={() => setLoading(true)}
-          onLoadEnd={() => {
-            pageLoadedOnceRef.current = true;
-            setLoading(false);
-          }}
+          onLoadEnd={() => setLoading(false)}
           onNavigationStateChange={(nav: WebViewNavigation) => {
             setCanGoBack(nav.canGoBack);
-            // Some SPAs (like the game arena) never trigger onLoadEnd; use nav state as source of truth.
-            if (!nav.loading) {
-              pageLoadedOnceRef.current = true;
-              setLoading(false);
-            } else {
-              setLoading(true);
-            }
+            const target = parsePlayForFunLaunch(nav.url);
+            setArenaVisible(target != null && !target.game);
+            setLoading(nav.loading);
           }}
           onRenderProcessGone={() => {
-            pageLoadedOnceRef.current = false;
             setLoading(false);
             setError('The game engine stopped unexpectedly. Please try again.');
+          }}
+          onError={() => {
+            setLoading(false);
+            setError('Couldn’t connect to PlayforFun. Please try again.');
           }}
           onHttpError={(e: { nativeEvent: { statusCode: number } }) => {
             if (e.nativeEvent.statusCode >= 400) {
@@ -343,7 +330,7 @@ export const GamesWebViewScreen: React.FC = () => {
             }
           }}
           onShouldStartLoadWithRequest={(req: ShouldStartLoadRequest) => {
-            if (isArenaUrl(req.url)) return true;
+            if (isPlayForFunURL(req.url)) return true;
             if (req.isTopFrame && /^https:\/\/[^/\\\s?#]+/i.test(req.url) && !/[\\\s]/.test(req.url)) {
               Linking.openURL(req.url).catch(() => undefined);
             }

@@ -26,6 +26,20 @@ func (c *AnalyticsController) AdminAnalyticsLive(w http.ResponseWriter, r *http.
 	WriteJSON(w, c.svc.GetLiveAnalytics(r.Context()))
 }
 
+func (c *AnalyticsController) AdminDashboardLive(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		WriteErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	result, err := c.svc.GetDashboardLive(r.Context())
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
+	WriteJSON(w, result)
+}
+
 func (c *AnalyticsController) AdminAnalytics(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, c.svc.GetAnalytics(r.Context(), r.URL.Query().Get("timeframe")))
 }

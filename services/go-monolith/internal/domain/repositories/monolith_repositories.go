@@ -362,9 +362,23 @@ type AnalyticsAdminRepository interface {
 	SumAdsMonthlyRevenue(ctx context.Context) float64
 	CountDistinctPayingUsers(ctx context.Context, paidStatuses []string) int64
 	ListClientPlatformViews(ctx context.Context) ([]map[string]interface{}, error)
+	ReadDashboardLive(ctx context.Context) (DashboardLiveMetrics, error)
 	InsertAnalyticsEvent(ctx context.Context, contentID int64, title, eventType string, now time.Time) error
 	GetInvestorDashboard(ctx context.Context) (map[string]interface{}, error)
 	GetExtraAnalyticsStats(ctx context.Context) (refunded int64, refundAmount float64, pendingPayments int64, failureReasons []map[string]interface{}, avgSessionMinutes float64, byContentType []map[string]interface{})
+}
+
+type DashboardLiveMetrics struct {
+	TotalViews        int64            `json:"totalViews"`
+	UniqueViews24h    int64            `json:"uniqueViews24h"`
+	ConcurrentStreams int64            `json:"concurrentStreams"`
+	MonthlyRevenue    float64          `json:"monthlyRevenue"`
+	PaymentCount      int64            `json:"paymentCount"`
+	Successful        int64            `json:"successful"`
+	Failed            int64            `json:"failed"`
+	AutopayRenewals   int64            `json:"autopayRenewals"`
+	LastPaymentChange *time.Time       `json:"lastPaymentChange"`
+	TopViews          []TopContentItem `json:"topViews" gorm:"-"`
 }
 
 // SettingsAdminRepository manages system_settings reads, writes, and audit logs.

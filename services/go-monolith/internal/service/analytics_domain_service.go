@@ -46,7 +46,7 @@ func (s *AnalyticsDomainService) buildTrendsParallel(ctx context.Context, paidSt
 	points := (days + stepDays - 1) / stepDays
 	out := make([]repositories.TrendPoint, points)
 	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(8)
+	g.SetLimit(2)
 	for i := points - 1; i >= 0; i-- {
 		slot := (points - 1) - i
 		stepBack := i * stepDays
@@ -66,7 +66,7 @@ func (s *AnalyticsDomainService) buildMonthlyTrendsParallel(ctx context.Context,
 	out := make([]repositories.TrendPoint, 12)
 	now := time.Now()
 	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(6)
+	g.SetLimit(2)
 	for i := 11; i >= 0; i-- {
 		slot := 11 - i
 		monthsBack := i
@@ -89,7 +89,7 @@ func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]in
 		totalUsers, totalContent, activeSubs, totalBanners, totalGenres, totalCategories int64
 		monthlyRevenue                                                                   float64
 		dailyActiveUsers, weeklyActiveUsers, monthlyActiveUsers                          int64
-		contentViewsSum, totalWatchHistory                                               int64
+		totalViews                                                                       int64
 		trends7d, trends30d, trends90d, trends12m                                        []repositories.TrendPoint
 		devRows                                                                          []repositories.DeviceBreakdownItem
 		topContent                                                                       []repositories.TopContentItem
@@ -109,7 +109,7 @@ func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]in
 	)
 
 	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(12)
+	g.SetLimit(6)
 
 	g.Go(func() error { totalUsers = s.repo.CountTable(gctx, "users"); return nil })
 	g.Go(func() error { totalContent = s.repo.CountTable(gctx, "contents"); return nil })
@@ -121,8 +121,7 @@ func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]in
 	g.Go(func() error { dailyActiveUsers = s.repo.CountActiveUsersSince(gctx, "1 day"); return nil })
 	g.Go(func() error { weeklyActiveUsers = s.repo.CountActiveUsersSince(gctx, "7 days"); return nil })
 	g.Go(func() error { monthlyActiveUsers = s.repo.CountActiveUsersSince(gctx, "30 days"); return nil })
-	g.Go(func() error { contentViewsSum = s.repo.SumContentViewCounts(gctx); return nil })
-	g.Go(func() error { totalWatchHistory = s.repo.CountTable(gctx, "watch_history"); return nil })
+	g.Go(func() error { totalViews = s.repo.SumContentViewCounts(gctx); return nil })
 
 	g.Go(func() error { trends7d = s.buildTrendsParallel(gctx, paidStatuses, 7, 1, "Mon"); return nil })
 	g.Go(func() error { trends30d = s.buildTrendsParallel(gctx, paidStatuses, 30, 1, "02 Jan"); return nil })
@@ -162,6 +161,7 @@ func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]in
 	g.Go(func() error {
 		wh := make([]map[string]interface{}, 7)
 		wg, wctx := errgroup.WithContext(gctx)
+		wg.SetLimit(2)
 		for i := 6; i >= 0; i-- {
 			slot := 6 - i
 			daysBack := i
@@ -182,11 +182,6 @@ func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]in
 		return nil
 	})
 	_ = g.Wait()
-
-	totalViews := contentViewsSum
-	if totalWatchHistory > totalViews {
-		totalViews = totalWatchHistory
-	}
 
 	var arpu, arppu float64
 	if totalUsers > 0 {
@@ -311,6 +306,18 @@ func (s *AnalyticsDomainService) GetLiveAnalytics(ctx context.Context) map[strin
 	}
 }
 
+func (s *AnalyticsDomainService) GetDashboardLive(ctx context.Context) (map[string]interface{}, error) {
+	metrics, err := s.repo.ReadDashboardLive(ctx)
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]interface{}{"metrics": metrics, "updatedAt": time.Now().UTC()}
+	if streams, err := s.repo.ListLiveStreams(ctx, 20); err == nil {
+		result["activeStreams"] = streams
+	}
+	return result, nil
+}
+
 // GetAnalytics returns comprehensive timeframe analytics using parallel goroutines.
 func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) map[string]interface{} {
 	if strings.TrimSpace(tf) == "" {
@@ -322,7 +329,7 @@ func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) ma
 		totalUsers, activeSubs, totalContent                       int64
 		monthlyRevenue                                             float64
 		dailyActiveUsers, weeklyActiveUsers, monthlyActiveUsers    int64
-		contentViewsSum, totalWatchHistory                         int64
+		totalViews                                                 int64
 		uniqueViews24h, concurrentStreams                          int64
 		totalWatchHoursToday, avgCompletion                        float64
 		trends7d, trends30d, trends90d, trends12m                  []repositories.TrendPoint
@@ -348,8 +355,7 @@ func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) ma
 	g.Go(func() error { dailyActiveUsers = s.repo.CountActiveUsersSince(gctx, "1 day"); return nil })
 	g.Go(func() error { weeklyActiveUsers = s.repo.CountActiveUsersSince(gctx, "7 days"); return nil })
 	g.Go(func() error { monthlyActiveUsers = s.repo.CountActiveUsersSince(gctx, "30 days"); return nil })
-	g.Go(func() error { contentViewsSum = s.repo.SumContentViewCounts(gctx); return nil })
-	g.Go(func() error { totalWatchHistory = s.repo.CountTable(gctx, "watch_history"); return nil })
+	g.Go(func() error { totalViews = s.repo.SumContentViewCounts(gctx); return nil })
 	g.Go(func() error { uniqueViews24h = s.repo.CountUniqueViews24h(gctx); return nil })
 	g.Go(func() error { totalWatchHoursToday = s.repo.SumWatchHours24h(gctx); return nil })
 	g.Go(func() error { avgCompletion = s.repo.AvgWatchCompletion(gctx); return nil })
@@ -377,10 +383,6 @@ func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) ma
 	})
 	_ = g.Wait()
 
-	totalViews := contentViewsSum
-	if totalWatchHistory > totalViews {
-		totalViews = totalWatchHistory
-	}
 	arpu, arppu := 0.0, 0.0
 	if totalUsers > 0 {
 		arpu = math.Round(monthlyRevenue/float64(totalUsers)*100) / 100

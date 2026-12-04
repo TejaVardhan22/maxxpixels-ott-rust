@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -28,12 +29,7 @@ const (
 	PlayForFunBaseURL = "https://playforfun.in"
 )
 
-var allowedGames = map[string]bool{
-	"ludo":    true,
-	"carrom":  true,
-	"snooker": true,
-	"chess":   true,
-}
+var gameSlug = regexp.MustCompile(`^[a-z0-9]+(?:[-_][a-z0-9]+)*$`)
 
 // AppError mirrors services/games/src/error.rs HTTP status & error code mapping.
 type AppError struct {
@@ -628,7 +624,8 @@ func (s *Service) BuildLaunchURL(player *Player, game string) (map[string]any, e
 
 	selectedGame := strings.ToLower(strings.TrimSpace(game))
 	path := "/arena"
-	if allowedGames[selectedGame] {
+	// PlayforFun controls which titles are published for the signed tenant.
+	if len(selectedGame) <= 80 && gameSlug.MatchString(selectedGame) {
 		path = "/play/" + selectedGame
 	} else {
 		selectedGame = ""

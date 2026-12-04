@@ -28,6 +28,42 @@ services:
     networks:
       - maxx-net
 
+  kafka:
+    profiles: ["kafka"]
+    image: apache/kafka:4.4.0
+    restart: unless-stopped
+    logging: *bounded-logs
+    cpus: ${KAFKA_CPUS:-1.0}
+    mem_limit: ${KAFKA_MEMORY_LIMIT:-768m}
+    environment:
+      CLUSTER_ID: "4L6g3nShT-eMCtK--X86sw"
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_NUM_PARTITIONS: "6"
+      KAFKA_LOG_RETENTION_HOURS: "72"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx384m
+    volumes:
+      - kafka_dashboard_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 4
+    networks:
+      - maxx-net
+
   # Go Monolith - replaces all microservices (identity, catalog, streaming,
   # commerce, monetization, platform, worker, api-gateway)
   api:
@@ -48,6 +84,8 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
       GO_ENV: ${GO_ENV:-production}
       PORT: "8081"
+      KAFKA_ENABLED: ${KAFKA_ENABLED:-false}
+      KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
       GAMES_SERVICE_URL: ${GAMES_SERVICE_URL:-http://games:8090}
       GDRIVE_REDIRECT_URI: ${GDRIVE_REDIRECT_URI:-https://admin.maxxpixels.com/api/gdrive/callback}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://maxxpixels.com,https://www.maxxpixels.com,https://admin.maxxpixels.com,https://producer.maxxpixels.com,http://localhost:3001,http://localhost:4200,http://127.0.0.1:3001,http://127.0.0.1:4200}
@@ -188,3 +226,4 @@ networks:
 volumes:
   producer_documents:
   redis_data:
+  kafka_dashboard_data:

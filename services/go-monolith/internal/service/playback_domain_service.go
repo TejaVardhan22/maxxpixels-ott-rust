@@ -2,8 +2,12 @@ package service
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"strconv"
@@ -14,6 +18,7 @@ import (
 	"github.com/maxxpixels/go-monolith/internal/repository"
 	"github.com/maxxpixels/go-monolith/pkg/auth"
 	"github.com/maxxpixels/go-monolith/pkg/cache"
+	"github.com/maxxpixels/go-monolith/pkg/dashboardevents"
 )
 
 // PlaybackDomainService orchestrates playback authorization, ad stitching, sessions, view counts, and watch history.
@@ -25,6 +30,8 @@ type PlaybackDomainService struct {
 	bunnyTokenKey string
 	mediaOrigin   string
 	portalPolicy  func(context.Context) SecurityPolicy
+	viewEvents    *dashboardevents.Store
+	viewKeySecret []byte
 }
 
 // NewPlaybackDomainService creates a PlaybackDomainService.
@@ -46,6 +53,11 @@ func (s *PlaybackDomainService) SetPortalPolicy(policy func(context.Context) Sec
 	s.portalPolicy = policy
 }
 
+func (s *PlaybackDomainService) SetViewEvents(store *dashboardevents.Store, secret string) {
+	s.viewEvents = store
+	s.viewKeySecret = []byte(secret)
+}
+
 func (s *PlaybackDomainService) incrementContentViewDeduped(ctx context.Context, contentID, uid int64, deviceID, clientIP string) bool {
 	if contentID <= 0 || s.repo == nil {
 		return false
@@ -57,6 +69,19 @@ func (s *PlaybackDomainService) incrementContentViewDeduped(ctx context.Context,
 		viewerKey = "d:" + strings.TrimSpace(deviceID)
 	} else {
 		viewerKey = "ip:" + clientIP
+	}
+	if s.viewEvents != nil {
+		viewCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 200*time.Millisecond)
+		defer cancel()
+		mac := hmac.New(sha256.New, s.viewKeySecret)
+		mac.Write([]byte(viewerKey))
+		viewer := hex.EncodeToString(mac.Sum(nil)[:16])
+		queued, err := s.viewEvents.RecordPlayback(viewCtx, contentID, uid, viewer, time.Now().UTC())
+		if err != nil {
+			slog.Warn("unable to queue playback view", "content_id", contentID, "error", err)
+			return false
+		}
+		return queued
 	}
 	if s.redis != nil {
 		dedupKey := fmt.Sprintf("view:dedup:%d:%s", contentID, viewerKey)

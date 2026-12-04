@@ -3,11 +3,18 @@ package repository
 import (
 	"context"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"gorm.io/gorm"
+	"gorm.io/plugin/dbresolver"
 )
+
+const paymentEventTime = "COALESCE(paid_at,created_at)"
+
+const netPaidINR = `CASE WHEN UPPER(COALESCE(currency,'INR')) = 'INR'
+	THEN GREATEST(COALESCE(amount,0) - COALESCE(refunded_amount,0),0) ELSE 0 END`
 
 type analyticsGormRepo struct {
 	db     *gorm.DB
@@ -27,19 +34,22 @@ func (r *analyticsGormRepo) CountTable(ctx context.Context, table string) int64 
 
 func (r *analyticsGormRepo) CountActiveSubscriptions(ctx context.Context) int64 {
 	var activeSubs int64
-	r.db.WithContext(ctx).Table("subscriptions").Where(r.schema.SubActiveWhere("")).Count(&activeSubs)
+	r.db.WithContext(ctx).Table("subscriptions").Where(r.schema.SubActiveWhere("")).Distinct("user_id").Count(&activeSubs)
 	return activeSubs
 }
 
 func (r *analyticsGormRepo) SumMonthlyPaidRevenue(ctx context.Context, paidStatuses []string) float64 {
 	var monthlyRevenue float64
-	r.db.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ? AND created_at >= NOW() - INTERVAL '30 days'", paidStatuses).Select("COALESCE(SUM(amount),0)").Scan(&monthlyRevenue)
+	r.db.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ? AND "+paymentEventTime+" >= NOW() - INTERVAL '30 days'", paidStatuses).Select("COALESCE(SUM(" + netPaidINR + "),0)").Scan(&monthlyRevenue)
 	return math.Round(monthlyRevenue*100) / 100
 }
 
 func (r *analyticsGormRepo) CountActiveUsersSince(ctx context.Context, interval string) int64 {
 	var cnt int64
-	r.db.WithContext(ctx).Table("users").Where("last_login_at >= NOW() - CAST(? AS INTERVAL)", interval).Count(&cnt)
+	r.db.WithContext(ctx).Raw(`SELECT COUNT(*) FROM (
+		SELECT id AS user_id FROM users WHERE last_login_at >= NOW() - CAST(? AS INTERVAL)
+		UNION SELECT user_id FROM watch_history WHERE user_id > 0 AND `+r.schema.WatchHistoryTimeExpr("")+` >= NOW() - CAST(? AS INTERVAL)
+	) active_users`, interval, interval).Scan(&cnt)
 	return cnt
 }
 
@@ -53,7 +63,7 @@ func (r *analyticsGormRepo) GetTrendPoint(ctx context.Context, paidStatuses []st
 	whTime := r.schema.WatchHistoryTimeExpr("")
 	var rev, watchHrs float64
 	var newUsers, streams int64
-	r.db.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ? AND created_at >= ? AND created_at < ?", paidStatuses, start, end).Select("COALESCE(SUM(amount),0)").Scan(&rev)
+	r.db.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ? AND "+paymentEventTime+" >= ? AND "+paymentEventTime+" < ?", paidStatuses, start, end).Select("COALESCE(SUM(" + netPaidINR + "),0)").Scan(&rev)
 	r.db.WithContext(ctx).Table("users").Where("created_at >= ? AND created_at < ?", start, end).Count(&newUsers)
 	r.db.WithContext(ctx).Table("playback_sessions").Where("started_at >= ? AND started_at < ?", start, end).Count(&streams)
 	r.db.WithContext(ctx).Table("watch_history").Where(whTime+" >= ? AND "+whTime+" < ?", start, end).Select("COALESCE(SUM(GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0))),0)/3600.0").Scan(&watchHrs)
@@ -150,11 +160,13 @@ func (r *analyticsGormRepo) GetAnalyticsTopContent(ctx context.Context) []reposi
 }
 
 func (r *analyticsGormRepo) GetPaymentWindowStats(ctx context.Context, paidStatuses []string) (totalPayments, successPayments, failedPayments int64, totalCollected float64) {
-	r.db.WithContext(ctx).Table("payments").Where("created_at >= NOW() - INTERVAL '30 days'").Count(&totalPayments)
-	r.db.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ? AND created_at >= NOW() - INTERVAL '30 days'", paidStatuses).Count(&successPayments)
-	r.db.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ? AND created_at >= NOW() - INTERVAL '30 days'", []string{"FAILED", "FAILURE"}).Count(&failedPayments)
-	r.db.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ? AND created_at >= NOW() - INTERVAL '30 days'", paidStatuses).Select("COALESCE(SUM(amount),0)").Scan(&totalCollected)
-	return totalPayments, successPayments, failedPayments, totalCollected
+	var metrics repositories.DashboardLiveMetrics
+	r.db.WithContext(ctx).Raw(`SELECT COUNT(*) AS payment_count,
+		COUNT(*) FILTER (WHERE UPPER(status) IN ?) AS successful,
+		COUNT(*) FILTER (WHERE UPPER(status) IN ('FAILED','FAILURE','ERROR')) AS failed,
+		COALESCE(SUM(`+netPaidINR+`) FILTER (WHERE UPPER(status) IN ?),0) AS monthly_revenue
+		FROM payments WHERE `+paymentEventTime+` >= NOW() - INTERVAL '30 days'`, paidStatuses, paidStatuses).Scan(&metrics)
+	return metrics.PaymentCount, metrics.Successful, metrics.Failed, metrics.MonthlyRevenue
 }
 
 func (r *analyticsGormRepo) CountSubscriptionsByStatus(ctx context.Context, status string) int64 {
@@ -165,8 +177,16 @@ func (r *analyticsGormRepo) CountSubscriptionsByStatus(ctx context.Context, stat
 
 func (r *analyticsGormRepo) CountReturningUsers30d(ctx context.Context) int64 {
 	whTime := r.schema.WatchHistoryTimeExpr("")
+	sources := `SELECT user_id, (` + whTime + ` AT TIME ZONE 'UTC')::date AS view_day FROM watch_history
+		WHERE user_id > 0 AND ` + whTime + ` >= NOW() - INTERVAL '30 days'`
+	if r.schema.TableColumns("content_view_events")["viewer_key"] {
+		sources += ` UNION ALL SELECT user_id, (created_at AT TIME ZONE 'UTC')::date FROM content_view_events
+			WHERE event_type = 'playback' AND user_id > 0 AND created_at >= NOW() - INTERVAL '30 days'`
+	}
 	var cnt int64
-	r.db.WithContext(ctx).Table("watch_history").Where(whTime + " >= NOW() - INTERVAL '30 days'").Distinct("user_id").Count(&cnt)
+	r.db.WithContext(ctx).Raw(`SELECT COUNT(*) FROM (
+		SELECT user_id FROM (` + sources + `) viewer_days GROUP BY user_id HAVING COUNT(DISTINCT view_day) > 1
+	) returning_users`).Scan(&cnt)
 	return cnt
 }
 
@@ -179,16 +199,76 @@ func (r *analyticsGormRepo) CountPendingContentApprovals(ctx context.Context) in
 func (r *analyticsGormRepo) CountConcurrentStreams(ctx context.Context) int64 {
 	var cnt int64
 	r.db.WithContext(ctx).Table("playback_sessions").
-		Where("UPPER(COALESCE(status,''))='ACTIVE' AND COALESCE(last_heartbeat, started_at) >= NOW() - INTERVAL '5 minutes'").
+		Where(r.activePlaybackWhere("")).
 		Count(&cnt)
 	return cnt
 }
 
+func (r *analyticsGormRepo) playbackHeartbeat(prefix string) string {
+	columns := r.schema.TableColumns("playback_sessions")
+	parts := []string{prefix + "started_at"}
+	for _, col := range []string{"last_heartbeat", "last_heartbeat_at"} {
+		if columns[col] {
+			parts = append(parts, prefix+col)
+		}
+	}
+	return "GREATEST(" + strings.Join(parts, ",") + ")"
+}
+
+func (r *analyticsGormRepo) activePlaybackWhere(prefix string) string {
+	where := "UPPER(" + prefix + "status) = 'ACTIVE' AND " + r.playbackHeartbeat(prefix) + " >= NOW() - INTERVAL '3 minutes'"
+	if r.schema.TableColumns("playback_sessions")["is_active"] {
+		where += " AND COALESCE(" + prefix + "is_active, true)"
+	}
+	return where
+}
+
 func (r *analyticsGormRepo) CountUniqueViews24h(ctx context.Context) int64 {
-	whTime := r.schema.WatchHistoryTimeExpr("")
 	var cnt int64
-	r.db.WithContext(ctx).Raw("SELECT COUNT(DISTINCT COALESCE(NULLIF(user_id::text,'0'), NULLIF(profile_id::text,'0'), 'wh-'||id::text)) FROM watch_history WHERE " + whTime + " >= NOW() - INTERVAL '24 hours'").Scan(&cnt)
+	r.db.WithContext(ctx).Raw(r.uniqueViewers24hSQL()).Scan(&cnt)
 	return cnt
+}
+
+func (r *analyticsGormRepo) uniqueViewers24hSQL() string {
+	legacy := `SELECT 'user:' || user_id::text FROM watch_history WHERE user_id > 0 AND ` +
+		r.schema.WatchHistoryTimeExpr("") + ` >= NOW() - INTERVAL '24 hours'`
+	if !r.schema.TableColumns("content_view_events")["viewer_key"] {
+		return `SELECT COUNT(*) FROM (SELECT DISTINCT * FROM (` + legacy + `) legacy) viewers`
+	}
+	return `SELECT COUNT(*) FROM (` + legacy + ` UNION
+		SELECT CASE WHEN user_id > 0 THEN 'user:' || user_id::text ELSE 'viewer:' || viewer_key END
+		FROM content_view_events WHERE event_type = 'playback' AND created_at >= NOW() - INTERVAL '24 hours'
+	) viewers`
+}
+
+func (r *analyticsGormRepo) ReadDashboardLive(ctx context.Context) (repositories.DashboardLiveMetrics, error) {
+	var metrics repositories.DashboardLiveMetrics
+	autopay := "0"
+	if r.schema.TableColumns("payments")["billing_type"] {
+		autopay = `COUNT(*) FILTER (WHERE billing_type = 'AUTOPAY_RENEWAL' AND UPPER(status) IN ('SUCCESS','CAPTURED','PAID','COMPLETED'))`
+	}
+	lastPaymentChange := "NULL::timestamptz"
+	if r.schema.TableColumns("dashboard_events")["applied_at"] {
+		lastPaymentChange = `(SELECT applied_at FROM dashboard_events WHERE kind = 'payment.changed' AND applied_at IS NOT NULL ORDER BY applied_at DESC LIMIT 1)`
+	}
+	db := r.db.WithContext(ctx).Clauses(dbresolver.Write)
+	err := db.Raw(`
+		SELECT (SELECT COALESCE(SUM(view_count),0) FROM contents) AS total_views,
+		       (` + r.uniqueViewers24hSQL() + `) AS unique_views24h,
+		       (SELECT COUNT(*) FROM playback_sessions WHERE ` + r.activePlaybackWhere("") + `) AS concurrent_streams,
+		       COUNT(*) AS payment_count,
+		       COUNT(*) FILTER (WHERE UPPER(status) IN ('SUCCESS','CAPTURED','PAID','COMPLETED')) AS successful,
+		       COUNT(*) FILTER (WHERE UPPER(status) IN ('FAILED','FAILURE','ERROR')) AS failed,
+		       COALESCE(SUM(` + netPaidINR + `) FILTER (WHERE UPPER(status) IN ('SUCCESS','CAPTURED','PAID','COMPLETED')),0) AS monthly_revenue,
+		       ` + autopay + ` AS autopay_renewals, ` + lastPaymentChange + ` AS last_payment_change
+		FROM payments WHERE ` + paymentEventTime + ` >= NOW() - INTERVAL '30 days'`).Scan(&metrics).Error
+	if err != nil {
+		return metrics, err
+	}
+	err = db.Raw(`SELECT id, title, COALESCE(content_type,'MOVIE') AS content_type,
+		COALESCE(view_count,0) AS total_views, COALESCE(age_rating,'') AS rating
+		FROM contents ORDER BY view_count DESC NULLS LAST, id DESC LIMIT 6`).Scan(&metrics.TopViews).Error
+	return metrics, err
 }
 
 func (r *analyticsGormRepo) SumWatchHours24h(ctx context.Context) float64 {
@@ -216,7 +296,8 @@ func (r *analyticsGormRepo) ListLiveStreams(ctx context.Context, limit int) ([]m
 		return []map[string]interface{}{}, nil
 	}
 	psCols := r.schema.TableColumns("playback_sessions")
-	selectCols := "ps.id, ps.user_id, ps.content_id, COALESCE(ps.session_id,'') as session_id, COALESCE(ps.current_position_seconds,0) as current_position_seconds, COALESCE(ps.total_duration_seconds,0) as total_duration_seconds, COALESCE(c.title,'') as title, COALESCE(u.full_name, u.email, '') as user_name, COALESCE(u.email,'') as user_email, COALESCE(ps.device_type,'WEB') as device_type, COALESCE(ps.status,'') as status, ps.started_at, ps.last_heartbeat"
+	heartbeat := r.playbackHeartbeat("ps.")
+	selectCols := "ps.id, ps.user_id, ps.content_id, COALESCE(ps.session_id,'') as session_id, COALESCE(ps.current_position_seconds,0) as current_position_seconds, COALESCE(ps.total_duration_seconds,0) as total_duration_seconds, COALESCE(c.title,'') as title, COALESCE(u.full_name, u.email, '') as user_name, COALESCE(u.email,'') as user_email, COALESCE(ps.device_type,'WEB') as device_type, COALESCE(ps.status,'') as status, ps.started_at, " + heartbeat + " AS last_heartbeat"
 	if psCols["quality"] {
 		selectCols += ", COALESCE(ps.quality,'Auto') as quality"
 	}
@@ -228,7 +309,7 @@ func (r *analyticsGormRepo) ListLiveStreams(ctx context.Context, limit int) ([]m
 		Select(selectCols).
 		Joins("LEFT JOIN contents c ON c.id = ps.content_id").
 		Joins("LEFT JOIN users u ON u.id = ps.user_id").
-		Where("UPPER(COALESCE(ps.status,''))='ACTIVE' AND COALESCE(ps.last_heartbeat, ps.started_at) >= NOW() - INTERVAL '5 minutes'").
+		Where(r.activePlaybackWhere("ps.")).
 		Order("ps.started_at DESC").Limit(limit).Find(&streams).Error
 	for i := range streams {
 		streams[i] = NormalizeRow(streams[i])
@@ -410,7 +491,7 @@ func (r *analyticsGormRepo) GetExtraAnalyticsStats(ctx context.Context) (refunde
 			Cnt    int64
 		}
 		if err := r.db.WithContext(ctx).Raw(
-			"SELECT "+reasonExpr+" as reason, COUNT(*) as cnt FROM payments WHERE UPPER(COALESCE(status,'')) IN ('FAILED','ERROR') GROUP BY 1 ORDER BY cnt DESC LIMIT 5",
+			"SELECT " + reasonExpr + " as reason, COUNT(*) as cnt FROM payments WHERE UPPER(COALESCE(status,'')) IN ('FAILED','ERROR') GROUP BY 1 ORDER BY cnt DESC LIMIT 5",
 		).Scan(&frRows).Error; err == nil {
 			for _, row := range frRows {
 				failureReasons = append(failureReasons, map[string]interface{}{

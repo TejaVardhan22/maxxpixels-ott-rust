@@ -91,6 +91,7 @@ func registerAdminRoutes(r *http.ServeMux, c *wire.Container) {
 		r.HandleFunc(pfx+"/producers/mfa-policy", ops.AdminProducerMFA)
 		r.HandleFunc(pfx+"/producers/accounts/{userID}/mfa-policy", ops.AdminProducerAccountMFA)
 		r.HandleFunc(pfx+"/analytics/dashboard", ana.AdminDashboard)
+		r.HandleFunc(pfx+"/analytics/dashboard-live", ana.AdminDashboardLive)
 		r.HandleFunc(pfx+"/analytics/live", ana.AdminAnalyticsLive)
 		r.HandleFunc(pfx+"/analytics/realtime", ana.AdminAnalyticsLive)
 		r.HandleFunc(pfx+"/analytics", ana.AdminAnalytics)

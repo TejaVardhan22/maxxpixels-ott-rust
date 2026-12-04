@@ -1,7 +1,27 @@
 import { ApiClient } from './apiClient';
-import { GamesService } from './gamesService';
+import { GamesService, parsePlayForFunLaunch } from './gamesService';
 
 afterEach(() => jest.restoreAllMocks());
+
+describe('PlayforFun launches', () => {
+  it.each(['ludo', 'space-race_2', 'space-race-2027'])('accepts the vendor game path %s', game => {
+    expect(parsePlayForFunLaunch(`https://playforfun.in/play/${game}?tenant=maxxpixels`)).toEqual({ game });
+  });
+
+  it('accepts the full vendor arena', () => {
+    expect(parsePlayForFunLaunch('https://playforfun.in/arena?tenant=maxxpixels')).toEqual({});
+  });
+
+  it.each([
+    'https://playforfun.in.example.com/play/chess',
+    'http://playforfun.in/play/chess',
+    'https://playforfun.in/play/chess%2Fother',
+    'https://playforfun.in/play/chess/other',
+    'https://playforfun.in/account',
+  ])('rejects an unsupported launch address %s', url => {
+    expect(parsePlayForFunLaunch(url)).toBeNull();
+  });
+});
 
 describe('GamesService.getGamer', () => {
   it.each([275, 0])('reads a Go Games wallet with %i coins', async (coins) => {

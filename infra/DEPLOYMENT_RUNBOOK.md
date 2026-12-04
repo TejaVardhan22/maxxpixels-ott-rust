@@ -15,7 +15,7 @@ Deploy from `codex/deploy-prep`. This runbook uses the VPS checkout at `/opt/max
 | Sensitive records and backups | With a field keyring configured, the Go API encrypts supported Producer KYC and bank fields and Marketing Agent identity fields. Portal authenticator seeds are encrypted, with optional RLS on their table. Portable PostgreSQL backups use isolated staging and produce an encrypted archive with a signed manifest for private Bunny Storage. |
 | Go Games and OTT | Games uses its own database and resource limits. The Monolith proxies Games requests, and Go Games limits calls back into OTT. The mobile app opens a signed PlayforFun URL and reads the wallet ID and balance from the Go Games response. |
 | Coin recharge | After Razorpay verification, Go Games commits the recharge and its pending PlayforFun grant together. Checkout returns after the local commit. The worker starts delivery with the launch gamer ID and original idempotency key, using a 30-second timeout by default. |
-| Web and background work | CMS HTML rendering and protected playback were hardened. The Monolith uses bounded Go workers for background work previously wired through Kafka. |
+| Web and background work | CMS HTML rendering and protected playback were hardened. Bounded Go workers publish dashboard views and payment changes from PostgreSQL to Kafka. PostgreSQL continues applying queued events during a broker outage. |
 
 The two production login errors and their fixes are recorded below. The complete release diff is available on [GitHub](https://github.com/TejaVardhan22/maxxpixels-ott-rust/compare/98d7072...codex/deploy-prep).
 
@@ -63,6 +63,26 @@ docker exec -i -u postgres maxxpixels-postgres psql -X -v ON_ERROR_STOP=1 -U pos
 
 ## 3. Build and start the server services
 
+### Dashboard event delivery
+
+Apply the dashboard schema in the OTT database as its table owner. The API runtime role reads and writes the queue, and a payment trigger records an event in the same transaction as each relevant payment change.
+
+```bash
+docker exec -i -u postgres maxxpixels-postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d maxxpixels_ott \
+  < services/go-monolith/pkg/dashboardevents/schema.sql
+```
+
+Set `KAFKA_ENABLED=true` and `KAFKA_BROKERS=kafka:9092` in the OTT environment used to generate `.env`, or directly in `.env` for a single-file deployment. Start the internal broker, API and Admin Refine.
+
+```bash
+docker compose --profile kafka up -d --wait kafka
+docker compose --profile kafka up -d --build --wait api admin
+```
+
+The dashboard refreshes views, active streams, and net payments about every five seconds. Redis buffers new views and keeps each entry until PostgreSQL commits the batch. Existing aggregate view counts remain in PostgreSQL. Per-view unique tracking starts when the new pipeline is enabled and supplements recent signed-in watch history.
+
+### Full server release
+
 Build while the running containers are still available. Start only the named services so the VPS database and other Compose workloads can stay running.
 
 ```bash
@@ -101,7 +121,7 @@ Expect HTTP `200` for API, Games, Web, and Admin. Games health also reports `"ga
 | --- | --- |
 | Admin and Producer | A valid sign-in reaches the appropriate dashboard. An enrolled Admin uses a fresh Google Authenticator code. A first-time Producer with MFA required receives an SMS and sees the QR. |
 | OTT | The Web catalog loads and a permitted test title starts playback. |
-| Games | A signed-in test viewer can open the arena and see their gamer ID and coin balance. For a sandbox recharge, check the PlayforFun grant log as well as the local balance. |
+| Games | A signed-in test viewer can open the PlayforFun arena and see their gamer ID and coin balance. The arena lists games PlayforFun has published for the tenant. Its mobile refresh button requests a new signed arena URL, and direct links accept vendor game slugs. For a sandbox recharge, check the PlayforFun grant log as well as the local balance. |
 | Optional GlitchTip | The web container is healthy, and the worker is connected to Redis and processing jobs. |
 
 Inspect recent container logs or search for an API error reference.
