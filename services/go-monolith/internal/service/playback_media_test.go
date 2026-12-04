@@ -36,8 +36,13 @@ func TestPlaybackMediaStopsServingRevokedSessions(t *testing.T) {
 	}
 	ticket, asset, _ := strings.Cut(strings.TrimPrefix(link.Path, PlaybackMediaPath), "/")
 	media, err := svc.PlaybackMedia(context.Background(), ticket, asset)
-	if err != nil || !strings.HasPrefix(media.Upstream, "https://"+cdn+"/bcdn_token=") {
+	if err != nil {
 		t.Fatalf("expected the server to fetch a signed CDN URL: %v", err)
+	}
+	upstream, err := url.Parse(media.Upstream)
+	if err != nil || upstream.Host != cdn || upstream.Path != "/"+videoID+"/playlist.m3u8" ||
+		!strings.HasPrefix(upstream.Query().Get("token"), "HS256-") {
+		t.Fatal("the upstream URL must retain the media path and use a query-string token")
 	}
 	if got := media.ManifestReference(&url.URL{Path: "segments/part001.ts"}); !strings.HasPrefix(got, "https://api.example.com"+PlaybackMediaPath) {
 		t.Fatalf("segment does not stay behind the media gateway: %q", got)

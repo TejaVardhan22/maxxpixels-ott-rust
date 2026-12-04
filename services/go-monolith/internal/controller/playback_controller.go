@@ -287,8 +287,23 @@ func resolveHLSManifestURLs(manifestText string, base *url.URL) string {
 			return ""
 		}
 		resolved := base.ResolveReference(ref)
+		if resolved.Host != base.Host || resolved.Scheme != base.Scheme || resolved.User != nil {
+			return resolved.String()
+		}
+		params := base.Query()
+		if scope := params.Get("token_path"); params.Get("token") != "" && params.Get("expires") != "" &&
+			scope != "" && strings.HasPrefix(resolved.Path, scope) {
+			query := resolved.Query()
+			for _, key := range []string{"token", "expires", "token_path", "token_ignore_params"} {
+				if value := params.Get(key); value != "" {
+					query.Set(key, value)
+				}
+			}
+			resolved.RawQuery = query.Encode()
+			return resolved.String()
+		}
 		prefix, _, _ := strings.Cut(strings.TrimPrefix(base.EscapedPath(), "/"), "/")
-		if !strings.HasPrefix(prefix, "bcdn_token=") || resolved.Host != base.Host || resolved.Scheme != base.Scheme {
+		if !strings.HasPrefix(prefix, "bcdn_token=") {
 			return resolved.String()
 		}
 		tokenParams, _ := url.ParseQuery(prefix)

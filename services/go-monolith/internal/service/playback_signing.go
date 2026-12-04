@@ -39,6 +39,13 @@ func signBunnyPlayback(raw, host, key string, expiry time.Time) (string, error) 
 	mac.Write([]byte(scope + expires + params + scope))
 	token := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	origin := target.Scheme + "://" + target.Host
-	return origin + "/bcdn_token=HS256-" + token + "&" + params +
-		url.QueryEscape(scope) + "&expires=" + expires + target.EscapedPath(), nil
+	// Keep the asset path intact for Bunny Stream's pull zone. The same
+	// directory-scoped signature is supported as a query token.
+	query := url.Values{
+		"token":               {"HS256-" + token},
+		"expires":             {expires},
+		"token_ignore_params": {"true"},
+		"token_path":          {scope},
+	}
+	return origin + target.EscapedPath() + "?" + query.Encode(), nil
 }

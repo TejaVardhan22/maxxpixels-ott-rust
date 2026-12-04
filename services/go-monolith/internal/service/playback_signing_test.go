@@ -20,13 +20,9 @@ func TestSignBunnyPlaybackScopesTokenToVideo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, file, _ := strings.Cut(strings.TrimPrefix(parsed.EscapedPath(), "/"), "/")
-	params, err := url.ParseQuery(token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	params := parsed.Query()
 	if params.Get("token_path") != expectedScope || params.Get("expires") != "1700000000" ||
-		!strings.HasPrefix(params.Get("bcdn_token"), "HS256-") || "/"+file != media {
+		!strings.HasPrefix(params.Get("token"), "HS256-") || params.Get("token_ignore_params") != "true" || parsed.Path != media {
 		t.Fatalf("unexpected signed playlist URL %q", got)
 	}
 	const external = "https://another.example.com/playlist.m3u8"
