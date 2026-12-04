@@ -46,8 +46,9 @@ type PortalAuthenticatorStep struct {
 }
 
 type portalEnrollment struct {
-	Secret  []byte    `json:"s"`
-	Expires time.Time `json:"exp"`
+	Secret    []byte    `json:"s"`
+	Expires   time.Time `json:"exp"`
+	Challenge string    `json:"contact,omitempty"`
 }
 
 func (s *AuthDomainService) ConfigurePortalAuthenticator(store repositories.PortalAuthenticatorStore, key string) bool {
@@ -86,6 +87,34 @@ func authenticatorCode(secret []byte, counter int64) string {
 	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(digest[offset:offset+4])&0x7fffffff)%1000000)
 }
 
+func (a *portalAuthenticator) newEnrollment(email, challenge string, aad []byte, now time.Time) (*PortalAuthenticatorStep, error) {
+	secret := make([]byte, 20)
+	if _, err := rand.Read(secret); err != nil {
+		return nil, err
+	}
+	defer clear(secret)
+	pending, err := json.Marshal(portalEnrollment{Secret: secret, Expires: now.Add(5 * time.Minute), Challenge: challenge})
+	if err != nil {
+		return nil, err
+	}
+	defer clear(pending)
+	manualKey := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(secret)
+	query := url.Values{"secret": {manualKey}, "issuer": {portalAuthenticatorIssuer}}
+	uri := url.URL{Scheme: "otpauth", Host: "totp", Path: "/" + portalAuthenticatorIssuer + ":" + email, RawQuery: query.Encode()}
+	stage := "enroll"
+	if challenge != "" {
+		stage = "contact"
+	}
+	return &PortalAuthenticatorStep{
+		MFARequired:      true,
+		Stage:            stage,
+		Challenge:        challenge,
+		ManualKey:        manualKey,
+		AuthenticatorURI: uri.String(),
+		EnrollmentToken:  base64.RawURLEncoding.EncodeToString(a.box.Seal(nil, nil, pending, aad)),
+	}, nil
+}
+
 // VerifyPortalAuthenticator requires an authenticator for portal tokens. The existing contact proves identity once for enrollment.
 func (s *AuthDomainService) VerifyPortalAuthenticator(ctx context.Context, userID int64, email, phone, deviceID, passwordHash string, in PortalAuthenticatorRequest) (*PortalAuthenticatorStep, error) {
 	a := s.portalAuthenticator
@@ -104,24 +133,7 @@ func (s *AuthDomainService) VerifyPortalAuthenticator(ctx context.Context, userI
 		if err != nil {
 			return nil, err
 		}
-		if challenge != "" {
-			return &PortalAuthenticatorStep{MFARequired: true, Stage: "contact", Challenge: challenge}, nil
-		}
-		secret := make([]byte, 20)
-		if _, err := rand.Read(secret); err != nil {
-			return nil, err
-		}
-		defer clear(secret)
-		pending, err := json.Marshal(portalEnrollment{Secret: secret, Expires: now.Add(5 * time.Minute)})
-		if err != nil {
-			return nil, err
-		}
-		defer clear(pending)
-		manualKey := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(secret)
-		query := url.Values{"secret": {manualKey}, "issuer": {portalAuthenticatorIssuer}}
-		uri := url.URL{Scheme: "otpauth", Host: "totp", Path: "/" + portalAuthenticatorIssuer + ":" + email, RawQuery: query.Encode()}
-		return &PortalAuthenticatorStep{MFARequired: true, Stage: "enroll", ManualKey: manualKey, AuthenticatorURI: uri.String(),
-			EnrollmentToken: base64.RawURLEncoding.EncodeToString(a.box.Seal(nil, nil, pending, enrollmentAAD))}, nil
+		return a.newEnrollment(email, challenge, enrollmentAAD, now)
 	}
 	if in.AuthenticatorCode == "" {
 		if sealed != nil {
@@ -137,6 +149,7 @@ func (s *AuthDomainService) VerifyPortalAuthenticator(ctx context.Context, userI
 		return nil, NewServiceError(http.StatusTooManyRequests, "Too many authenticator attempts. Try again shortly.")
 	}
 	var secret []byte
+	var contactChallenge string
 	if sealed == nil {
 		if len(in.EnrollmentToken) > 2048 {
 			return nil, BadRequestErr("Enrollment expired. Start sign-in again.")
@@ -152,6 +165,7 @@ func (s *AuthDomainService) VerifyPortalAuthenticator(ctx context.Context, userI
 			return nil, BadRequestErr("Enrollment expired. Start sign-in again.")
 		}
 		secret = enrollment.Secret
+		contactChallenge = enrollment.Challenge
 	} else {
 		secret, err = a.box.Open(nil, nil, sealed, credentialAAD)
 		if err != nil {
@@ -164,6 +178,14 @@ func (s *AuthDomainService) VerifyPortalAuthenticator(ctx context.Context, userI
 		return nil, UnauthorizedErr("Invalid or expired authenticator code")
 	}
 	if sealed == nil {
+		if contactChallenge != "" {
+			if in.MFAChallenge != contactChallenge {
+				return nil, BadRequestErr("Enter the verification code sent to your account contact")
+			}
+			if _, err := s.PortalChallenge(ctx, userID, email, phone, deviceID, contactChallenge, in.MFACode); err != nil {
+				return nil, err
+			}
+		}
 		ok, err = a.store.EnrollPortalAuthenticator(ctx, userID, a.box.Seal(nil, nil, secret, credentialAAD), counter)
 	} else {
 		ok, err = a.store.ConsumePortalAuthenticatorCounter(ctx, userID, counter)

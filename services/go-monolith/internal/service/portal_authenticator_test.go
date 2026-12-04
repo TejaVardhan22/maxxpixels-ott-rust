@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base32"
 	"encoding/base64"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -87,5 +89,57 @@ func TestPortalAuthenticatorEnrollmentBindingAndReplay(t *testing.T) {
 	svc.portalAuthenticator.limit = allowPortalAuthenticatorAttempts(false)
 	if _, err = svc.VerifyPortalAuthenticator(ctx, userID, email, phone, device, hash, confirm); err == nil {
 		t.Fatal("authenticator attempt was allowed after rate limit")
+	}
+}
+
+func TestPortalAuthenticatorQRBeforeContactVerification(t *testing.T) {
+	const userID, email, device, hash = 19, "admin@example.com", "device-one", "password-hash"
+	const challenge, contactCode = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "437210"
+	ctx := context.Background()
+	store := &memoryPortalAuthenticator{}
+	contactKey := portalChallengeKey(userID, email, device, challenge)
+	otps := testLoginOTPs{contactKey: contactCode}
+	svc := &AuthDomainService{otpStore: otps}
+	svc.ConfigurePortalAuthenticator(store, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32)))
+	svc.portalAuthenticator.limit = allowPortalAuthenticatorAttempts(true)
+
+	now := time.Now()
+	aad := fmt.Appendf(nil, "portal-totp:enroll:%d:%q:%q:%q:%q", userID, email, "", device, hash)
+	step, err := svc.portalAuthenticator.newEnrollment(email, challenge, aad, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if step.Stage != "contact" || step.Challenge != challenge || !strings.HasPrefix(step.AuthenticatorURI, "otpauth://totp/") {
+		t.Fatal("first-time setup did not return the QR data with the contact challenge")
+	}
+	if store.secret != nil || otps[contactKey] != contactCode {
+		t.Fatal("issuing the QR completed or consumed a pending verification")
+	}
+	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(step.ManualKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := authenticatorCode(secret, now.Unix()/30)
+	confirm := PortalAuthenticatorRequest{EnrollmentToken: step.EnrollmentToken, AuthenticatorCode: code}
+	if _, err := svc.VerifyPortalAuthenticator(ctx, userID, email, "", device, hash, confirm); err == nil || store.secret != nil {
+		t.Fatal("authenticator code alone enrolled the account")
+	}
+
+	confirm.MFAChallenge, confirm.MFACode = "ABCDEFGHIJKLMNOPQRSTUVWXY2", contactCode
+	if _, err := svc.VerifyPortalAuthenticator(ctx, userID, email, "", device, hash, confirm); err == nil || store.secret != nil {
+		t.Fatal("another contact challenge was accepted")
+	}
+	confirm.MFAChallenge = challenge
+	confirm.AuthenticatorCode = "00000x"
+	if _, err := svc.VerifyPortalAuthenticator(ctx, userID, email, "", device, hash, confirm); err == nil || otps[contactKey] != contactCode {
+		t.Fatal("an incorrect authenticator code consumed the contact verification")
+	}
+
+	confirm.AuthenticatorCode = code
+	if step, err := svc.VerifyPortalAuthenticator(ctx, userID, email, "", device, hash, confirm); err != nil || step != nil || len(store.secret) == 0 {
+		t.Fatalf("enrollment with both codes failed: %v", err)
+	}
+	if _, ok := otps[contactKey]; ok {
+		t.Fatal("the contact code was still usable after enrollment")
 	}
 }

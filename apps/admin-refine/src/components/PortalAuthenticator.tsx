@@ -11,27 +11,34 @@ interface AuthenticatorStep {
 
 export function usePortalAuthenticator() {
   const [step, setStep] = useState<AuthenticatorStep>();
-  const [code, setCode] = useState("");
-  const challenge = step?.mfaStage === "contact"
-    ? { mfaChallenge: step.mfaChallenge, mfaCode: code }
-    : { authenticatorCode: code, enrollmentToken: step?.enrollmentToken };
+  const [contactCode, setContactCode] = useState("");
+  const [authenticatorCode, setAuthenticatorCode] = useState("");
+  const needsContact = step?.mfaStage === "contact";
+  const needsAuthenticator = Boolean(step && (!needsContact || step.authenticatorUri));
+  const challenge = {
+    mfaChallenge: needsContact ? step.mfaChallenge : undefined,
+    mfaCode: needsContact ? contactCode : undefined,
+    authenticatorCode: needsAuthenticator ? authenticatorCode : undefined,
+    enrollmentToken: step?.enrollmentToken,
+  };
 
   return {
     challenge,
     active: Boolean(step),
-    ready: !step || code.length === 6,
+    ready: (!needsContact || contactCode.length === 6) && (!needsAuthenticator || authenticatorCode.length === 6),
     advance(data: AuthenticatorStep & { mfaRequired?: boolean }) {
       if (!data?.mfaRequired) return false;
       setStep(data);
-      setCode("");
+      setContactCode("");
+      setAuthenticatorCode("");
       return true;
     },
     field: step && (
       <div style={{ marginBottom: 16 }}>
-        {step.mfaStage === "enroll" && step.authenticatorUri && (
+        {step.authenticatorUri && (
           <div style={{ marginBottom: 12 }}>
             <Typography.Title level={5}>Set up Google Authenticator</Typography.Title>
-            <Typography.Paragraph>In Google Authenticator, tap + and choose Scan a QR code. Scan this code, then enter the six-digit code below.</Typography.Paragraph>
+            <Typography.Paragraph>In Google Authenticator, tap +, choose Scan a QR code, and scan the code below.</Typography.Paragraph>
             <QRCode
               value={step.authenticatorUri}
               type="svg"
@@ -46,11 +53,22 @@ export function usePortalAuthenticator() {
             )}
           </div>
         )}
-        {step.mfaStage === "contact" && <Typography.Paragraph>Enter the verification code sent to your account contact to see your Google Authenticator setup QR code.</Typography.Paragraph>}
-        {step.mfaStage === "authenticator" && <Typography.Paragraph>Enter the current code from Google Authenticator.</Typography.Paragraph>}
-        <Input aria-label="Sign-in code" placeholder="Six-digit sign-in code" value={code}
-          onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} maxLength={6} inputMode="numeric" autoComplete="one-time-code" />
-        <Button type="link" htmlType="button" onClick={() => { setStep(undefined); setCode(""); }}>
+        {needsContact && (
+          <div style={{ marginBottom: 12 }}>
+            <label htmlFor="portal-contact-code">Code sent to your email or phone</label>
+            <Input id="portal-contact-code" placeholder="Six-digit verification code" value={contactCode}
+              onChange={(e) => setContactCode(e.target.value.replace(/\D/g, ""))} maxLength={6} inputMode="numeric" autoComplete="one-time-code" />
+          </div>
+        )}
+        {needsAuthenticator && (
+          <div>
+            <label htmlFor="portal-authenticator-code">Code from Google Authenticator</label>
+            <Input id="portal-authenticator-code" placeholder="Six-digit authenticator code" value={authenticatorCode}
+              onChange={(e) => setAuthenticatorCode(e.target.value.replace(/\D/g, ""))} maxLength={6} inputMode="numeric"
+              autoComplete={needsContact ? "off" : "one-time-code"} />
+          </div>
+        )}
+        <Button type="link" htmlType="button" onClick={() => { setStep(undefined); setContactCode(""); setAuthenticatorCode(""); }}>
           Start sign-in again
         </Button>
       </div>
