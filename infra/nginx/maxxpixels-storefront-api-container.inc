@@ -1,6 +1,6 @@
 # Include in the storefront server block when Nginx shares the OTT Docker bridge.
-# Keep media and Games routes more specific, and place this before broader regex locations.
-location ~ ^/api(/|$) {
+# Keep the existing routing for Games and playback media, and place this before broader regex locations.
+location ~ ^/api/v1/(?!games(?:/|$)|playback/media(?:/|$)) {
     resolver 127.0.0.11 valid=10s ipv6=off;
     set $maxx_storefront_api http://maxx-monolith:8081;
     proxy_pass $maxx_storefront_api;

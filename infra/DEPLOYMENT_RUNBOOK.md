@@ -115,6 +115,8 @@ The Go API checks that a browser's `Origin` matches the request `Host` before is
 
 #### Nginx in Docker
 
+For the VPS with `maxxpixels-nginx` and the mounted `/opt/maxxpixels-nginx/conf.d/maxxpixels.conf` storefront vhost, run `sudo bash scripts/apply-storefront-browser-login.sh` from the checkout. The installer checks that Nginx can reach Go, backs up the vhost, validates the config, and reloads Nginx. It expects the storefront to have no custom API location. The Games and playback media requests continue through their existing routes.
+
 Find the container that serves the public storefront, then substitute its name for `nginx` below. Inspect both containers to find their networks and the Nginx config mount.
 
 ```bash
