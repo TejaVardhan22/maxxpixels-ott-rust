@@ -109,10 +109,11 @@ func NewService(db *gorm.DB, cfg Config) *Service {
 	if ottRate <= 0 {
 		ottRate = 16
 	}
+	pffTimeout := time.Duration(getEnvInt("PFF_REQUEST_TIMEOUT_SECONDS", 30)) * time.Second
 	return &Service{
 		DB: db,
 		HTTP: &http.Client{
-			Timeout:       5 * time.Second,
+			Timeout:       pffTimeout,
 			Transport:     transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},

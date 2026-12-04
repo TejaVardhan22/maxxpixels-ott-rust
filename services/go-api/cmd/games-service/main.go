@@ -78,6 +78,9 @@ func main() {
 		}
 	}()
 
+	// Background worker: retry pending PFF wallet grants every 2 minutes
+	go svc.StartPFFRetryWorker(context.Background())
+
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop

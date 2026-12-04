@@ -490,7 +490,18 @@ func (s *Service) grantPFFCoins(ctx context.Context, userID string, amount int64
 }
 
 func (s *Service) flushPendingPFFGrants(ctx context.Context, playerID, gamerID string) {
-	rows, err := queryJSONRows(ctx, s.DB, "SELECT row_to_json(r) AS row FROM recharges r WHERE r.player_id = ?::uuid AND r.status = 'PENDING_PFF_SYNC' ORDER BY r.id LIMIT 1", playerID)
+	rows, err := queryJSONRows(ctx, s.DB, `
+		SELECT row_to_json(r) AS row
+		FROM recharges r
+		WHERE r.player_id = ?::uuid
+		  AND r.status = 'PENDING_PFF_SYNC'
+		  AND COALESCE((r.payload->>'pffRetryCount')::int, 0) < 5
+		  AND (
+		        NULLIF(r.payload->>'pffLastRetryAt', '') IS NULL
+		     OR NULLIF(r.payload->>'pffLastRetryAt', '')::timestamptz < now() - interval '5 minutes'
+		      )
+		ORDER BY r.id ASC
+	`, playerID)
 	if err != nil || len(rows) == 0 {
 		return
 	}
@@ -500,16 +511,67 @@ func (s *Service) flushPendingPFFGrants(ctx context.Context, playerID, gamerID s
 		if ref == "" || coins <= 0 {
 			continue
 		}
+		retryCount, _ := probeInt64(r, "pffRetryCount")
 		pff, err := s.grantPFFCoins(ctx, gamerID, coins, "purchase_"+ref, ref)
 		if err != nil {
-			slog.Warn("PFF pending grant retry failed", "ref", ref, "err", err)
-			return
+			payload := map[string]any{
+				"pffGrantError":    err.Error(),
+				"pffRetryCount":    retryCount + 1,
+				"pffLastRetryAt":   time.Now().UTC(),
+				"pffLastRetryError": err.Error(),
+			}
+			_ = s.DB.WithContext(ctx).Exec(
+				"UPDATE recharges SET payload = payload || ?::jsonb WHERE reference = ?",
+				mustJSON(payload), ref,
+			).Error
+			slog.Warn("PFF pending grant retry failed — will retry later", "ref", ref, "retryCount", retryCount+1, "err", err)
+			continue
 		}
 		_ = s.DB.WithContext(ctx).Exec(
 			"UPDATE recharges SET status = 'SYNCED', payload = payload || ?::jsonb WHERE reference = ?",
-			mustJSON(map[string]any{"pffGrant": pff, "pffGrantRetried": true}), ref,
+			mustJSON(map[string]any{"pffGrant": pff, "pffGrantRetried": true, "pffRetryCount": retryCount + 1}), ref,
 		).Error
-		slog.Info("PFF pending grant retried OK", "ref", ref, "coins", coins)
+		slog.Info("PFF pending grant retried OK", "ref", ref, "coins", coins, "retryCount", retryCount+1)
+	}
+}
+
+// StartPFFRetryWorker launches a background loop that periodically retries
+// all PENDING_PFF_SYNC recharges across every player. It runs until ctx is cancelled.
+func (s *Service) StartPFFRetryWorker(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.retryAllPendingPFFGrants(ctx)
+		}
+	}
+}
+
+func (s *Service) retryAllPendingPFFGrants(ctx context.Context) {
+	rows, err := queryJSONRows(ctx, s.DB, `
+		SELECT DISTINCT r.player_id AS player_id, p.gamer_uid AS gamer_id
+		FROM recharges r
+		JOIN players p ON p.id = r.player_id
+		WHERE r.status = 'PENDING_PFF_SYNC'
+		  AND COALESCE((r.payload->>'pffRetryCount')::int, 0) < 5
+		  AND (
+		        NULLIF(r.payload->>'pffLastRetryAt', '') IS NULL
+		     OR NULLIF(r.payload->>'pffLastRetryAt', '')::timestamptz < now() - interval '5 minutes'
+		      )
+	`)
+	if err != nil || len(rows) == 0 {
+		return
+	}
+	for _, r := range rows {
+		playerID := probeStr(r, "player_id")
+		gamerID := probeStr(r, "gamer_id")
+		if playerID == "" || gamerID == "" {
+			continue
+		}
+		s.flushPendingPFFGrants(ctx, playerID, gamerID)
 	}
 }
 
@@ -524,7 +586,7 @@ func (s *Service) recordPFFGrantOutcome(ctx context.Context, reference string, p
 	slog.Warn("PFF wallet grant failed — flagged PENDING_PFF_SYNC", "ref", reference, "err", err)
 	_ = s.DB.WithContext(ctx).Exec(
 		"UPDATE recharges SET status = 'PENDING_PFF_SYNC', payload = payload || ?::jsonb WHERE reference = ?",
-		mustJSON(map[string]any{"pffGrantError": err.Error()}), reference,
+		mustJSON(map[string]any{"pffGrantError": err.Error(), "pffRetryCount": 1, "pffFirstFailedAt": time.Now().UTC()}), reference,
 	).Error
 }
 
