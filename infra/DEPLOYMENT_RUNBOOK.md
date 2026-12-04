@@ -109,6 +109,38 @@ The script enables TLS in the container, keeps the certificate with the database
 
 ## 4. Verify the deployment
 
+### Storefront browser login
+
+The Go API checks that a browser's `Origin` matches the request `Host` before issuing session cookies or accepting cookie-authenticated writes. The storefront HTTPS virtual hosts for `maxxpixels.com` and `www.maxxpixels.com` must forward `/api/` straight to `127.0.0.1:8081` with `proxy_set_header Host $http_host;`. A Next.js external rewrite substitutes the backend host, which causes `Cross-origin browser login` on the storefront.
+
+In the VPS checkout, install the storefront API location if the active site config currently sends its general API traffic to Next.js through the default `/` location.
+
+```bash
+sudo install -D -m 0644 infra/nginx/maxxpixels-storefront-api.inc /etc/nginx/snippets/maxxpixels-storefront-api.conf
+```
+
+Add the following line inside the active storefront `server` block that handles requests for these domains, after the existing Games and playback locations and before broader regex locations. If there is already a general `/api/` location, set its `proxy_pass` to `http://127.0.0.1:8081` and its `Host` header to `$http_host` there. Keep the existing certificate, specialized locations, and other proxy settings. With a custom `API_PORT`, use the configured host port in the upstream.
+
+```nginx
+include /etc/nginx/snippets/maxxpixels-storefront-api.conf;
+```
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+Check both domains with an empty OTP payload. The expected response is HTTP `400` with `Phone number and OTP are required`, which confirms the request reached OTP validation. This check sends no SMS and creates no session.
+
+```bash
+for host in maxxpixels.com www.maxxpixels.com; do
+  curl -sS --max-time 15 -w "\n$host HTTP %{http_code}\n" \
+    -H "Origin: https://$host" -H 'Content-Type: application/json' \
+    --data '{"browserSession":true}' "https://$host/api/v1/auth/verify-otp"
+done
+```
+
+### Services and end-to-end flows
+
 ```bash
 docker compose ps
 make health
