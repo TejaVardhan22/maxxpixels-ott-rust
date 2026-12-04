@@ -14,7 +14,7 @@ Deploy from `codex/deploy-prep`. This runbook uses the VPS checkout at `/opt/max
 | PostgreSQL and Redis | The production Go API requires PostgreSQL TLS and a non-superuser login. The recovery script configures the actual PostgreSQL container while preserving the existing OTT database and its data. Redis requires a password, and the GlitchTip services use it when they share that Redis instance. |
 | Sensitive records and backups | With a field keyring configured, the Go API encrypts supported Producer KYC and bank fields and Marketing Agent identity fields. Portal authenticator seeds are encrypted, with optional RLS on their table. Portable PostgreSQL backups use isolated staging and produce an encrypted archive with a signed manifest for private Bunny Storage. |
 | Go Games and OTT | Games uses its own database and resource limits. The Monolith proxies Games requests, and Go Games limits calls back into OTT. The mobile app opens a signed PlayforFun URL and reads the wallet ID and balance from the Go Games response. |
-| Coin recharge | After Razorpay verification, Go Games commits the recharge and its pending PlayforFun grant together. It sends the same gamer ID as the launch URL. The retry worker uses the original idempotency key and a separate request timeout, so a slow provider can recover after checkout returns. |
+| Coin recharge | After Razorpay verification, Go Games commits the recharge and its pending PlayforFun grant together. Checkout returns after the local commit. The worker starts delivery with the launch gamer ID and original idempotency key, using a 30-second timeout by default. |
 | Web and background work | CMS HTML rendering and protected playback were hardened. The Monolith uses bounded Go workers for background work previously wired through Kafka. |
 
 The two production login errors and their fixes are recorded below. The complete release diff is available on [GitHub](https://github.com/TejaVardhan22/maxxpixels-ott-rust/compare/98d7072...codex/deploy-prep).
@@ -110,7 +110,7 @@ Inspect recent container logs or search for an API error reference.
 docker logs --tail 50 maxx-monolith
 docker logs --tail 50 maxx-games
 docker logs maxx-monolith 2>&1 | grep -F 'ERR-C3368C'
-docker logs --since 30m maxx-games 2>&1 | grep -E 'Coin recharge settled|PFF coins/grant|PENDING_PFF_SYNC'
+docker logs --since 30m maxx-games 2>&1 | grep -E 'Coin recharge settled|PFF coin grant attempt|PFF coins/grant|PENDING_PFF_SYNC'
 ```
 
 Docker keeps up to five 10 MB log files per core container. For a failed PlayforFun grant, the Games log includes its HTTP status and response when one was received. The local recharge can succeed while the provider grant is pending.

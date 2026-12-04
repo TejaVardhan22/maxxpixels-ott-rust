@@ -99,6 +99,7 @@ type Service struct {
 	healthSlots     chan struct{}
 	playerSync      singleflight.Group
 	pffRetryTimeout time.Duration
+	pffGrantWake    chan struct{}
 }
 
 func NewService(db *gorm.DB, cfg Config) *Service {
@@ -125,6 +126,7 @@ func NewService(db *gorm.DB, cfg Config) *Service {
 		ottBudget:       requestBudget{perSecond: float64(min(ottRate, 200)), burst: float64(cap(ottSlots))},
 		healthSlots:     slots(1, 1, 1),
 		pffRetryTimeout: time.Duration(min(max(getEnvInt("PFF_REQUEST_TIMEOUT_SECONDS", 30), 5), 60)) * time.Second,
+		pffGrantWake:    make(chan struct{}, 1),
 	}
 }
 
