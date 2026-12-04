@@ -88,16 +88,17 @@ type UserDetails struct {
 }
 
 type Service struct {
-	DB            *gorm.DB
-	HTTP          *http.Client
-	Config        Config
-	Tokens        *auth.TokenManager
-	playerSlots   chan struct{}
-	callbackSlots chan struct{}
-	ottSlots      chan struct{}
-	ottBudget     requestBudget
-	healthSlots   chan struct{}
-	playerSync    singleflight.Group
+	DB              *gorm.DB
+	HTTP            *http.Client
+	Config          Config
+	Tokens          *auth.TokenManager
+	playerSlots     chan struct{}
+	callbackSlots   chan struct{}
+	ottSlots        chan struct{}
+	ottBudget       requestBudget
+	healthSlots     chan struct{}
+	playerSync      singleflight.Group
+	pffRetryTimeout time.Duration
 }
 
 func NewService(db *gorm.DB, cfg Config) *Service {
@@ -109,21 +110,21 @@ func NewService(db *gorm.DB, cfg Config) *Service {
 	if ottRate <= 0 {
 		ottRate = 16
 	}
-	pffTimeout := time.Duration(getEnvInt("PFF_REQUEST_TIMEOUT_SECONDS", 30)) * time.Second
 	return &Service{
 		DB: db,
 		HTTP: &http.Client{
-			Timeout:       pffTimeout,
+			Timeout:       5 * time.Second,
 			Transport:     transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		Config:        cfg,
-		Tokens:        auth.NewTokenManager(cfg.JWTSecret, 24*time.Hour, 30*24*time.Hour),
-		playerSlots:   slots(cfg.PlayerConcurrency, 24, 128),
-		callbackSlots: slots(cfg.CallbackConcurrency, 8, 16),
-		ottSlots:      ottSlots,
-		ottBudget:     requestBudget{perSecond: float64(min(ottRate, 200)), burst: float64(cap(ottSlots))},
-		healthSlots:   slots(1, 1, 1),
+		Config:          cfg,
+		Tokens:          auth.NewTokenManager(cfg.JWTSecret, 24*time.Hour, 30*24*time.Hour),
+		playerSlots:     slots(cfg.PlayerConcurrency, 24, 128),
+		callbackSlots:   slots(cfg.CallbackConcurrency, 8, 16),
+		ottSlots:        ottSlots,
+		ottBudget:       requestBudget{perSecond: float64(min(ottRate, 200)), burst: float64(cap(ottSlots))},
+		healthSlots:     slots(1, 1, 1),
+		pffRetryTimeout: time.Duration(min(max(getEnvInt("PFF_REQUEST_TIMEOUT_SECONDS", 30), 5), 60)) * time.Second,
 	}
 }
 

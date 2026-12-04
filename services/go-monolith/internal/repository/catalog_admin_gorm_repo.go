@@ -997,6 +997,20 @@ func (r *catalogAdminGormRepo) CreateTableRow(ctx context.Context, table string,
 	}
 	body["updated_at"] = now
 	clean := r.schema.FilterColumns(table, body)
+	if table == "sections" && r.schema.TableColumns(table)["page_id"] && ToInt64(clean["page_id"]) <= 0 {
+		var pageID int64
+		if err := r.db.WithContext(ctx).Table("pages").Select("id").
+			Order("CASE WHEN LOWER(slug) = 'home' THEN 0 ELSE 1 END, id ASC").
+			Limit(1).Scan(&pageID).Error; err != nil {
+			return nil, fmt.Errorf("resolve home page for section: %w", err)
+		}
+		if pageID > 0 {
+			clean["page_id"] = pageID
+		} else {
+			// Fresh schemas with a page_id default can still create their first section.
+			delete(clean, "page_id")
+		}
+	}
 	if err := r.db.WithContext(ctx).Table(table).Create(clean).Error; err != nil {
 		return nil, err
 	}

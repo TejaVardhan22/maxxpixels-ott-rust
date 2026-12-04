@@ -453,7 +453,7 @@ func (s *Service) HandleCoinWebhook(ctx context.Context, rawBody, signature stri
 	return s.settleOrder(ctx, orderRow, paymentID, event)
 }
 
-func (s *Service) grantPFFCoins(ctx context.Context, userID string, amount int64, reason, idempotencyKey string) (any, error) {
+func (s *Service) grantPFFCoins(ctx context.Context, client *http.Client, userID string, amount int64, reason, idempotencyKey string) (any, error) {
 	if s.Config.PFFTenant == "" || s.Config.PFFSecret == "" {
 		return nil, errInternal("PFF coins/grant not configured: set PLAYFORFUN_TENANT_ID / PLAYFORFUN_SECRET on the games service")
 	}
@@ -473,7 +473,7 @@ func (s *Service) grantPFFCoins(ctx context.Context, userID string, amount int64
 		req.Header.Set("Idempotency-Key", idempotencyKey)
 	}
 
-	resp, err := s.HTTP.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, errInternal("Failed reaching PlayforFun coins/grant: " + err.Error())
 	}
@@ -485,109 +485,102 @@ func (s *Service) grantPFFCoins(ctx context.Context, userID string, amount int64
 		slog.Warn("PFF coins/grant failed", "status", resp.StatusCode, "userId", userID, "amount", amount, "body", respBody)
 		return nil, errInternal(fmt.Sprintf("PlayforFun coins/grant rejected (HTTP %d)", resp.StatusCode))
 	}
-	slog.Info("PFF coins/grant OK", "userId", userID, "amount", amount, "reason", reason)
+	slog.Info("PFF coins/grant OK", "status", resp.StatusCode, "userId", userID, "amount", amount, "reason", reason)
 	return respBody, nil
 }
 
-func (s *Service) flushPendingPFFGrants(ctx context.Context, playerID, gamerID string) {
-	rows, err := queryJSONRows(ctx, s.DB, `
-		SELECT row_to_json(r) AS row
-		FROM recharges r
-		WHERE r.player_id = ?::uuid
-		  AND r.status = 'PENDING_PFF_SYNC'
-		  AND COALESCE((r.payload->>'pffRetryCount')::int, 0) < 5
-		  AND (
-		        NULLIF(r.payload->>'pffLastRetryAt', '') IS NULL
-		     OR NULLIF(r.payload->>'pffLastRetryAt', '')::timestamptz < now() - interval '5 minutes'
-		      )
-		ORDER BY r.id ASC
-	`, playerID)
-	if err != nil || len(rows) == 0 {
+// StartPFFRetryWorker retries committed grants without keeping a checkout request open.
+func (s *Service) StartPFFRetryWorker(ctx context.Context) {
+	if s.Config.PFFTenant == "" || s.Config.PFFSecret == "" {
 		return
 	}
-	for _, r := range rows {
-		ref := probeStr(r, "reference")
-		coins, _ := probeInt64(r, "coins")
-		if ref == "" || coins <= 0 {
-			continue
-		}
-		retryCount, _ := probeInt64(r, "pffRetryCount")
-		pff, err := s.grantPFFCoins(ctx, gamerID, coins, "purchase_"+ref, ref)
-		if err != nil {
-			payload := map[string]any{
-				"pffGrantError":    err.Error(),
-				"pffRetryCount":    retryCount + 1,
-				"pffLastRetryAt":   time.Now().UTC(),
-				"pffLastRetryError": err.Error(),
-			}
-			_ = s.DB.WithContext(ctx).Exec(
-				"UPDATE recharges SET payload = payload || ?::jsonb WHERE reference = ?",
-				mustJSON(payload), ref,
-			).Error
-			slog.Warn("PFF pending grant retry failed — will retry later", "ref", ref, "retryCount", retryCount+1, "err", err)
-			continue
-		}
-		_ = s.DB.WithContext(ctx).Exec(
-			"UPDATE recharges SET status = 'SYNCED', payload = payload || ?::jsonb WHERE reference = ?",
-			mustJSON(map[string]any{"pffGrant": pff, "pffGrantRetried": true, "pffRetryCount": retryCount + 1}), ref,
-		).Error
-		slog.Info("PFF pending grant retried OK", "ref", ref, "coins", coins, "retryCount", retryCount+1)
-	}
-}
-
-// StartPFFRetryWorker launches a background loop that periodically retries
-// all PENDING_PFF_SYNC recharges across every player. It runs until ctx is cancelled.
-func (s *Service) StartPFFRetryWorker(ctx context.Context) {
+	client := *s.HTTP
+	client.Timeout = s.pffRetryTimeout
 	ticker := time.NewTicker(2 * time.Minute)
 	defer ticker.Stop()
-	for {
+	for ctx.Err() == nil {
+		s.retryPendingPFFGrants(ctx, &client)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.retryAllPendingPFFGrants(ctx)
 		}
 	}
 }
 
-func (s *Service) retryAllPendingPFFGrants(ctx context.Context) {
-	rows, err := queryJSONRows(ctx, s.DB, `
-		SELECT DISTINCT r.player_id AS player_id, p.gamer_uid AS gamer_id
-		FROM recharges r
-		JOIN players p ON p.id = r.player_id
-		WHERE r.status = 'PENDING_PFF_SYNC'
-		  AND COALESCE((r.payload->>'pffRetryCount')::int, 0) < 5
-		  AND (
-		        NULLIF(r.payload->>'pffLastRetryAt', '') IS NULL
-		     OR NULLIF(r.payload->>'pffLastRetryAt', '')::timestamptz < now() - interval '5 minutes'
-		      )
-	`)
-	if err != nil || len(rows) == 0 {
-		return
-	}
-	for _, r := range rows {
-		playerID := probeStr(r, "player_id")
-		gamerID := probeStr(r, "gamer_id")
-		if playerID == "" || gamerID == "" {
-			continue
+func (s *Service) retryPendingPFFGrants(ctx context.Context, client *http.Client) {
+	// Claim one grant at a time. The retry timestamp also releases the claim
+	// after five minutes if the process stops before recording the outcome.
+	const claim = `
+		WITH candidate AS (
+			SELECT r.id, p.gamer_uid
+			FROM recharges r
+			JOIN players p ON p.id = r.player_id
+			WHERE r.status = 'PENDING_PFF_SYNC'
+			  AND r.source IN ('RAZORPAY', 'SUBSCRIPTION')
+			  AND r.reference <> '' AND r.coins > 0 AND BTRIM(p.gamer_uid) <> ''
+			  AND COALESCE((r.payload->>'pffRetryCount')::int, 0) < 5
+			  AND COALESCE(NULLIF(r.payload->>'pffLastRetryAt', '')::timestamptz, '-infinity') < now() - interval '5 minutes'
+			ORDER BY r.id
+			LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+		), claimed AS (
+			UPDATE recharges r
+			SET payload = COALESCE(r.payload, '{}'::jsonb) || jsonb_build_object(
+				'pffRetryCount', COALESCE((r.payload->>'pffRetryCount')::int, 0) + 1,
+				'pffLastRetryAt', now()
+			)
+			FROM candidate c
+			WHERE c.id = r.id
+			RETURNING r.reference, r.source, r.coins, c.gamer_uid
+		)
+		SELECT row_to_json(claimed) FROM claimed
+	`
+	for range 8 {
+		dbCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		row, err := queryRowJSON(dbCtx, s.DB, claim)
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("PFF retry claim failed", "err", err)
+			}
+			return
 		}
-		s.flushPendingPFFGrants(ctx, playerID, gamerID)
+		if row == nil {
+			return
+		}
+		ref := probeStr(row, "reference")
+		coins, _ := probeInt64(row, "coins")
+		reason := "purchase_" + ref
+		if probeStr(row, "source") == "SUBSCRIPTION" {
+			reason = "monthly_subscription"
+		}
+		result, err := s.grantPFFCoins(ctx, client, probeStr(row, "gamer_uid"), coins, reason, ref)
+		s.recordPFFGrantOutcome(ctx, ref, result, err, true)
 	}
 }
 
-func (s *Service) recordPFFGrantOutcome(ctx context.Context, reference string, pff any, err error) {
-	if err == nil {
-		_ = s.DB.WithContext(ctx).Exec(
-			"UPDATE recharges SET status = 'SYNCED', payload = payload || ?::jsonb WHERE reference = ?",
-			mustJSON(map[string]any{"pffGrant": pff}), reference,
-		).Error
+func (s *Service) recordPFFGrantOutcome(ctx context.Context, reference string, result any, grantErr error, retry bool) {
+	status := "SYNCED"
+	payload := map[string]any{"pffGrant": result, "pffGrantRetried": retry}
+	if grantErr != nil {
+		status = "PENDING_PFF_SYNC"
+		payload = map[string]any{"pffGrantError": grantErr.Error()}
+	}
+
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if err := s.DB.WithContext(dbCtx).Exec(
+		"UPDATE recharges SET status = ?, payload = COALESCE(payload, '{}'::jsonb) || ?::jsonb WHERE reference = ? AND status = 'PENDING_PFF_SYNC'",
+		status, mustJSON(payload), reference,
+	).Error; err != nil {
+		slog.Warn("PFF grant outcome could not be saved", "ref", reference, "err", err)
 		return
 	}
-	slog.Warn("PFF wallet grant failed — flagged PENDING_PFF_SYNC", "ref", reference, "err", err)
-	_ = s.DB.WithContext(ctx).Exec(
-		"UPDATE recharges SET status = 'PENDING_PFF_SYNC', payload = payload || ?::jsonb WHERE reference = ?",
-		mustJSON(map[string]any{"pffGrantError": err.Error(), "pffRetryCount": 1, "pffFirstFailedAt": time.Now().UTC()}), reference,
-	).Error
+	if grantErr != nil {
+		slog.Warn("PFF wallet grant failed — PENDING_PFF_SYNC", "ref", reference, "retry", retry, "err", grantErr)
+	} else if retry {
+		slog.Info("PFF pending grant retried OK", "ref", reference)
+	}
 }
 
 func (s *Service) settleOrder(ctx context.Context, orderRow map[string]any, paymentID, via string) (map[string]any, error) {
@@ -630,7 +623,7 @@ func (s *Service) settleOrder(ctx context.Context, orderRow map[string]any, paym
 		}
 		if err := tx.Exec(`
 			INSERT INTO recharges (player_id, coins, money_inr, source, status, reference, payload)
-			VALUES (?::uuid, ?::bigint, ?::double precision, 'RAZORPAY', 'CREDITED', ?, ?::jsonb)
+			VALUES (?::uuid, ?::bigint, ?::double precision, 'RAZORPAY', 'PENDING_PFF_SYNC', ?, ?::jsonb || jsonb_build_object('pffLastRetryAt', now()))
 			ON CONFLICT (reference) DO NOTHING
 		`, playerID, coins, float64(amountPaise)/100.0, paymentID, mustJSON(orderRow)).Error; err != nil {
 			tx.Rollback()
@@ -659,11 +652,8 @@ func (s *Service) settleOrder(ctx context.Context, orderRow map[string]any, paym
 		if prow, err := queryRowJSON(ctx, s.DB, "SELECT row_to_json(p) AS row FROM players p WHERE p.id = ?::uuid", playerID); err == nil && prow != nil {
 			gamerID := probeStr(prow, "gamer_uid")
 			if gamerID != "" {
-				pff, pffErr := s.grantPFFCoins(ctx, gamerID, coins, "purchase_"+paymentID, paymentID)
-				s.recordPFFGrantOutcome(ctx, paymentID, pff, pffErr)
-				if pffErr == nil {
-					s.flushPendingPFFGrants(ctx, playerID, gamerID)
-				}
+				pff, pffErr := s.grantPFFCoins(ctx, s.HTTP, gamerID, coins, "purchase_"+paymentID, paymentID)
+				s.recordPFFGrantOutcome(ctx, paymentID, pff, pffErr, false)
 			}
 		}
 	}
@@ -735,7 +725,7 @@ func (s *Service) GrantSubscription(ctx context.Context, bearer string, req Subs
 		}
 		if err := tx.Exec(`
 			INSERT INTO recharges (player_id, coins, money_inr, source, status, reference, payload)
-			VALUES (?::uuid, ?::bigint, 0, 'SUBSCRIPTION', 'CREDITED', ?, ?::jsonb)
+			VALUES (?::uuid, ?::bigint, 0, 'SUBSCRIPTION', 'PENDING_PFF_SYNC', ?, ?::jsonb || jsonb_build_object('pffLastRetryAt', now()))
 			ON CONFLICT (reference) DO NOTHING
 		`, playerID, coins, reference, mustJSON(map[string]any{
 			"userId":         player.UserID,
@@ -813,7 +803,7 @@ func (s *Service) GrantSubscription(ctx context.Context, bearer string, req Subs
 	}
 	if err := tx.Exec(`
 		INSERT INTO recharges (player_id, coins, money_inr, source, status, reference, payload)
-		VALUES (?::uuid, ?::bigint, 0, 'SUBSCRIPTION', 'CREDITED', ?, ?::jsonb)
+		VALUES (?::uuid, ?::bigint, 0, 'SUBSCRIPTION', 'PENDING_PFF_SYNC', ?, ?::jsonb || jsonb_build_object('pffLastRetryAt', now()))
 		ON CONFLICT (reference) DO NOTHING
 	`, playerID, coins, reference, mustJSON(map[string]any{
 		"userId":  player.UserID,
@@ -846,8 +836,8 @@ func (s *Service) mirrorSubscriptionGrantToPFF(ctx context.Context, prow map[str
 	if gamerID == "" {
 		return
 	}
-	pff, err := s.grantPFFCoins(ctx, gamerID, coins, "monthly_subscription", reference)
-	s.recordPFFGrantOutcome(ctx, reference, pff, err)
+	pff, err := s.grantPFFCoins(ctx, s.HTTP, gamerID, coins, "monthly_subscription", reference)
+	s.recordPFFGrantOutcome(ctx, reference, pff, err, false)
 }
 
 // ---------------------------------------------------------------------------

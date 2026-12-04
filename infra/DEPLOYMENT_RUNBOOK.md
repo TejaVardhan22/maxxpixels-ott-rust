@@ -6,7 +6,7 @@ Deploy from `codex/deploy-prep`. This runbook uses the VPS checkout at `/opt/max
 
 | Area | Change and reason |
 | --- | --- |
-| Go API and Admin CMS | Section creation populates the required `sections.type` field. Outbox retries use the columns available in the deployed schema. These changes address `ERR-7054FB` and `ERR-26FE15`. |
+| Go API and Admin CMS | Section creation populates the required `sections.type` and resolves a missing `sections.page_id` to an existing page, preferring Home. Outbox retries use the columns available in the deployed schema. These changes address `ERR-7054FB`, `ERR-017BFA`, and `ERR-26FE15`. |
 | Admin and Producer access | The API scopes sessions to the portal selected at sign-in and checks the account's current roles on protected routes. First-time Admins enter their password, scan the Google Authenticator QR, and confirm with an authenticator code. Returning Admins enter their current authenticator code. |
 | Producer MFA | Producers whose policy requires MFA see a QR during first-time setup and confirm it with an SMS code sent by MSG91 to the registered Indian mobile number and a Google Authenticator code. Admins can set an individual Producer's policy to inherit, required, or disabled in the Producer record. |
 | Viewer sign-in and profile | Web and mobile phone sign-in use SMS OTP. A viewer changing their profile email verifies the new address by email before it is saved. |
@@ -14,7 +14,7 @@ Deploy from `codex/deploy-prep`. This runbook uses the VPS checkout at `/opt/max
 | PostgreSQL and Redis | The production Go API requires PostgreSQL TLS and a non-superuser login. The recovery script configures the actual PostgreSQL container while preserving the existing OTT database and its data. Redis requires a password, and the GlitchTip services use it when they share that Redis instance. |
 | Sensitive records and backups | With a field keyring configured, the Go API encrypts supported Producer KYC and bank fields and Marketing Agent identity fields. Portal authenticator seeds are encrypted, with optional RLS on their table. Portable PostgreSQL backups use isolated staging and produce an encrypted archive with a signed manifest for private Bunny Storage. |
 | Go Games and OTT | Games uses its own database and resource limits. The Monolith proxies Games requests, and Go Games limits calls back into OTT. The mobile app opens a signed PlayforFun URL and reads the wallet ID and balance from the Go Games response. |
-| Coin recharge | After Razorpay verification, Go Games commits the recharge and sends PlayforFun a grant using the same gamer ID as the launch URL. A provider failure can leave the local recharge in `PENDING_PFF_SYNC`, so check both the local payment and the provider result. |
+| Coin recharge | After Razorpay verification, Go Games commits the recharge and its pending PlayforFun grant together. It sends the same gamer ID as the launch URL. The retry worker uses the original idempotency key and a separate request timeout, so a slow provider can recover after checkout returns. |
 | Web and background work | CMS HTML rendering and protected playback were hardened. The Monolith uses bounded Go workers for background work previously wired through Kafka. |
 
 The two production login errors and their fixes are recorded below. The complete release diff is available on [GitHub](https://github.com/TejaVardhan22/maxxpixels-ott-rust/compare/98d7072...codex/deploy-prep).
