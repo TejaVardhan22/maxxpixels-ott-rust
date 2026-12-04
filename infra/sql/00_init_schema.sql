@@ -70,8 +70,10 @@ CREATE TABLE IF NOT EXISTS devices (
     fcm_token VARCHAR(1000),
     ip_address VARCHAR(100),
     is_active BOOLEAN DEFAULT TRUE,
+    revoked_at TIMESTAMPTZ,
     last_active_at TIMESTAMPTZ DEFAULT NOW(),
-    created_at TIMESTAMPTZ DEFAULT NOW()
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS plans (

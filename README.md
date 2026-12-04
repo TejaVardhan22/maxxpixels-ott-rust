@@ -111,6 +111,12 @@ If sign-in reports a missing `refresh_tokens.session_id` on an existing database
 docker exec -i -u postgres maxxpixels-postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d maxxpixels_ott < infra/sql/05_refresh_token_sessions.sql
 ```
 
+If a successful portal sign-in immediately returns to the login page and `devices.revoked_at` is missing, apply the device-session upgrade as the table owner.
+
+```bash
+docker exec -i -u postgres maxxpixels-postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d maxxpixels_ott < infra/sql/06_device_session_columns.sql
+```
+
 ### Everyday Commands
 
 | Command | What it does |
