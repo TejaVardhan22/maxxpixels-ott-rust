@@ -87,7 +87,8 @@ make env-check
 `.env.ott.example` and `.env.games.example` show templates for the two source files.
 
 Key settings to verify:
-- `DATABASE_URL` — use `host.docker.internal:5432` (URL-encode special characters in the password, e.g. `@` -> `%40`, `!` -> `%21`).
+- The production OTT database requires TLS and a non-superuser application role. Enable TLS on the host PostgreSQL server. Use `DB_SSLMODE=verify-full` with a server certificate that matches `DB_HOST`. For a private CA, put its certificate in `services/go-monolith/data/postgres-ca.crt` and set `PGSSLROOTCERT=/app/data/postgres-ca.crt`.
+- When `DB_HOST`, `DB_USER`, and `DB_NAME` are set, the Go Monolith uses those settings and `DB_SSLMODE`. Keep `DATABASE_URL` consistent with them, including `sslmode=verify-full`. URL-encode special characters in the URL password.
 - `GAMES_DATABASE_URL` — separate `maxxpixels_games` database on `host.docker.internal:5432`.
 - `JWT_SECRET` — shared between `api` and `games`; must be identical in `.env.ott` and `.env.games`.
 - Bunny.net, Razorpay, MSG91, PlayforFun, and `NEXT_PUBLIC_*` keys.
@@ -101,6 +102,8 @@ Key settings to verify:
 # or
 make deploy
 ```
+
+If the production API reports that `maxxpixels-postgres` refused TLS, run `bash scripts/recover-postgres-tls.sh` from the VPS checkout. It configures TLS on that database container, provisions a dedicated API login for the existing OTT database, and reuses the built images.
 
 ### Everyday Commands
 
