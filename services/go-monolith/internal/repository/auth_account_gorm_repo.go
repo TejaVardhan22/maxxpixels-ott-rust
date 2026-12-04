@@ -605,7 +605,7 @@ func (r *authAccountGormRepo) LogoutOtherDevices(ctx context.Context, userID int
 		q = q.Where("device_id <> ?", currentDeviceID)
 		psQ = psQ.Where("COALESCE(device_id,'') <> ?", currentDeviceID)
 	}
-	_ = psQ.Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error
+	_ = psQ.Updates(map[string]interface{}{"status": "STOPPED", "is_active": false}).Error
 	return q.Updates(map[string]interface{}{"is_active": false, "updated_at": now, "revoked_at": now}).Error
 }
 
@@ -613,7 +613,7 @@ func (r *authAccountGormRepo) RevokeUserDevice(ctx context.Context, userID int64
 	now := time.Now().UTC()
 	_ = r.db.WithContext(ctx).Table("playback_sessions").
 		Where("user_id=? AND device_id=? AND UPPER(COALESCE(status,''))='ACTIVE'", userID, deviceID).
-		Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error
+		Updates(map[string]interface{}{"status": "STOPPED", "is_active": false}).Error
 	return r.db.WithContext(ctx).Table("devices").Where("user_id=? AND device_id=?", userID, deviceID).Updates(map[string]interface{}{"is_active": false, "updated_at": now, "revoked_at": now}).Error
 }
 

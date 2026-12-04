@@ -694,7 +694,7 @@ func (r *GormPlaybackSessionRepository) Update(ctx context.Context, ps *models.P
 }
 func (r *GormPlaybackSessionRepository) Stop(ctx context.Context, sessionID string) error {
 	if err := r.dbFor(ctx).Model(&models.PlaybackSession{}).Where("session_id = ?", sessionID).
-		Updates(map[string]interface{}{"completed": true, "updated_at": time.Now()}).Error; err != nil {
+		Updates(map[string]interface{}{"completed": true}).Error; err != nil {
 		return fmt.Errorf("playback session stop: %w", err)
 	}
 	return nil

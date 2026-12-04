@@ -109,7 +109,7 @@ func (r *playbackGormRepo) ReservePlaybackSession(ctx context.Context, userID in
 		activeSessions := tx.Table("playback_sessions").Where("user_id = ? AND UPPER(COALESCE(status,'')) = 'ACTIVE' AND COALESCE(is_active, true)", userID)
 		if err := activeSessions.Session(&gorm.Session{}).
 			Where("COALESCE(last_heartbeat, last_heartbeat_at, started_at) < ?", now.Add(-3*time.Minute)).
-			Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error; err != nil {
+			Updates(map[string]interface{}{"status": "STOPPED", "is_active": false}).Error; err != nil {
 			return err
 		}
 		if maxStreams > 0 {
@@ -227,7 +227,7 @@ func (r *playbackGormRepo) DeactivateDevicePlaybackSessions(ctx context.Context,
 	}
 	return r.db.WithContext(ctx).Table("playback_sessions").
 		Where("user_id = ? AND device_id = ? AND UPPER(COALESCE(status,'')) = 'ACTIVE'", userID, strings.TrimSpace(deviceID)).
-		Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error
+		Updates(map[string]interface{}{"status": "STOPPED", "is_active": false}).Error
 }
 
 func (r *playbackGormRepo) GetPlaybackSessionMeta(ctx context.Context, sessionTok string) (userID int64, deviceID string, isActive bool) {
@@ -293,7 +293,6 @@ func (r *playbackGormRepo) UpsertWatchHistory(ctx context.Context, uid, pid, con
 		"completed":                completed,
 		"is_completed":             completed,
 		"last_watched_at":          now,
-		"updated_at":               now,
 	}
 	if durSecs > 0 {
 		row["duration_seconds"] = durSecs
