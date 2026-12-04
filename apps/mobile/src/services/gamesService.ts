@@ -2,6 +2,7 @@ import { ApiClient } from './apiClient';
 
 const playForFunOrigin = /^https:\/\/playforfun\.in(?=[/?#]|$)/i;
 const gamePath = /^\/play\/([a-z0-9]+(?:[-_][a-z0-9]+)*)$/;
+export const PLAYFORFUN_CATALOG_URL = 'https://playforfun.in/#games';
 
 export function isPlayForFunURL(url: string): boolean {
   return playForFunOrigin.test(url) && !/[\\\s]/.test(url);
@@ -14,6 +15,17 @@ export function parsePlayForFunLaunch(url: string): { game?: string } | null {
     if (pathname === '/arena') return {};
     const slug = gamePath.exec(pathname)?.[1];
     return slug && slug.length <= 80 ? { game: slug } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function playForFunCatalogNavigation(url: string): { type: 'catalog' } | { type: 'game'; game: string } | null {
+  if (!isPlayForFunURL(url)) return null;
+  const launch = parsePlayForFunLaunch(url);
+  if (launch?.game) return { type: 'game', game: launch.game };
+  try {
+    return new URL(url).pathname === '/' ? { type: 'catalog' } : null;
   } catch {
     return null;
   }
