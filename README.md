@@ -105,6 +105,12 @@ make deploy
 
 If the production API reports that `maxxpixels-postgres` refused TLS, run `bash scripts/recover-postgres-tls.sh` from the VPS checkout. It configures TLS on that database container, provisions a dedicated API login for the existing OTT database, and reuses the built images.
 
+If sign-in reports a missing `refresh_tokens.session_id` on an existing database, apply the refresh-token upgrade as the table owner. The API uses its restricted runtime role for sign-in after this migration.
+
+```bash
+docker exec -i -u postgres maxxpixels-postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d maxxpixels_ott < infra/sql/05_refresh_token_sessions.sql
+```
+
 ### Everyday Commands
 
 | Command | What it does |
