@@ -120,6 +120,8 @@ export interface CatalogItem {
   slug?: string;
   typeId: number;
   videoType: number;
+  contentTypeId?: number;
+  contentType?: string;
   subVideoType?: number;
   name: string;
   thumbnail?: string;
@@ -256,7 +258,10 @@ export function parseCatalogItem(json: any): CatalogItem {
     json.trailer_url;
 
   let parsedTypeId = parseInt(String(json.type_id || json.typeId || 0), 10);
-  const ctUpper = String(json.contentType || json.content_type || json.type || '').toUpperCase().trim();
+  const rawContentType = json.contentType ?? json.content_type ?? json.type;
+  const ctUpper = String(typeof rawContentType === 'object' && rawContentType
+    ? rawContentType.slug || rawContentType.code || rawContentType.name || ''
+    : rawContentType || '').toUpperCase().trim();
   if (ctUpper === 'MOVIE' || ctUpper === 'FILM') {
     parsedTypeId = 1;
   } else if (ctUpper === 'ALBUM' || ctUpper === 'SONG' || ctUpper === 'MUSIC' || ctUpper === 'MUSIC_VIDEO') {
@@ -269,7 +274,7 @@ export function parseCatalogItem(json: any): CatalogItem {
     parsedTypeId = 5;
   } else if (ctUpper === 'SERIES' || ctUpper === 'SHOW' || ctUpper === 'SHOWS') {
     parsedTypeId = 6;
-  } else if (ctUpper.includes('AI') || ctUpper === 'AI_MOVIE' || ctUpper === 'AI_SERIES' || ctUpper === 'AI_MICRODRAMA' || ctUpper === 'AI_MICRO_DRAMA' || ctUpper === 'AI_GENERATED') {
+  } else if (/^AI(?:[_\s-]|$)/.test(ctUpper)) {
     parsedTypeId = 7;
   } else if (!parsedTypeId || parsedTypeId === 0) {
     parsedTypeId = 1;
@@ -310,6 +315,8 @@ export function parseCatalogItem(json: any): CatalogItem {
     slug: rawSlug,
     typeId: parsedTypeId || 1,
     videoType: parsedVideoType,
+    contentTypeId: Number(json.contentTypeId ?? json.content_type_id ?? rawContentType?.id) || undefined,
+    contentType: ctUpper || undefined,
     subVideoType: json.sub_video_type || json.subVideoType ? parseInt(String(json.sub_video_type || json.subVideoType), 10) : undefined,
     name: json.name || json.title || '',
     thumbnail: AppConfig.normalizeMediaUrl(rawThumb, versionKey),
@@ -404,6 +411,15 @@ export function getBackgroundUrl(item: CatalogItem): string {
 export interface CatalogContentType {
   id: number;
   name: string;
+  slug: string;
+  displayOrder?: number;
+}
+
+export type HomeTypeId = number | `content-type:${number}`;
+
+export interface HomeBanner extends CatalogItem {
+  pageSlug: string;
+  displayOrder: number;
 }
 
 export interface CatalogCategory {
@@ -422,6 +438,9 @@ export interface CatalogLanguage {
 
 export interface HomeSection {
   landscape?: boolean;
+  square?: boolean;
+  sectionType?: string;
+  targetAudience?: string;
   id: number;
   videoType: number;
   title: string;

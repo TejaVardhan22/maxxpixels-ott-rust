@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { useAuth } from '../context/AuthContext';
 import { useAppDispatch, useAppSelector } from '../store';
 import {
   fetchHomeCatalog,
@@ -14,6 +15,7 @@ import {
 } from '../store/slices/engagementSlice';
 import {
   selectAiCinemaPool,
+  selectActiveHomeType,
   selectAvailableMainTypes,
   selectCatalogError,
   selectCatalogLoading,
@@ -22,6 +24,8 @@ import {
   selectFilteredContinueWatching,
   selectFilteredSections,
   selectHeroBanners,
+  selectHomeContentTypes,
+  selectHomeRails,
   selectHindiMovies,
   selectHindiPodcasts,
   selectHindiPool,
@@ -60,19 +64,24 @@ import {
   selectTeluguSongs,
   selectWatchlistMap,
 } from '../store/selectors/catalogSelectors';
-import { CatalogItem } from '../types';
+import { CatalogItem, HomeTypeId } from '../types';
 import { MAIN_TYPE_IDS, PortalPill } from '../constants/catalogConstants';
 
 export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initialLang?: string) {
   const dispatch = useAppDispatch();
+  const { user } = useAuth();
+  const isSubscriber = user?.isBuy === 1;
 
   // Redux Selectors
   const portalMode = useAppSelector(selectPortalMode);
   const selectedTypeId = useAppSelector(selectSelectedTypeId);
+  const activeHomeType = useAppSelector(selectActiveHomeType);
+  const homeContentTypes = useAppSelector(selectHomeContentTypes);
+  const homeRails = useAppSelector((state) => selectHomeRails(state, isSubscriber));
   const selectedIndianLanguage = useAppSelector(selectSelectedIndianLanguage);
   const languages = useAppSelector(selectLanguages);
-  const heroBanners = useAppSelector(selectHeroBanners);
-  const filteredSections = useAppSelector(selectFilteredSections);
+  const heroBanners = useAppSelector((state) => selectHeroBanners(state, isSubscriber));
+  const filteredSections = useAppSelector((state) => selectFilteredSections(state, isSubscriber));
   const filteredAllItems = useAppSelector(selectFilteredAllItems);
   const filteredContinueWatching = useAppSelector(selectFilteredContinueWatching);
   const availableMainTypes = useAppSelector(selectAvailableMainTypes);
@@ -126,10 +135,14 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
 
   // Initial & Portal Data Fetch
   useEffect(() => {
-    dispatch(fetchHomeCatalog({ typeId: selectedTypeId }));
+    dispatch(fetchHomeCatalog({}));
     dispatch(fetchWatchlist());
     dispatch(fetchContinueWatching());
-  }, [dispatch, selectedTypeId, portalMode]);
+  }, [dispatch, portalMode]);
+
+  useEffect(() => {
+    dispatch(setSelectedTypeIdAction(initialTypeId));
+  }, [dispatch, initialTypeId, initialLang]);
 
   // Handle external portal / language route changes
   const prevLangRef = useRef<string | undefined>(undefined);
@@ -140,15 +153,9 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
 
     if (raw === 'kannada' || raw === 'kn') {
       dispatch(setPortalModeAction('kannada'));
-      dispatch(fetchLanguageContentThunk('kannada'));
-    } else if (raw === 'all-indian' || raw === 'all_indian' || raw === 'all') {
+    } else if (['all-indian', 'all_indian', 'all', 'non-kannada'].includes(raw)) {
       dispatch(setPortalModeAction('all_indian'));
       dispatch(setSelectedIndianLanguageAction('all'));
-      // Preload major Indian languages for rich content rails
-      dispatch(fetchLanguageContentThunk('telugu'));
-      dispatch(fetchLanguageContentThunk('tamil'));
-      dispatch(fetchLanguageContentThunk('hindi'));
-      dispatch(fetchLanguageContentThunk('malayalam'));
     } else if (raw) {
       dispatch(setPortalModeAction('all_indian'));
       dispatch(setSelectedIndianLanguageAction(raw));
@@ -168,20 +175,20 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
     }
   }, [portalMode, dispatch]);
 
-  // Fallback to 'For You' if active type is not available in current portal/language
+  // Recover when the server removes a content type the viewer had selected.
   useEffect(() => {
     if (
+      !loading &&
       selectedTypeId !== MAIN_TYPE_IDS.ALL &&
-      availableMainTypes.length > 0 &&
-      !availableMainTypes.some((t) => t.id === selectedTypeId)
+      !homeContentTypes.some((t) => t.id === selectedTypeId)
     ) {
       dispatch(setSelectedTypeIdAction(MAIN_TYPE_IDS.ALL));
     }
-  }, [availableMainTypes, selectedTypeId, dispatch]);
+  }, [homeContentTypes, loading, selectedTypeId, dispatch]);
 
   // Actions
   const setSelectedTypeId = useCallback(
-    (typeId: number) => {
+    (typeId: HomeTypeId) => {
       dispatch(setSelectedTypeIdAction(typeId));
     },
     [dispatch]
@@ -227,22 +234,19 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
   );
 
   const onRefresh = useCallback(() => {
-    dispatch(fetchHomeCatalog({ typeId: selectedTypeId, isRefresh: true }));
+    dispatch(fetchHomeCatalog({ isRefresh: true }));
     dispatch(fetchWatchlist());
     dispatch(fetchContinueWatching());
     if (portalMode === 'kannada') {
-      dispatch(fetchLanguageContentThunk('kannada'));
+      dispatch(fetchLanguageContentThunk({ language: 'kannada', force: true }));
+    } else if (selectedIndianLanguage !== 'all') {
+      dispatch(fetchLanguageContentThunk({ language: selectedIndianLanguage, force: true }));
     } else {
-      if (selectedIndianLanguage !== 'all') {
-        dispatch(fetchLanguageContentThunk(selectedIndianLanguage));
-      } else {
-        dispatch(fetchLanguageContentThunk('telugu'));
-        dispatch(fetchLanguageContentThunk('tamil'));
-        dispatch(fetchLanguageContentThunk('hindi'));
-        dispatch(fetchLanguageContentThunk('malayalam'));
+      for (const language of ['telugu', 'tamil', 'hindi', 'malayalam']) {
+        dispatch(fetchLanguageContentThunk({ language, force: true }));
       }
     }
-  }, [selectedTypeId, portalMode, selectedIndianLanguage, dispatch]);
+  }, [portalMode, selectedIndianLanguage, dispatch]);
 
   const toggleWatchlist = useCallback(
     (item: CatalogItem) => {
@@ -258,16 +262,18 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
 
   // Active pill ID helper
   const activePillId =
-    selectedIndianLanguage !== 'all'
-      ? `lang_${selectedIndianLanguage}`
-      : selectedTypeId !== MAIN_TYPE_IDS.ALL
+    selectedTypeId !== MAIN_TYPE_IDS.ALL
       ? `type_${selectedTypeId}`
+      : portalMode === 'all_indian' && selectedIndianLanguage !== 'all'
+      ? `lang_${selectedIndianLanguage}`
       : 'all';
 
   return {
     portalMode,
     setPortalMode,
     selectedTypeId,
+    activeHomeType,
+    homeRails,
     setSelectedTypeId,
     selectedIndianLanguage,
     setSelectedIndianLanguage,

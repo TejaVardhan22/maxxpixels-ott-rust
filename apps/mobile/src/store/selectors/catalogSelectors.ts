@@ -5,7 +5,6 @@ import {
   INDIAN_LANGUAGES_EXCLUDING_KANNADA,
   MAIN_TYPES,
   MAIN_TYPE_IDS,
-  MainTypeItem,
   PortalPill,
 } from '../../constants/catalogConstants';
 import {
@@ -13,8 +12,13 @@ import {
   isKannadaCatalogItem,
   isNonKannadaCatalogItem,
   matchesIndianSubLanguage,
-  matchesMainType,
 } from '../../utils/contentUtils';
+import {
+  buildHomeContentTypes,
+  getHomeContentTypeId,
+  matchesHomeContentType,
+  normalizeContentType,
+} from '../../utils/homeContentTypes';
 
 // Base Selectors
 export const selectCatalogState = (state: RootState) => state.catalog;
@@ -23,6 +27,8 @@ export const selectEngagementState = (state: RootState) => state.engagement;
 export const selectPortalMode = (state: RootState) => state.catalog.portalMode;
 export const selectSelectedTypeId = (state: RootState) => state.catalog.selectedTypeId;
 export const selectSelectedIndianLanguage = (state: RootState) => state.catalog.selectedIndianLanguage;
+export const selectContentTypes = (state: RootState) => state.catalog.contentTypes;
+export const selectHomeContentTypes = createSelector([selectContentTypes], buildHomeContentTypes);
 export const selectBanners = (state: RootState) => state.catalog.banners;
 export const selectSections = (state: RootState) => state.catalog.sections;
 export const selectLatest = (state: RootState) => state.catalog.latest;
@@ -43,16 +49,16 @@ export const selectAllRawItems = createSelector(
     const langKey = portalMode === 'kannada' ? 'kannada' : (selectedIndianLanguage !== 'all' ? selectedIndianLanguage : '');
     const fetched = langKey ? (languageContent[langKey] || []) : [];
     const all = [
-      ...banners,
-      ...latest,
       ...sections.flatMap((s) => s.data),
+      ...latest,
       ...fetched,
       ...(portalMode === 'all_indian' ? Object.values(languageContent).flat() : []),
+      ...banners,
     ];
-    const unique = new Map<number | string, CatalogItem>();
+    const unique = new Map<string, CatalogItem>();
     all.forEach((item) => {
-      if (item && item.id !== undefined && !unique.has(item.id)) {
-        unique.set(item.id, item);
+      if (item?.id && !unique.has(String(item.id))) {
+        unique.set(String(item.id), item);
       }
     });
     return Array.from(unique.values());
@@ -224,29 +230,16 @@ export const selectMalayalamPodcasts = createSelector([selectMalayalamPool], (it
 
 // 7. Dynamic Main Types List (Hiding Empty Categories)
 export const selectAvailableMainTypes = createSelector(
-  [
-    selectMoviesPool,
-    selectPodcastsPool,
-    selectSongsPool,
-    selectSeriesPool,
-    selectMicroDramaPool,
-    selectShortsPool,
-    selectAiCinemaPool,
-    selectPortalItems,
-  ],
-  (movies, podcasts, songs, series, microDrama, shorts, aiCinema, portalItems): MainTypeItem[] => {
-    return MAIN_TYPES.filter((type) => {
-      if (type.id === MAIN_TYPE_IDS.ALL) return true;
-      if (type.id === MAIN_TYPE_IDS.MOVIES) return movies.length > 0;
-      if (type.id === MAIN_TYPE_IDS.PODCASTS) return podcasts.length > 0;
-      if (type.id === MAIN_TYPE_IDS.SONGS) return songs.length > 0;
-      if (type.id === MAIN_TYPE_IDS.SERIES) return series.length > 0;
-      if (type.id === MAIN_TYPE_IDS.MICRO_DRAMA) return microDrama.length > 0;
-      if (type.id === MAIN_TYPE_IDS.SHORTS) return shorts.length > 0;
-      if (type.id === MAIN_TYPE_IDS.AI_CINEMA) return aiCinema.length > 0;
-      return portalItems.some((item) => getItemMainType(item) === type.id);
-    });
+  [selectHomeContentTypes, selectPortalItems],
+  (types, portalItems) => {
+    const available = new Set(portalItems.map((item) => getHomeContentTypeId(item, types)));
+    return types.filter((type) => type.id === MAIN_TYPE_IDS.ALL || available.has(type.id));
   }
+);
+
+export const selectActiveHomeType = createSelector(
+  [selectHomeContentTypes, selectSelectedTypeId],
+  (types, selectedTypeId) => types.find((type) => type.id === selectedTypeId) ?? types[0]
 );
 
 // 8. Indian Languages Pills (Excludes Kannada)
@@ -330,127 +323,133 @@ export const selectPortalPills = createSelector(
   }
 );
 
-// 10. Filtered Items by Selected Main Type
+// Filter by backend taxonomy before using legacy type rules.
 export const selectFilteredAllItems = createSelector(
-  [selectPortalItems, selectSelectedTypeId],
-  (portalItems, selectedTypeId) => portalItems.filter((item) => matchesMainType(item, selectedTypeId))
+  [selectPortalItems, selectSelectedTypeId, selectHomeContentTypes],
+  (portalItems, selectedTypeId, types) => portalItems.filter((item) => matchesHomeContentType(item, selectedTypeId, types))
 );
 
-// 11. Filtered Continue Watching
 export const selectFilteredContinueWatching = createSelector(
-  [selectRawContinueWatching, selectPortalMode, selectSelectedIndianLanguage, selectLanguages, selectSelectedTypeId],
-  (continueWatching, portalMode, selectedIndianLanguage, languages, selectedTypeId) => {
+  [selectRawContinueWatching, selectPortalMode, selectSelectedIndianLanguage, selectLanguages, selectSelectedTypeId, selectHomeContentTypes],
+  (continueWatching, portalMode, selectedIndianLanguage, languages, selectedTypeId, types) => {
     const base = portalMode === 'kannada'
       ? continueWatching.filter(isKannadaCatalogItem)
       : continueWatching.filter(isNonKannadaCatalogItem).filter((i) => matchesIndianSubLanguage(i, selectedIndianLanguage, languages));
 
-    return base.filter((item) => matchesMainType(item, selectedTypeId));
+    return base.filter((item) => matchesHomeContentType(item, selectedTypeId, types));
   }
 );
 
-// 12. Hero Banners (Uses Admin-configured MOBILE/ALL Hero Banners first, falls back to latest catalog)
-export const selectHeroBanners = createSelector(
-  [selectBanners, selectPortalMode, selectSelectedIndianLanguage, selectLanguages, selectSelectedTypeId, selectFilteredAllItems],
-  (banners, portalMode, selectedIndianLanguage, languages, selectedTypeId, filteredAllItems): CatalogItem[] => {
-    const activeTypeSlug = (() => {
-      switch (selectedTypeId) {
-        case MAIN_TYPE_IDS.MOVIES: return 'movie';
-        case MAIN_TYPE_IDS.SONGS: return 'album';
-        case MAIN_TYPE_IDS.SHORTS: return 'short_film';
-        case MAIN_TYPE_IDS.MICRO_DRAMA: return 'microdrama';
-        case MAIN_TYPE_IDS.PODCASTS: return 'podcast';
-        case MAIN_TYPE_IDS.SERIES: return 'series';
-        default: return '';
-      }
-    })();
-
-    // 1. Filter Admin Hero Banners for MOBILE + current portal/pageSlug + type
-    const matchingBanners = banners
-      .filter((item: any) => {
-        if (!item) return false;
-        const plat = String(item.platform || item.placement || 'ALL').toUpperCase().trim();
-        if (plat && plat !== 'ALL' && plat !== 'MOBILE') return false;
-
-        const pageSlug = String(item.pageSlug || item.page_slug || 'all').toLowerCase().trim();
-        if (pageSlug && pageSlug !== 'all') {
-          if (pageSlug.includes(':')) {
-            const [slugLang, slugType] = pageSlug.split(':');
-            const langMatches =
-              slugLang === 'all' ||
-              (slugLang === 'kannada' && portalMode === 'kannada') ||
-              ((slugLang === 'all-indian' || slugLang === 'all_indian') && portalMode !== 'kannada');
-            const typeMatches =
-              !slugType || slugType === 'all'
-                ? selectedTypeId === MAIN_TYPE_IDS.ALL
-                : activeTypeSlug !== '' && slugType === activeTypeSlug;
-            return langMatches && typeMatches;
-          }
-          if (pageSlug === 'kannada') return portalMode === 'kannada' && selectedTypeId === MAIN_TYPE_IDS.ALL;
-          if (pageSlug === 'all-indian' || pageSlug === 'all_indian') {
-            return portalMode !== 'kannada' && selectedTypeId === MAIN_TYPE_IDS.ALL;
-          }
-          return activeTypeSlug !== '' && pageSlug === activeTypeSlug;
-        }
-
-        const langOk =
-          portalMode === 'kannada'
-            ? isKannadaCatalogItem(item)
-            : isNonKannadaCatalogItem(item) && matchesIndianSubLanguage(item, selectedIndianLanguage, languages);
-        return langOk && matchesMainType(item, selectedTypeId);
+const selectSubscriber = (_: RootState, isSubscriber: boolean) => isSubscriber;
+const selectScopedSections = createSelector(
+  [selectSections, selectPortalMode, selectSelectedIndianLanguage, selectLanguages, selectSelectedTypeId, selectHomeContentTypes, selectSubscriber],
+  (sections, portalMode, selectedIndianLanguage, languages, selectedTypeId, types, isSubscriber) =>
+    sections
+      .filter((section) => {
+        if (section.targetAudience === 'SUBSCRIBERS_ONLY') return isSubscriber;
+        if (section.targetAudience === 'FREE_TIER') return !isSubscriber;
+        return true;
       })
-      .sort((a: any, b: any) => Number(a.displayOrder ?? 0) - Number(b.displayOrder ?? 0));
-
-    // If Admin configured active Hero Banners for this Mobile view, display them in exact displayOrder!
-    if (matchingBanners.length > 0) {
-      return matchingBanners.slice(0, 8);
-    }
-
-    // 2. Fallback: latest catalog items when no Admin Hero Banners are configured
-    const typeItems = filteredAllItems
-      .filter((item) => matchesMainType(item, selectedTypeId))
-      .sort(sortByLatest);
-
-    const unique = new Map<number | string, CatalogItem>();
-    typeItems.forEach((item) => {
-      if (item && item.id !== undefined && !unique.has(item.id)) {
-        if (item.landscape || item.thumbnail || item.image || (item as any).posterUrl) {
-          unique.set(item.id, item);
-        }
-      }
-    });
-
-    if (unique.size === 0) {
-      typeItems.slice(0, 8).forEach((item) => {
-        if (item && item.id !== undefined && !unique.has(item.id)) {
-          unique.set(item.id, item);
-        }
-      });
-    }
-
-    return Array.from(unique.values()).slice(0, 8);
-  }
-);
-
-// 13. Filtered Sections
-export const selectFilteredSections = createSelector(
-  [selectSections, selectPortalMode, selectSelectedIndianLanguage, selectLanguages, selectSelectedTypeId],
-  (sections, portalMode, selectedIndianLanguage, languages, selectedTypeId) => {
-    return sections
-      .filter((s) => {
-        const title = (s.title || '').toLowerCase();
-        return !title.includes('continue watching') && !title.includes('continue listening') && s.id !== 999;
-      })
-      .map((s) => ({
-        ...s,
-        data: s.data
+      .map((section) => ({
+        ...section,
+        data: section.data
           .filter((item) =>
             portalMode === 'kannada'
               ? isKannadaCatalogItem(item)
               : isNonKannadaCatalogItem(item) && matchesIndianSubLanguage(item, selectedIndianLanguage, languages)
           )
-          .filter((item) => matchesMainType(item, selectedTypeId)),
+          .filter((item) => matchesHomeContentType(item, selectedTypeId, types)),
       }))
-      .filter((s) => s.data.length > 0);
+      .filter((section) => section.data.length > 0)
+);
+
+export const selectFilteredSections = createSelector(
+  [selectScopedSections],
+  (sections) => sections.filter((section) => section.sectionType !== 'HERO_BANNER')
+);
+
+export const selectHeroBanners = createSelector(
+  [selectBanners, selectAllRawItems, selectPortalMode, selectSelectedIndianLanguage, selectLanguages, selectActiveHomeType, selectHomeContentTypes, selectFilteredAllItems, selectScopedSections],
+  (banners, catalog, portalMode, selectedIndianLanguage, languages, activeType, types, filteredAllItems, sections): CatalogItem[] => {
+    const byId = new Map(catalog.map((item) => [String(item.id), item]));
+    const bySlug = new Map(catalog.filter((item) => item.slug).map((item) => [item.slug, item]));
+    const inView = (item: CatalogItem) => portalMode === 'kannada'
+      ? isKannadaCatalogItem(item)
+      : isNonKannadaCatalogItem(item) && matchesIndianSubLanguage(item, selectedIndianLanguage, languages);
+    const matchingBanners = banners.filter((banner) => {
+      const item = byId.get(String(banner.id)) ?? bySlug.get(banner.slug) ?? banner;
+      const page = banner.pageSlug.trim().toLowerCase();
+      const [scope, slot] = page.split(':', 2);
+      const isAllIndianScope = ['all-indian', 'all_indian', 'non-kannada'].includes(scope);
+      if (slot !== undefined || scope === 'kannada' || isAllIndianScope) {
+        const portalMatches = scope === 'all' ||
+          (scope === 'kannada' && portalMode === 'kannada') ||
+          (isAllIndianScope && portalMode === 'all_indian') ||
+          (portalMode === 'all_indian' && scope === selectedIndianLanguage);
+        const typeMatches = normalizeContentType(slot || 'all') === activeType.slug;
+        if (!portalMatches || !typeMatches) return false;
+      } else if (page !== 'all' && normalizeContentType(page) !== activeType.slug) {
+        return false;
+      }
+      return inView(item) && matchesHomeContentType(item, activeType.id, types);
+    }).sort((a, b) => a.displayOrder - b.displayOrder);
+
+    const featured = matchingBanners.length > 0 ? matchingBanners : sections
+      .filter((section) => section.sectionType === 'HERO_BANNER')
+      .flatMap((section) => section.data)
+      .filter((item) => item.landscape || item.thumbnail || item.image);
+    if (featured.length > 0) {
+      const seen = new Set<string>();
+      return featured.filter((item) => {
+        const id = String(item.id);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      }).slice(0, 8);
+    }
+
+    const latest = [...filteredAllItems].sort(sortByLatest);
+    const withArtwork = latest.filter((item) => item.landscape || item.thumbnail || item.image);
+    return (withArtwork.length ? withArtwork : latest).slice(0, 8);
   }
 );
 
+export const selectHomeRails = createSelector(
+  [selectFilteredSections, selectFilteredAllItems, selectHomeContentTypes, selectActiveHomeType],
+  (sections, items, types, activeType) => {
+    const rails = sections.map((section) => ({
+      key: `section-${section.id}`,
+      title: section.title,
+      items: section.data,
+      landscape: section.landscape,
+      square: section.square,
+      ranked: section.sectionType === 'TOP_10',
+    }));
+    const allTypes = activeType.id === MAIN_TYPE_IDS.ALL;
+    if (!allTypes) {
+      if (rails.length === 0 && activeType.backendId && items.length > 0) {
+        rails.push({ key: `type-${activeType.id}`, title: activeType.label, items: [...items].sort(sortByLatest), landscape: undefined, square: undefined, ranked: false });
+      }
+      return rails;
+    }
+
+    if (!types.some((type) => type.backendId)) return rails;
+    const configured = new Set(sections.flatMap((section) => section.data.map((item) => getHomeContentTypeId(item, types))));
+    const itemsByType = new Map<typeof activeType.id, CatalogItem[]>();
+    for (const item of items) {
+      const typeId = getHomeContentTypeId(item, types);
+      if (!configured.has(typeId)) {
+        const group = itemsByType.get(typeId) ?? [];
+        group.push(item);
+        itemsByType.set(typeId, group);
+      }
+    }
+    for (const type of types) {
+      const group = itemsByType.get(type.id);
+      if (group?.length) {
+        rails.push({ key: `type-${type.id}`, title: type.label, items: group.sort(sortByLatest), landscape: undefined, square: undefined, ranked: false });
+      }
+    }
+    return rails;
+  }
+);

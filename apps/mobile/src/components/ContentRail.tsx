@@ -23,6 +23,7 @@ interface ContentRailProps {
   items: CatalogItem[];
   variant?: RailVariant;
   isLandscape?: boolean;
+  isSquare?: boolean;
   showProgress?: boolean;
   hideLanguageTag?: boolean;
   onItemPress?: (item: CatalogItem) => void;
@@ -39,18 +40,22 @@ export const ContentRail: React.FC<ContentRailProps> = React.memo(({
   title,
   items,
   variant = RailVariant.standard,
+  isLandscape = false,
+  isSquare = false,
   showProgress = false,
   hideLanguageTag = false,
   onItemPress,
   onSeeAllPress,
 }) => {
+  const cardWidth = isLandscape ? 184 : CARD_WIDTH;
+  const cardHeight = isLandscape ? 104 : isSquare ? CARD_WIDTH : CARD_HEIGHT;
   const getItemLayout = useCallback(
     (_: any, index: number) => ({
-      length: CARD_WIDTH + CARD_GAP,
-      offset: (CARD_WIDTH + CARD_GAP) * index,
+      length: cardWidth + CARD_GAP,
+      offset: (cardWidth + CARD_GAP) * index,
       index,
     }),
-    []
+    [cardWidth]
   );
 
   if (!items || items.length === 0) return null;
@@ -86,7 +91,9 @@ export const ContentRail: React.FC<ContentRailProps> = React.memo(({
         removeClippedSubviews={Platform.OS === 'android'}
         getItemLayout={getItemLayout}
         renderItem={({ item, index }) => {
-          const imageUrl = getPosterUrl(item) || getBackgroundUrl(item);
+          const imageUrl = isLandscape
+            ? getBackgroundUrl(item) || getPosterUrl(item)
+            : getPosterUrl(item) || getBackgroundUrl(item);
           const isLive =
             (item.genres || []).some((g) => g.toLowerCase().includes('live')) ||
             item.videoType === 3 ||
@@ -96,10 +103,10 @@ export const ContentRail: React.FC<ContentRailProps> = React.memo(({
             <TouchableOpacity
               activeOpacity={0.85}
               onPress={() => onItemPress && onItemPress(item)}
-              style={styles.itemContainer}
+              style={{ width: cardWidth }}
             >
               <View style={styles.cardWrapper}>
-                <View style={styles.card}>
+                <View style={[styles.card, { width: cardWidth, height: cardHeight }]}>
                   {imageUrl ? (
                     <Image
                       source={{ uri: imageUrl }}
@@ -230,15 +237,10 @@ const styles = StyleSheet.create({
   listContent: {
     paddingHorizontal: 16,
   },
-  itemContainer: {
-    width: CARD_WIDTH,
-  },
   cardWrapper: {
     position: 'relative',
   },
   card: {
-    width: CARD_WIDTH,
-    height: CARD_HEIGHT,
     borderRadius: 12,
     backgroundColor: AppTheme.surface,
     overflow: 'hidden',

@@ -230,7 +230,7 @@ export const NewHotScreen: React.FC = () => {
 
       let fallbackSections: CatalogItem[] = [];
       if (latestReleases.length === 0 && trendingList.length === 0) {
-        const homeCatalog = await CatalogService.getHomeCatalog(0).catch(() => ({
+        const homeCatalog = await CatalogService.getHomeCatalog().catch(() => ({
           banners: [],
           sections: [],
           latest: [],

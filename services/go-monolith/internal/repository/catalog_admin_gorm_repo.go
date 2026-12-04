@@ -142,8 +142,12 @@ func (r *catalogAdminGormRepo) GetLegalPageBySlug(ctx context.Context, slug stri
 
 func (r *catalogAdminGormRepo) ListPublicBanners(ctx context.Context, activeOnly bool, platform string) ([]map[string]interface{}, error) {
 	rows := make([]map[string]interface{}, 0)
+	columns := "b.*, COALESCE(c.original_language_code,'') as original_language_code, COALESCE(c.content_type,'') as content_type, COALESCE(c.slug,'') as content_slug"
+	if r.schema.TableColumns("contents")["content_type_id"] {
+		columns += ", c.content_type_id as content_type_id"
+	}
 	q := r.db.WithContext(ctx).Table("banners b").
-		Select("b.*, COALESCE(c.original_language_code,'') as original_language_code, COALESCE(c.content_type,'') as content_type, COALESCE(c.slug,'') as content_slug").
+		Select(columns).
 		Joins("LEFT JOIN contents c ON c.id = b.content_id")
 	if activeOnly {
 		q = q.Where("COALESCE(b.is_active,true) = true")

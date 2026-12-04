@@ -3,6 +3,8 @@ import {
   CatalogContentType,
   CatalogItem,
   CatalogLanguage,
+  getBackgroundUrl,
+  HomeBanner,
   HomeSection,
   parseCatalogItem,
 } from '../types';
@@ -11,7 +13,7 @@ import { AuthService } from './authService';
 import { AppConfig } from '../core/config';
 
 export interface HomeCatalogResult {
-  banners: CatalogItem[];
+  banners: HomeBanner[];
   sections: HomeSection[];
   latest: CatalogItem[];
   types: CatalogContentType[];
@@ -20,12 +22,9 @@ export interface HomeCatalogResult {
 }
 
 export class CatalogService {
-  public static async getHomeCatalog(typeId: number = 0, lang?: string): Promise<HomeCatalogResult> {
+  public static async getHomeCatalog(lang?: string): Promise<HomeCatalogResult> {
     const errors: string[] = [];
     const queryParams: Record<string, any> = {};
-    if (typeId > 0) {
-      queryParams.typeId = typeId;
-    }
     if (lang) {
       queryParams.language = lang;
     }
@@ -51,22 +50,24 @@ export class CatalogService {
       read('cms/banners', { platform: 'MOBILE' }),
       read('cms/sections'),
       read('categories'),
-      read('content-types').catch(() => []),
+      read('content-types'),
     ]);
-    const matchesType = (item: CatalogItem) => {
-      if (typeId === 0) return true;
-      if (typeId === 1) {
-        const ct = String((item as any).type || (item as any).contentType || '').toUpperCase().trim();
-        if (ct === 'MOVIE' || ct === 'FILM' || item.typeId === 1 || item.videoType === 1) return true;
-      }
-      return item.typeId === typeId || item.videoType === typeId;
-    };
-    let banners = bannerRows
+    const now = Date.now();
+    const banners: HomeBanner[] = bannerRows
+      .filter((row) => {
+        const platform = String(row?.platform || row?.placement || 'ALL').toUpperCase().trim();
+        const startsAt = Date.parse(row?.startTime ?? row?.start_time ?? '');
+        const endsAt = Date.parse(row?.endTime ?? row?.end_time ?? '');
+        return row && row.isActive !== false && row.is_active !== false &&
+          (row.platform ? ['ALL', 'MOBILE'].includes(platform) : platform !== 'WEB') &&
+          !(startsAt > now) && !(endsAt <= now);
+      })
       .map((row) => {
-        const mobileArt = row.mobileImageUrl || row.imageUrl || row.bannerUrl || row.landscapeImageUrl;
+        const mobileArt = row.mobileImageUrl || row.mobile_image_url || row.imageUrl || row.image_url || row.bannerUrl || row.landscapeImageUrl;
         const mapped = this.mapContentToCatalogItem({
           ...row,
-          id: row.contentId || row.content_id || row.id,
+          id: row.contentId || row.content_id || row.contentSlug || row.content_slug || 0,
+          slug: row.contentSlug || row.content_slug || row.slug,
           landscape: mobileArt,
           landscapeImageUrl: mobileArt,
           bannerUrl: mobileArt,
@@ -75,17 +76,15 @@ export class CatalogService {
         });
         return {
           ...mapped,
-          platform: row.platform || row.placement || 'ALL',
-          pageSlug: row.pageSlug || row.page_slug || 'all',
+          pageSlug: String(row.pageSlug || row.page_slug || 'all'),
           displayOrder: Number(row.displayOrder ?? row.display_order ?? 0),
-          isAdminBanner: true,
-        } as any;
+        };
       })
-      .filter(matchesType);
+      .filter((banner) => Boolean(banner.id && getBackgroundUrl(banner)));
 
     const isContinueWatchingSection = (s: any) => {
       const title = String(s.title || s.name || '').toLowerCase();
-      const type = String(s.sectionType || s.type || '').toUpperCase();
+      const type = String(s.sectionType || s.section_type || s.type || '').toUpperCase();
       return (
         title.includes('continue watching') ||
         title.includes('continue listening') ||
@@ -95,52 +94,36 @@ export class CatalogService {
     };
 
     const sections: HomeSection[] = sectionRows
-      .filter((s: any) => !isContinueWatchingSection(s))
+      .filter((s: any) => s && s.isActive !== false && s.is_active !== false && !isContinueWatchingSection(s))
       .map((section: any, index: number) => {
         const rawItems = Array.isArray(section.items)
           ? section.items
           : Array.isArray(section.data)
           ? section.data
           : [];
+        const layout = String(section.layout ?? section.screenLayout ?? section.screen_layout ?? '').trim().toUpperCase();
         return {
           id: Number(section.id || index + 1),
           videoType: Number(section.videoType || 1),
-          title: section.title || section.name || '',
-          landscape:
-            section.layout === 'HORIZONTAL' ||
-            section.screenLayout === 'landscape' ||
-            section.screen_layout === 'landscape',
+          title: String(section.title || section.name || '').trim(),
+          landscape: ['HORIZONTAL', 'LANDSCAPE', 'BANNER'].includes(layout),
+          square: layout === 'SQUARE',
+          sectionType: String(section.sectionType ?? section.section_type ?? section.type ?? '').trim().toUpperCase(),
+          targetAudience: String(section.targetAudience ?? section.target_audience ?? '').trim().toUpperCase(),
           data: rawItems
             .map((item: any) => this.mapContentToCatalogItem(item))
-            .filter(matchesType),
+            .filter((item: CatalogItem) => Boolean(item.id && item.name)),
         };
       })
-      .filter((section) => section.data.length > 0);
+      .filter((section) => section.title && section.data.length > 0);
 
-    if (banners.length === 0 && sections.length > 0 && sections[0].data.length > 0) {
-      banners = sections[0].data.slice(0, 6);
-    }
     const categories = categoryRows.map((category: any) => ({
       id: Number(category.id),
       typeId: Number(category.typeId || 0),
       name: category.name || '',
       image: AppConfig.normalizeMediaUrl(category.imageUrl || category.image),
     }));
-    const types: CatalogContentType[] =
-      typeRows && typeRows.length > 0
-        ? typeRows.map((t: any) => ({
-            id: Number(t.id || 1),
-            name: t.name || t.title || 'Category',
-          }))
-        : [
-            { id: 1, name: 'Movies' },
-            { id: 2, name: 'Songs' },
-            { id: 3, name: 'Short Films' },
-            { id: 4, name: 'Micro-Drama' },
-            { id: 5, name: 'Podcasts' },
-            { id: 6, name: 'Web Series' },
-            { id: 7, name: 'AI Cinema' },
-          ];
+    const types = this.parseContentTypes(typeRows);
 
     // Latest content: prefer sections with "recent" or "new" in title,
     // fallback to first section with data, then try "latest" or "trending"
@@ -170,23 +153,26 @@ export class CatalogService {
   public static async getTypeList(): Promise<CatalogContentType[]> {
     try {
       const result = await ApiClient.getApi('content-types');
-      if (Array.isArray(result) && result.length > 0) {
-        return result.map((t: any) => ({
-          id: Number(t.id || 1),
-          name: t.name || t.title || 'Category',
-        }));
-      }
+      return this.parseContentTypes(this.unwrapContentList(result));
     } catch (e) {
       console.warn('getTypeList error:', e);
+      return [];
     }
-    return [
-      { id: 1, name: 'Movies' },
-      { id: 2, name: 'Songs' },
-      { id: 3, name: 'Short Films' },
-      { id: 4, name: 'Micro-Drama' },
-      { id: 5, name: 'Podcasts' },
-      { id: 6, name: 'Web Series' },
-    ];
+  }
+
+  private static parseContentTypes(rows: any[]): CatalogContentType[] {
+    const unique = new Map<number, CatalogContentType>();
+    for (const row of rows) {
+      const id = Number(row?.id);
+      const name = String(row?.name || row?.title || '').trim();
+      if (!Number.isSafeInteger(id) || id <= 0 || !name || row.isActive === false || row.is_active === false || unique.has(id)) continue;
+      const order = row.displayOrder ?? row.display_order;
+      const displayOrder = order == null ? undefined : Number(order);
+      unique.set(id, { id, name, slug: String(row.slug || row.code || name), displayOrder: Number.isFinite(displayOrder) ? displayOrder : undefined });
+    }
+    return Array.from(unique.values()).sort((a, b) =>
+      (a.displayOrder ?? Number.MAX_SAFE_INTEGER) - (b.displayOrder ?? Number.MAX_SAFE_INTEGER)
+    );
   }
 
   public static async getContentDetail(itemOrId: any): Promise<CatalogItem | null> {
@@ -331,14 +317,7 @@ export class CatalogService {
     }
     try {
       const modernRes = await ApiClient.getApi(`content/by-language/${encodeURIComponent(String(language))}`);
-      const modernList = Array.isArray(modernRes?.data)
-        ? modernRes.data
-        : Array.isArray(modernRes?.content)
-        ? modernRes.content
-        : Array.isArray(modernRes)
-        ? modernRes
-        : [];
-      return modernList.map((item: any) => this.mapContentToCatalogItem(item));
+      return this.unwrapContentList(modernRes).map((item: any) => this.mapContentToCatalogItem(item));
     } catch {
       return [];
     }
@@ -347,14 +326,7 @@ export class CatalogService {
   public static async getContentNonKannada(): Promise<CatalogItem[]> {
     try {
       const res = await ApiClient.getApi('content/non-kannada');
-      const list = Array.isArray(res?.data)
-        ? res.data
-        : Array.isArray(res?.content)
-        ? res.content
-        : Array.isArray(res)
-        ? res
-        : [];
-      return list.map((item: any) => this.mapContentToCatalogItem(item));
+      return this.unwrapContentList(res).map((item: any) => this.mapContentToCatalogItem(item));
     } catch {
       return [];
     }

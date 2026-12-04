@@ -17,9 +17,9 @@ import { FeedUpgradeBanner } from '../../components/FeedUpgradeBanner';
 import { AdMobBanner } from '../../components/AdMobBanner';
 import { EmptyStateView } from '../../components/EmptyStateView';
 import { MainTypeRails } from '../../components/MainTypeRails';
+import { ContentRail, RailVariant } from '../../components/ContentRail';
 import { useHomeCatalog } from '../../hooks/useHomeCatalog';
 import {
-  MAIN_TYPES,
   MAIN_TYPE_IDS,
   PortalPill,
 } from '../../constants/catalogConstants';
@@ -49,6 +49,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const {
     portalMode,
     selectedTypeId,
+    activeHomeType,
+    homeRails,
     setSelectedTypeId,
     selectedIndianLanguage,
     setSelectedIndianLanguage,
@@ -107,8 +109,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   );
 
   const featuredTitle = useMemo((): string => {
-    const typeObj = MAIN_TYPES.find((t) => t.id === selectedTypeId);
-    const typeName = typeObj ? typeObj.label : 'For You';
+    const typeName = activeHomeType.label;
 
     if (portalMode === 'kannada') {
       if (selectedTypeId === MAIN_TYPE_IDS.ALL) {
@@ -127,7 +128,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       return langName ? `${langName} Entertainment` : 'All Indian Cinema & Shows';
     }
     return langName ? `${langName} ${typeName}` : `Indian ${typeName}`;
-  }, [portalMode, selectedTypeId, selectedIndianLanguage]);
+  }, [portalMode, selectedTypeId, selectedIndianLanguage, activeHomeType.label]);
 
   return (
     <View style={styles.container}>
@@ -186,7 +187,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <AdMobBanner style={{ marginVertical: 8 }} />
 
         {/* 4. RAILS CONTENT SECTION */}
-        {loadingLanguage && filteredAllItems.length === 0 ? (
+        {(loading || loadingLanguage) && filteredAllItems.length === 0 ? (
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="large" color="#E50914" />
           </View>
@@ -195,10 +196,32 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             title={`No ${featuredTitle} content available`}
             subtitle="Exciting new releases and titles are arriving soon!"
           />
+        ) : homeRails.length > 0 ? (
+          <>
+            <ContentRail
+              title="Continue Watching"
+              items={filteredContinueWatching}
+              showProgress
+              onItemPress={(item) => navigation.navigate('Details', { movie: item })}
+              onSeeAllPress={() => navigation.navigate('CategoryContent', { title: 'Continue Watching', initialItems: filteredContinueWatching })}
+            />
+            {homeRails.map((rail) => (
+              <ContentRail
+                key={rail.key}
+                title={rail.title}
+                items={rail.items}
+                isLandscape={rail.landscape}
+                isSquare={rail.square}
+                variant={rail.ranked ? RailVariant.ranked : RailVariant.standard}
+                onItemPress={(item) => navigation.navigate('Details', { movie: item })}
+                onSeeAllPress={() => navigation.navigate('CategoryContent', { title: rail.title, initialItems: rail.items })}
+              />
+            ))}
+          </>
         ) : (
           <MainTypeRails
             portalMode={portalMode}
-            selectedTypeId={selectedTypeId}
+            selectedTypeId={typeof selectedTypeId === 'number' ? selectedTypeId : MAIN_TYPE_IDS.ALL}
             selectedIndianLanguage={selectedIndianLanguage}
             continueWatching={filteredContinueWatching}
             moviesPool={moviesPool}

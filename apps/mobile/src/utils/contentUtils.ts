@@ -22,7 +22,7 @@ export function getItemMainType(item: CatalogItem): number {
   // 1. AI Cinema (type 7)
   if (
     tId === MAIN_TYPE_IDS.AI_CINEMA ||
-    cType.includes('AI') ||
+    /^AI(?:[_\s-]|$)/.test(cType) ||
     name.startsWith('ai ') ||
     name.includes('ai cinema') ||
     genres.some((g: string) => g.includes('ai cinema') || g === 'ai')
@@ -157,7 +157,11 @@ const KANNADA_WORD_REGEX = /\b(kannada|kannad)\b/i;
 export function isKannadaCatalogItem(item: CatalogItem): boolean {
   if (!item) return false;
 
-  // 1. Text & Metadata inspection: Title, Description, Genre, Category
+  const code = String(item.originalLanguageCode || (item as any).original_language_code || (item as any).language_code || '').toLowerCase().trim();
+  if (['kn', 'kan', 'kannada'].includes(code)) return true;
+  if (NON_KANNADA_CODES.has(code)) return false;
+
+  // Use descriptive tags for older items without a recognized language code.
   const title = String(item.name || (item as any).title || '');
   const desc = String(item.description || '');
   const categoryName = String((item as any).category_name || item.categoryName || '');
@@ -168,16 +172,6 @@ export function isKannadaCatalogItem(item: CatalogItem): boolean {
   if (NON_KANNADA_WORD_REGEX.test(combinedText)) {
     return false;
   }
-
-  // 2. Language Code check
-  const code = (
-    item.originalLanguageCode ||
-    (item as any).original_language_code ||
-    (item as any).language_code ||
-    ''
-  ).toLowerCase().trim();
-
-  if (NON_KANNADA_CODES.has(code)) return false;
 
   // 3. Language String check
   const langStr = extractLanguageString(item);

@@ -8,6 +8,7 @@ import {
   Smartphone,
   Video,
 } from 'lucide-react-native';
+import type { HomeTypeId } from '../types';
 
 export const MAIN_TYPE_IDS = {
   ALL: 0,
@@ -31,7 +32,7 @@ export interface PortalPill {
   id: string | number;
   label: string;
   kind: 'all' | 'language' | 'main_type';
-  mainTypeId?: number;
+  mainTypeId?: HomeTypeId;
   langKey?: string;
   icon?: React.ComponentType<{ size: number; color: string }>;
   typeKey?: string;
