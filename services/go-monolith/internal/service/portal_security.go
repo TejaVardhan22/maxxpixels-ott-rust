@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
-	"net/mail"
 	"regexp"
 	"strconv"
 	"strings"
@@ -135,7 +134,14 @@ func (s *AuthDomainService) PortalChallenge(ctx context.Context, userID int64, e
 		}
 		return "", nil
 	}
-	allowed, _, err := s.redis.AllowRate(ctx, fmt.Sprintf("portal-mfa:%d", userID), 3, 5*time.Minute)
+	mobile := normalizeSMSPhone(phone)
+	if len(mobile) != 12 || !strings.HasPrefix(mobile, "91") {
+		return "", BadRequestErr("A registered Indian mobile number is required. Ask an administrator to update your account.")
+	}
+	if s.portalAuthenticator == nil {
+		return "", NewServiceError(http.StatusServiceUnavailable, "Sign-in verification is temporarily unavailable")
+	}
+	allowed, _, err := s.portalAuthenticator.limit.AllowRate(ctx, fmt.Sprintf("portal-mfa:%d", userID), 3, 5*time.Minute)
 	if err != nil {
 		return "", NewServiceError(http.StatusServiceUnavailable, "Sign-in verification is temporarily unavailable")
 	}
@@ -151,20 +157,10 @@ func (s *AuthDomainService) PortalChallenge(ctx context.Context, userID int64, e
 	if err := s.otpStore.StoreLoginOTP(ctx, portalChallengeKey(userID, email, deviceID, challenge), code, 5*time.Minute); err != nil {
 		return "", NewServiceError(http.StatusServiceUnavailable, "Sign-in verification is temporarily unavailable")
 	}
-	address, err := mail.ParseAddress(email)
-	if err == nil && address.Address == email && s.portalEmail != nil && s.portalEmail.Enabled() && !strings.HasSuffix(email, "@studio.maxxpixels.com") {
-		deliveryCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		defer cancel()
-		if s.portalEmail.SendSecure(deliveryCtx, email, "Your MaxxPixels sign-in code", "Your sign-in code is "+code+". It expires in five minutes.") == nil {
-			return challenge, nil
-		}
-	} else if strings.HasSuffix(email, "@studio.maxxpixels.com") {
-		// Studio login aliases have no mailbox. Existing studio accounts use their provisioned number.
-		if _, digits, ok := NormalizeIndianPhone(phone); ok && s.sendSmsOTPMsg91(ctx, digits, code) == "MSG91" {
-			return challenge, nil
-		}
+	if s.sendSmsOTPMsg91(ctx, mobile[2:], code) == "MSG91" {
+		return challenge, nil
 	}
-	return "", NewServiceError(http.StatusServiceUnavailable, "Unable to deliver the sign-in code to the account's contact")
+	return "", NewServiceError(http.StatusServiceUnavailable, "Unable to send the sign-in code by SMS")
 }
 
 func portalChallengeKey(userID int64, email, deviceID, challenge string) string {

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -11,9 +12,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-type captchaTestTransport func(*http.Request) (*http.Response, error)
+type testHTTPTransport func(*http.Request) (*http.Response, error)
 
-func (f captchaTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func (f testHTTPTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestPortalCodeIsBoundToAccountAndDevice(t *testing.T) {
 	const (
@@ -33,6 +34,47 @@ func TestPortalCodeIsBoundToAccountAndDevice(t *testing.T) {
 	}
 	if _, err := svc.PortalChallenge(ctx, 42, email, "", device, challenge, code); err == nil {
 		t.Fatal("challenge was usable more than once")
+	}
+}
+
+func TestPortalChallengeSendsOTPToRegisteredMobile(t *testing.T) {
+	const userID, email, device = 42, "producer@example.test", "test-device"
+	t.Setenv("MSG91_AUTH_KEY", "test-key")
+	t.Setenv("MSG91_TEMPLATE_ID", "test-template")
+	ctx := context.Background()
+	svc := NewAuthDomainService(nil, nil, nil, nil, nil)
+	otps := testLoginOTPs{}
+	svc.otpStore = otps
+	svc.portalAuthenticator = &portalAuthenticator{limit: allowPortalAuthenticatorAttempts(true)}
+	var sentCode string
+	svc.httpClient.Transport = testHTTPTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodPost || r.URL.Host != "control.msg91.com" || r.URL.Path != "/api/v5/flow/" {
+			t.Fatal("portal OTP did not go to the SMS provider")
+		}
+		var payload struct {
+			Mobiles string `json:"mobiles"`
+			OTP     string `json:"otp"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Mobiles != "919876543210" || len(payload.OTP) != 6 {
+			t.Fatal("portal OTP was not addressed to the registered mobile")
+		}
+		sentCode = payload.OTP
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"type":"success"}`))}, nil
+	})
+	for _, invalidPhone := range []string{"", "+44 7700 900123"} {
+		if challenge, err := svc.PortalChallenge(ctx, userID, email, invalidPhone, device, "", ""); err == nil || challenge != "" {
+			t.Fatal("portal accepted an unavailable or unsupported mobile number")
+		}
+	}
+	if sentCode != "" || len(otps) != 0 {
+		t.Fatal("portal dispatched a code or stored a challenge without a valid mobile")
+	}
+	challenge, err := svc.PortalChallenge(ctx, userID, email, "+91 98765-43210", device, "", "")
+	if err != nil || challenge == "" || sentCode == "" || otps[portalChallengeKey(userID, email, device, challenge)] != sentCode {
+		t.Fatalf("expected the stored portal code to be sent by SMS: %v", err)
 	}
 }
 
@@ -59,7 +101,7 @@ func TestOTPCaptchaRequiresVerifiedAllowedHost(t *testing.T) {
 		{"outage", ``, http.StatusBadGateway, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc.httpClient.Transport = captchaTestTransport(func(r *http.Request) (*http.Response, error) {
+			svc.httpClient.Transport = testHTTPTransport(func(r *http.Request) (*http.Response, error) {
 				if r.Method != http.MethodPost || r.URL.Host != "www.google.com" {
 					t.Fatalf("unexpected verification endpoint: %s %s", r.Method, r.URL)
 				}

@@ -55,7 +55,7 @@ export function usePortalAuthenticator() {
         )}
         {needsContact && (
           <div style={{ marginBottom: 12 }}>
-            <label htmlFor="portal-contact-code">Code sent to your email or phone</label>
+            <label htmlFor="portal-contact-code">Code sent by SMS</label>
             <Input id="portal-contact-code" placeholder="Six-digit verification code" value={contactCode}
               onChange={(e) => setContactCode(e.target.value.replace(/\D/g, ""))} maxLength={6} inputMode="numeric" autoComplete="one-time-code" />
           </div>

@@ -126,9 +126,17 @@ func (s *AuthDomainService) VerifyPortalAuthenticator(ctx context.Context, userI
 	if err != nil {
 		return nil, fmt.Errorf("read portal authenticator: %w", err)
 	}
+	adminEnrollment := loginMethod == auth.PortalAdminTOTP
+	if sealed == nil && !adminEnrollment && phone == "" && s.repo != nil {
+		// The account summary also resolves the legacy phone_number column.
+		user, err := s.repo.GetUserSummaryByID(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		phone = bodyStr(user, "phone")
+	}
 	credentialAAD := fieldcrypto.PortalCredentialAAD(userID)
 	enrollmentAAD := fmt.Appendf(nil, "portal-totp:enroll:%d:%q:%q:%q:%q", userID, email, phone, deviceID, passwordHash)
-	adminEnrollment := loginMethod == auth.PortalAdminTOTP
 	if adminEnrollment {
 		// Admin enrollment uses its own token scope because it has no contact challenge.
 		enrollmentAAD = append(enrollmentAAD, ":admin"...)

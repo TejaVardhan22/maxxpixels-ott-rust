@@ -57,7 +57,7 @@ export default function StreamLoginPage() {
             </Button>
           </form>
           <Button variant="secondary" className="mt-3 w-full rounded-full" asChild>
-            <Link href="/login?redirect=/stream">Use phone or email OTP</Link>
+            <Link href="/login?redirect=/stream">Use SMS login code</Link>
           </Button>
           <Separator className="my-4 bg-white/10" />
           <p className="text-center text-xs text-desc-text">
