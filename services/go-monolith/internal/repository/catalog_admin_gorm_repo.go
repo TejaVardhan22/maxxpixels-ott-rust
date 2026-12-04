@@ -429,19 +429,7 @@ func (r *catalogAdminGormRepo) ensureSlug(ctx context.Context, body map[string]i
 	slug = strings.TrimSpace(slug)
 	if slug == "" {
 		title, _ := body["title"].(string)
-		title = strings.ToLower(strings.TrimSpace(title))
-		var b strings.Builder
-		prevDash := false
-		for _, ch := range title {
-			if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
-				b.WriteRune(ch)
-				prevDash = false
-			} else if !prevDash && b.Len() > 0 {
-				b.WriteByte('-')
-				prevDash = true
-			}
-		}
-		slug = strings.Trim(b.String(), "-")
+		slug = Slugify(title)
 		if slug == "" {
 			slug = fmt.Sprintf("content-%d", time.Now().Unix())
 		}

@@ -2,16 +2,19 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/internal/notification"
 	"github.com/maxxpixels/go-monolith/internal/repository"
 	"github.com/maxxpixels/go-monolith/pkg/async"
-	"time"
 )
 
 var (
@@ -410,6 +413,9 @@ func (s *CatalogDomainService) CreateTableRow(ctx context.Context, table string,
 		body["is_active"] = body["active"]
 	}
 	clean := repository.NormalizeSnakeBody(body, allowed)
+	if table == "live_channels" {
+		return s.createLiveChannel(ctx, clean)
+	}
 	if table == "sections" {
 		setSectionTypeColumns(clean, body, "CURATED")
 		if slug, _ := clean["slug"].(string); strings.TrimSpace(slug) == "" {
@@ -423,11 +429,63 @@ func (s *CatalogDomainService) CreateTableRow(ctx context.Context, table string,
 	return s.repo.CreateTableRow(ctx, table, clean)
 }
 
+func (s *CatalogDomainService) createLiveChannel(ctx context.Context, clean map[string]interface{}) (map[string]interface{}, error) {
+	name, _ := clean["name"].(string)
+	if strings.TrimSpace(name) == "" {
+		return nil, BadRequestErr("Channel name is required")
+	}
+	slug, ok := clean["slug"].(string)
+	if clean["slug"] != nil && !ok {
+		return nil, BadRequestErr("Channel slug must be a string")
+	}
+	slug = strings.TrimSpace(slug)
+	generated := slug == ""
+	if generated {
+		slug = repository.Slugify(name)
+		slug = strings.TrimRight(slug[:min(len(slug), 64)], "-")
+		if slug == "" {
+			slug = "channel"
+		}
+	}
+	clean["slug"] = slug
+	row, err := s.repo.CreateTableRow(ctx, "live_channels", clean)
+	if generated && isDuplicateLiveChannel(err) {
+		// Let the database arbitrate concurrent requests for the same name.
+		clean["slug"] = slug + "-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+		row, err = s.repo.CreateTableRow(ctx, "live_channels", clean)
+	}
+	return row, mapLiveChannelWriteError(err)
+}
+
+func isDuplicateLiveChannel(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+func mapLiveChannelWriteError(err error) error {
+	if isDuplicateLiveChannel(err) {
+		return ConflictErr("A live channel already uses these details")
+	}
+	return err
+}
+
 func (s *CatalogDomainService) UpdateTableRow(ctx context.Context, table string, id int64, body map[string]interface{}, allowed map[string]bool) error {
 	if body["active"] != nil && body["is_active"] == nil && body["isActive"] == nil {
 		body["is_active"] = body["active"]
 	}
 	clean := repository.NormalizeSnakeBody(body, allowed)
+	if table == "live_channels" {
+		slug, ok := clean["slug"].(string)
+		if clean["slug"] != nil && !ok {
+			return BadRequestErr("Channel slug must be a string")
+		}
+		if slug = strings.TrimSpace(slug); slug == "" {
+			delete(clean, "slug")
+		} else {
+			clean["slug"] = slug
+		}
+		return mapLiveChannelWriteError(s.repo.UpdateTableRow(ctx, table, id, clean))
+	}
 	if table == "sections" {
 		setSectionTypeColumns(clean, body, "")
 	}

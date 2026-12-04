@@ -133,6 +133,24 @@ func CamelToSnake(s string) string {
 	return string(out)
 }
 
+// Slugify converts a catalog name to a lowercase URL path segment.
+func Slugify(name string) string {
+	var slug strings.Builder
+	separator := false
+	for _, ch := range strings.ToLower(name) {
+		if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+			if separator && slug.Len() > 0 {
+				slug.WriteByte('-')
+			}
+			slug.WriteRune(ch)
+			separator = false
+		} else {
+			separator = true
+		}
+	}
+	return slug.String()
+}
+
 // NormalizeSnakeBody converts payload keys to snake_case and optionally filters to allowed columns.
 func NormalizeSnakeBody(body map[string]interface{}, allowed map[string]bool) map[string]interface{} {
 	out := map[string]interface{}{}
