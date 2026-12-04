@@ -111,7 +111,28 @@ The script enables TLS in the container, keeps the certificate with the database
 
 ### Storefront browser login
 
-The Go API checks that a browser's `Origin` matches the request `Host` before issuing session cookies or accepting cookie-authenticated writes. The storefront HTTPS virtual hosts for `maxxpixels.com` and `www.maxxpixels.com` must forward `/api/` straight to `127.0.0.1:8081` with `proxy_set_header Host $http_host;`. A Next.js external rewrite substitutes the backend host, which causes `Cross-origin browser login` on the storefront.
+The Go API checks that a browser's `Origin` matches the request `Host` before issuing session cookies or accepting cookie-authenticated writes. The storefront virtual hosts for `maxxpixels.com` and `www.maxxpixels.com` must forward `/api/` straight to Go with `proxy_set_header Host $http_host;`. A Next.js external rewrite substitutes the backend host, which causes `Cross-origin browser login` on the storefront.
+
+#### Nginx in Docker
+
+Find the container that serves the public storefront, then substitute its name for `nginx` below. Inspect both containers to find their networks and the Nginx config mount.
+
+```bash
+docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Ports}}'
+NGINX_CONTAINER=nginx
+docker inspect --format '{{.Name}} {{.HostConfig.NetworkMode}} {{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$NGINX_CONTAINER" maxx-monolith
+docker inspect --format '{{range .Mounts}}{{println .Source "->" .Destination}}{{end}}' "$NGINX_CONTAINER"
+```
+
+For a container using a Docker bridge, use the same user-defined network as `maxx-monolith`. Use `infra/nginx/maxxpixels-storefront-api-container.inc` for the storefront API location. Its upstream resolves `maxx-monolith:8081` over Docker DNS. If the containers need to share a network, set `OTT_NETWORK` to the Compose network name shown for `maxx-monolith` and run `docker network connect "$OTT_NETWORK" "$NGINX_CONTAINER"`. Add the same network to the Nginx deployment configuration so the connection persists across recreations. If the Nginx container uses Linux host networking, use `infra/nginx/maxxpixels-storefront-api.inc` with the API's published host port.
+
+Update the mounted storefront vhost config. If it already defines a general API location, replace its upstream with the one from the matching snippet and set its `Host` header to `$http_host`. Otherwise insert the location from the snippet after the Games and playback locations and before broader regex locations. Keep the existing certificate and specialized routes.
+
+```bash
+docker exec "$NGINX_CONTAINER" nginx -t && docker exec "$NGINX_CONTAINER" nginx -s reload
+```
+
+#### Nginx on the VPS host
 
 In the VPS checkout, install the storefront API location if the active site config currently sends its general API traffic to Next.js through the default `/` location.
 
@@ -128,6 +149,8 @@ include /etc/nginx/snippets/maxxpixels-storefront-api.conf;
 ```bash
 sudo nginx -t && sudo systemctl reload nginx
 ```
+
+#### Verify both storefront domains
 
 Check both domains with an empty OTP payload. The expected response is HTTP `400` with `Phone number and OTP are required`, which confirms the request reached OTP validation. This check sends no SMS and creates no session.
 
