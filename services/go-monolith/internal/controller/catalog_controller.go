@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/internal/service"
 )
 
@@ -200,9 +201,15 @@ func (c *CatalogController) AdminMoviesList(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	size, _ := strconv.Atoi(r.URL.Query().Get("size"))
-	resp, err := c.svc.ListAdminMovies(r.Context(), page, size, r.URL.Query().Get("type"))
+	query := r.URL.Query()
+	page, _ := strconv.Atoi(query.Get("page"))
+	size, _ := strconv.Atoi(query.Get("size"))
+	resp, err := c.svc.ListAdminMovies(r.Context(), page, size, repositories.MovieListFilter{
+		Type:        query.Get("type"),
+		ContentType: query.Get("contentType"),
+		Language:    query.Get("language"),
+		Title:       query.Get("q"),
+	})
 	if err != nil {
 		WriteServiceError(w, err)
 		return

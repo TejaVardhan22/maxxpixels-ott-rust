@@ -127,6 +127,13 @@ type AuthAccountRepository interface {
 	CreateReferral(ctx context.Context, referrerID, referredID int64, code string, now time.Time) error
 }
 
+type MovieListFilter struct {
+	Type        string
+	ContentType string
+	Language    string
+	Title       string
+}
+
 // CatalogAdminRepository manages public catalog views and admin movies/series/taxonomies/CMS CRUD.
 type CatalogAdminRepository interface {
 	ListPublicTaxonomies(ctx context.Context, table string, activeOnly bool) ([]map[string]interface{}, error)
@@ -140,7 +147,7 @@ type CatalogAdminRepository interface {
 	GetPublicCatalogDetail(ctx context.Context, idOrSlug string, bunnyCDNHost string) (map[string]interface{}, error)
 	ListPublicCategoryContent(ctx context.Context, categoryIDOrSlug string) ([]map[string]interface{}, error)
 
-	ListMovies(ctx context.Context, contentType string, size, offset int, publishedOnly bool) ([]map[string]interface{}, int64, error)
+	ListMovies(ctx context.Context, filter MovieListFilter, size, offset int, publishedOnly bool) ([]map[string]interface{}, int64, error)
 	GetAdminMovie(ctx context.Context, id int64, bunnyCDNHost string) (map[string]interface{}, error)
 	CreateAdminMovie(ctx context.Context, normalizedBody, rawBody map[string]interface{}) (map[string]interface{}, int64, error)
 	UpdateAdminMovie(ctx context.Context, id int64, normalizedBody, rawBody map[string]interface{}) error

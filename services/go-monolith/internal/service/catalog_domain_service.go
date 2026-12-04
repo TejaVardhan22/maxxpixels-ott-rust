@@ -116,15 +116,15 @@ func (s *CatalogDomainService) ListLegalPages(ctx context.Context) ([]map[string
 	return s.repo.ListLegalPages(ctx)
 }
 
-func (s *CatalogDomainService) ListAdminMovies(ctx context.Context, page, size int, contentType string) (map[string]interface{}, error) {
-	return s.listMovies(ctx, page, size, contentType, false)
+func (s *CatalogDomainService) ListAdminMovies(ctx context.Context, page, size int, filter repositories.MovieListFilter) (map[string]interface{}, error) {
+	return s.listMovies(ctx, page, size, filter, false)
 }
 
 func (s *CatalogDomainService) ListPublicMovies(ctx context.Context, page, size int, contentType string) (map[string]interface{}, error) {
-	return s.listMovies(ctx, page, size, contentType, true)
+	return s.listMovies(ctx, page, size, repositories.MovieListFilter{Type: contentType}, true)
 }
 
-func (s *CatalogDomainService) listMovies(ctx context.Context, page, size int, contentType string, publishedOnly bool) (map[string]interface{}, error) {
+func (s *CatalogDomainService) listMovies(ctx context.Context, page, size int, filter repositories.MovieListFilter, publishedOnly bool) (map[string]interface{}, error) {
 	if page <= 0 {
 		page = 1
 	}
@@ -135,7 +135,11 @@ func (s *CatalogDomainService) listMovies(ctx context.Context, page, size int, c
 		size = 1000
 	}
 	offset := (page - 1) * size
-	rows, total, err := s.repo.ListMovies(ctx, strings.ToUpper(strings.TrimSpace(contentType)), size, offset, publishedOnly)
+	filter.Type = strings.ToUpper(strings.TrimSpace(filter.Type))
+	filter.ContentType = strings.ToUpper(strings.TrimSpace(filter.ContentType))
+	filter.Language = strings.ToLower(strings.TrimSpace(filter.Language))
+	filter.Title = strings.TrimSpace(filter.Title)
+	rows, total, err := s.repo.ListMovies(ctx, filter, size, offset, publishedOnly)
 	if err != nil {
 		return nil, err
 	}

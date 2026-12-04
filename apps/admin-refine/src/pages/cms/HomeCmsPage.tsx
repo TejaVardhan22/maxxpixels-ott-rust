@@ -31,6 +31,8 @@ import { apiGet, apiPost, apiPut, apiDelete, extractArray } from "../../provider
 
 const { Title } = Typography;
 
+type CatalogOption = { value: string; label: string };
+
 export const HomeCmsPage: React.FC = () => {
   const [sections, setSections] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
@@ -39,8 +41,16 @@ export const HomeCmsPage: React.FC = () => {
   const [form] = Form.useForm();
 
   const [itemModal, setItemModal] = useState<{ open: boolean; section?: any }>({ open: false });
-  const [catalog, setCatalog] = useState<any[]>([]);
-  const [selectedContentId, setSelectedContentId] = useState<string | undefined>(undefined);
+  const [languages, setLanguages] = useState<CatalogOption[]>([]);
+  const [contentTypes, setContentTypes] = useState<CatalogOption[]>([]);
+  const [language, setLanguage] = useState<string>();
+  const [contentType, setContentType] = useState<string>();
+  const [titleQuery, setTitleQuery] = useState("");
+  const [catalog, setCatalog] = useState<CatalogOption[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState(false);
+  const [selectedTitle, setSelectedTitle] = useState<CatalogOption>();
+  const [attaching, setAttaching] = useState(false);
 
   const loadSections = async () => {
     setLoading(true);
@@ -58,6 +68,62 @@ export const HomeCmsPage: React.FC = () => {
   useEffect(() => {
     loadSections();
   }, []);
+
+  useEffect(() => {
+    if (!itemModal.open) return;
+    let active = true;
+
+    apiGet("/admin/languages").then((response) => {
+      if (!active) return;
+      setLanguages(extractArray(response)
+        .map((row) => ({ value: String(row.code || "").trim(), label: row.name || row.code }))
+        .filter((option) => option.value));
+    }).catch(() => { if (active) message.error("Failed to load languages"); });
+
+    apiGet("/admin/content-types").then((response) => {
+      if (!active) return;
+      setContentTypes(extractArray(response)
+        .map((row) => ({
+          value: String(row.slug || row.code || row.title || row.name || "").trim().toUpperCase().replace(/[\s-]+/g, "_"),
+          label: row.title || row.name || row.slug || row.code,
+        }))
+        .filter((option) => option.value));
+    }).catch(() => { if (active) message.error("Failed to load content types"); });
+
+    return () => { active = false; };
+  }, [itemModal.open]);
+
+  useEffect(() => {
+    if (!itemModal.open) return;
+    let active = true;
+    const filters = new URLSearchParams({ size: "100" });
+    if (language) filters.set("language", language);
+    if (contentType) filters.set("contentType", contentType);
+    if (titleQuery.trim()) filters.set("q", titleQuery.trim());
+
+    setCatalog([]);
+    setCatalogError(false);
+    setCatalogLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await apiGet(`/admin/movies?${filters}`);
+        if (!active) return;
+        setCatalog(extractArray(response).map((row) => ({
+          value: String(row.id),
+          label: [row.title, row.contentType || row.type || "MOVIE", row.originalLanguage].filter(Boolean).join(" · "),
+        })));
+      } catch {
+        if (active) setCatalogError(true);
+      } finally {
+        if (active) setCatalogLoading(false);
+      }
+    }, titleQuery ? 250 : 0);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [itemModal.open, language, contentType, titleQuery]);
 
   const openModal = (rec?: any, preset?: { title: string; sectionType: string; layout: string }) => {
     setEditing(rec || null);
@@ -140,28 +206,26 @@ export const HomeCmsPage: React.FC = () => {
     }
   };
 
-  const openAttachModal = async (section: any) => {
+  const openAttachModal = (section: any) => {
+    setLanguage(undefined);
+    setContentType(undefined);
+    setTitleQuery("");
+    setSelectedTitle(undefined);
     setItemModal({ open: true, section });
-    setSelectedContentId(undefined);
-    if (!catalog.length) {
-      try {
-        const res = await apiGet("/admin/movies?size=100");
-        setCatalog(extractArray(res));
-      } catch {
-        setCatalog([]);
-      }
-    }
   };
 
   const attachItem = async () => {
-    if (!itemModal.section?.id || !selectedContentId) return;
+    if (!itemModal.section?.id || !selectedTitle || attaching) return;
+    setAttaching(true);
     try {
-      await apiPost(`/admin/cms/sections/${itemModal.section.id}/items`, { contentId: selectedContentId });
+      await apiPost(`/admin/cms/sections/${itemModal.section.id}/items`, { contentId: selectedTitle.value });
       message.success("Title attached to home row");
       setItemModal({ open: false });
       loadSections();
     } catch (e: any) {
       message.error(e.message || "Failed to attach item");
+    } finally {
+      setAttaching(false);
     }
   };
 
@@ -302,18 +366,55 @@ export const HomeCmsPage: React.FC = () => {
       <Modal
         title={`Attach Title to "${itemModal.section?.title || ""}"`}
         open={itemModal.open}
+        okText="Attach Title"
+        okButtonProps={{ disabled: !selectedTitle }}
+        confirmLoading={attaching}
         onOk={attachItem}
-        onCancel={() => setItemModal({ open: false })}
+        onCancel={() => { if (!attaching) setItemModal({ open: false }); }}
       >
-        <Select
-          showSearch
-          style={{ width: "100%" }}
-          placeholder="Select a movie / title to attach"
-          optionFilterProp="label"
-          value={selectedContentId}
-          onChange={setSelectedContentId}
-          options={catalog.map((c: any) => ({ value: String(c.id), label: `${c.title} (${c.contentType || "MOVIE"})` }))}
-        />
+        <Form layout="vertical" disabled={attaching}>
+          <Row gutter={12}>
+            <Col xs={24} sm={12}>
+              <Form.Item label="Language" htmlFor="rail-title-language">
+                <Select
+                  id="rail-title-language"
+                  allowClear
+                  showSearch={{ optionFilterProp: "label" }}
+                  placeholder="All languages"
+                  value={language}
+                  options={languages}
+                  onChange={(value) => { setLanguage(value); setSelectedTitle(undefined); }}
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item label="Content Type" htmlFor="rail-title-type">
+                <Select
+                  id="rail-title-type"
+                  allowClear
+                  showSearch={{ optionFilterProp: "label" }}
+                  placeholder="All content types"
+                  value={contentType}
+                  options={contentTypes}
+                  onChange={(value) => { setContentType(value); setSelectedTitle(undefined); }}
+                />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item label="Title" htmlFor="rail-title">
+            <Select
+              id="rail-title"
+              labelInValue
+              showSearch={{ searchValue: titleQuery, onSearch: setTitleQuery, filterOption: false }}
+              placeholder="Search by title"
+              loading={catalogLoading}
+              notFoundContent={catalogLoading ? "Loading titles…" : catalogError ? "Could not load titles" : "No matching titles"}
+              value={selectedTitle}
+              onChange={setSelectedTitle}
+              options={catalog}
+            />
+          </Form.Item>
+        </Form>
       </Modal>
     </div>
   );

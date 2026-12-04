@@ -243,13 +243,27 @@ func (r *catalogAdminGormRepo) ListPublicCategoryContent(ctx context.Context, ca
 	return rows, nil
 }
 
-func (r *catalogAdminGormRepo) ListMovies(ctx context.Context, contentType string, size, offset int, publishedOnly bool) ([]map[string]interface{}, int64, error) {
+func (r *catalogAdminGormRepo) ListMovies(ctx context.Context, filter repositories.MovieListFilter, size, offset int, publishedOnly bool) ([]map[string]interface{}, int64, error) {
 	q := r.db.WithContext(ctx).Table("contents")
 	if publishedOnly {
 		q = q.Where("UPPER(status) = 'PUBLISHED'")
 	}
-	if contentType != "" && contentType != "ALL" {
-		q = q.Where("UPPER(COALESCE(content_type,'')) = ? OR UPPER(COALESCE(type,'')) = ?", contentType, contentType)
+	if filter.Type != "" && filter.Type != "ALL" {
+		q = q.Where("UPPER(COALESCE(content_type,'')) = ? OR UPPER(COALESCE(type,'')) = ?", filter.Type, filter.Type)
+	}
+	if filter.ContentType != "" && filter.ContentType != "ALL" {
+		q = q.Where(`REGEXP_REPLACE(
+			UPPER(COALESCE(NULLIF(TRIM(content_type), ''), NULLIF(TRIM(type), ''), 'MOVIE')),
+			'[[:space:]-]+', '_', 'g'
+		) = ?`, filter.ContentType)
+	}
+	if filter.Language != "" {
+		// Older catalog entries may store a language name in the code column.
+		languageNames := r.db.Table("languages").Select("LOWER(TRIM(name))").Where("LOWER(TRIM(code)) = ?", filter.Language)
+		q = q.Where("LOWER(TRIM(original_language_code)) = ? OR LOWER(TRIM(original_language_code)) IN (?)", filter.Language, languageNames)
+	}
+	if filter.Title != "" {
+		q = q.Where("STRPOS(LOWER(title), LOWER(?)) > 0", filter.Title)
 	}
 	var total int64
 	if err := q.Session(&gorm.Session{}).Count(&total).Error; err != nil {
