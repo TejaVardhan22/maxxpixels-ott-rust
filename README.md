@@ -97,6 +97,8 @@ Key settings to verify:
 
 ## 3. Deploy
 
+For the `codex/deploy-prep` VPS release, see the [deployment runbook](infra/DEPLOYMENT_RUNBOOK.md) for the change summary, database migrations, build commands, and verification checks.
+
 ```bash
 ./deploy.sh
 # or

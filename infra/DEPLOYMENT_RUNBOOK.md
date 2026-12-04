@@ -1,0 +1,152 @@
+# MaxxPixels deployment runbook
+
+Deploy from `codex/deploy-prep`. This runbook uses the VPS checkout at `/opt/maxxpixels-ott-rust` and its existing `maxxpixels-postgres` container. Admin and Producer share the Admin Refine image. The React Native app has a separate release.
+
+## What changed and why
+
+| Area | Change and reason |
+| --- | --- |
+| Go API and Admin CMS | Section creation populates the required `sections.type` field. Outbox retries use the columns available in the deployed schema. These changes address `ERR-7054FB` and `ERR-26FE15`. |
+| Admin and Producer access | The API scopes sessions to the portal selected at sign-in and checks the account's current roles on protected routes. First-time Admins enter their password, scan the Google Authenticator QR, and confirm with an authenticator code. Returning Admins enter their current authenticator code. |
+| Producer MFA | Producers whose policy requires MFA see a QR during first-time setup and confirm it with an SMS code sent by MSG91 to the registered Indian mobile number and a Google Authenticator code. Admins can set an individual Producer's policy to inherit, required, or disabled in the Producer record. |
+| Viewer sign-in and profile | Web and mobile phone sign-in use SMS OTP. A viewer changing their profile email verifies the new address by email before it is saved. |
+| Session storage | Refresh tokens use a stored session ID for rotation and revocation. Device checks use a revocation timestamp to reject signed-out credentials. Two additive SQL migrations bring older production tables up to date. |
+| PostgreSQL and Redis | The production Go API requires PostgreSQL TLS and a non-superuser login. The recovery script configures the actual PostgreSQL container while preserving the existing OTT database and its data. Redis requires a password, and the GlitchTip services use it when they share that Redis instance. |
+| Sensitive records and backups | With a field keyring configured, the Go API encrypts supported Producer KYC and bank fields and Marketing Agent identity fields. Portal authenticator seeds are encrypted, with optional RLS on their table. Portable PostgreSQL backups use isolated staging and produce an encrypted archive with a signed manifest for private Bunny Storage. |
+| Go Games and OTT | Games uses its own database and resource limits. The Monolith proxies Games requests, and Go Games limits calls back into OTT. The mobile app opens a signed PlayforFun URL and reads the wallet ID and balance from the Go Games response. |
+| Coin recharge | After Razorpay verification, Go Games commits the recharge and sends PlayforFun a grant using the same gamer ID as the launch URL. A provider failure can leave the local recharge in `PENDING_PFF_SYNC`, so check both the local payment and the provider result. |
+| Web and background work | CMS HTML rendering and protected playback were hardened. The Monolith uses bounded Go workers for background work previously wired through Kafka. |
+
+The two production login errors and their fixes are recorded below. The complete release diff is available on [GitHub](https://github.com/TejaVardhan22/maxxpixels-ott-rust/compare/98d7072...codex/deploy-prep).
+
+## 1. Pull the release and check configuration
+
+Run on the VPS.
+
+```bash
+cd /opt/maxxpixels-ott-rust
+git status --short --branch
+git pull --ff-only origin codex/deploy-prep
+```
+
+For a split environment, keep production settings in `.env.ott` and `.env.games`, then regenerate `.env`. A deployment with a single `.env` starts at `docker compose config -q`.
+
+```bash
+if [ -f .env.ott ] && [ -f .env.games ]; then
+  make env-check && make env-combine
+fi
+docker compose config -q
+```
+
+| Setting | What to verify |
+| --- | --- |
+| PostgreSQL | `DB_HOST=maxxpixels-postgres` for this VPS. Use the existing non-superuser runtime login. Keep the working `DB_SSLMODE` and `PGSSLROOTCERT`. When `DB_HOST`, `DB_USER`, and `DB_NAME` are set, these settings take precedence over the connection URL. Keep the URL consistent. |
+| Redis and JWT | Keep the existing `REDIS_PASSWORD`. The API and Games use the same `JWT_SECRET`, which the Monolith requires to be at least 32 bytes. |
+| Portal enrollment | Keep the existing `PORTAL_TOTP_ENCRYPTION_KEY` so enrolled users can continue signing in. SMS delivery uses `MSG91_AUTH_KEY` and `MSG91_TEMPLATE_ID`. Keep the account's registered mobile number current for Producer enrollment. |
+| Games | Set `GAMES_DATABASE_URL` to the separate Games database and configure `PLAYFORFUN_TENANT_ID` and `PLAYFORFUN_SECRET`. Configure the Razorpay keys and webhook secret for recharges. |
+| Backups | Follow the [backup and recovery runbook](DB_BACKUP_RECOVERY.md) for key files, the backup login, optional RLS, and private Bunny Storage. |
+
+## 2. Apply both login migrations to the existing OTT database
+
+Run each command as the database table owner. Both migrations are additive and safe to rerun. If the previous repair already printed `COMMIT`, the corresponding migration is in place. The API can use the new columns without a restart.
+
+```bash
+docker exec -i -u postgres maxxpixels-postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d maxxpixels_ott < infra/sql/05_refresh_token_sessions.sql
+```
+
+```bash
+docker exec -i -u postgres maxxpixels-postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d maxxpixels_ott < infra/sql/06_device_session_columns.sql
+```
+
+- **`ERR-C3368C` after entering the authenticator code.** The first migration adds `refresh_tokens.session_id`, its unique index, and the nullable companion columns. Sign-in can then store a refresh session.
+- **Successful Admin sign-in sends the browser back to login.** The second migration adds `devices.revoked_at` and `devices.updated_at`. The dashboard can then validate the session and enforce device revocation.
+
+## 3. Build and start the server services
+
+Build while the running containers are still available. Start only the named services so the VPS database and other Compose workloads can stay running.
+
+```bash
+docker compose build api games web admin
+```
+
+```bash
+docker compose up -d --no-build --wait api games web admin
+```
+
+If Go Monolith reports `server refused TLS connection`, check PostgreSQL inside the container named in the error. The PostgreSQL instance on the VPS host has its own settings.
+
+```bash
+docker exec -u postgres maxxpixels-postgres psql -XAtq -U postgres -d maxxpixels_ott -c 'SHOW ssl'
+```
+
+For the existing `maxxpixels-postgres` installation, use the tested recovery script when TLS or the restricted API login still needs provisioning. Run it from the checkout after building the images and applying the login migrations.
+
+```bash
+bash scripts/recover-postgres-tls.sh
+```
+
+The script enables TLS in the container, keeps the certificate with the database, and installs the public certificate for the API to trust. It uses `maxxpixels_ott_runtime` for API connections and writes the generated login settings to the VPS environment. It reloads PostgreSQL and starts the API, then Web and Admin. Run the named-service command above to include Games.
+
+## 4. Verify the deployment
+
+```bash
+docker compose ps
+make health
+curl -fsS http://127.0.0.1:8090/health
+```
+
+Expect HTTP `200` for API, Games, Web, and Admin. Games health also reports `"gamesDb":"UP"` and `"playforfunConfigured":true` when the Game DB and provider configuration are present.
+
+| Check | Expected result |
+| --- | --- |
+| Admin and Producer | A valid sign-in reaches the appropriate dashboard. An enrolled Admin uses a fresh Google Authenticator code. A first-time Producer with MFA required receives an SMS and sees the QR. |
+| OTT | The Web catalog loads and a permitted test title starts playback. |
+| Games | A signed-in test viewer can open the arena and see their gamer ID and coin balance. For a sandbox recharge, check the PlayforFun grant log as well as the local balance. |
+| Optional GlitchTip | The web container is healthy, and the worker is connected to Redis and processing jobs. |
+
+Inspect recent container logs or search for an API error reference.
+
+```bash
+docker logs --tail 50 maxx-monolith
+docker logs --tail 50 maxx-games
+docker logs maxx-monolith 2>&1 | grep -F 'ERR-C3368C'
+docker logs --since 30m maxx-games 2>&1 | grep -E 'Coin recharge settled|PFF coins/grant|PENDING_PFF_SYNC'
+```
+
+Docker keeps up to five 10 MB log files per core container. For a failed PlayforFun grant, the Games log includes its HTTP status and response when one was received. The local recharge can succeed while the provider grant is pending.
+
+If the VPS uses GlitchTip, set its database and Redis connection in the environment before running its migration and starting its services.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.sentry.yml run --rm sentry-migrate
+docker compose -f docker-compose.yml -f docker-compose.sentry.yml up -d --wait sentry-web sentry-worker
+docker logs --tail 50 maxx-sentry-worker
+```
+
+## 5. Local Docker and the mobile release
+
+Run these from a development checkout. Use the project's local environment and simulator or test device.
+
+```bash
+make local-up
+make health
+```
+
+Build Android from a workstation with the project's Android signing configuration. Publish the AAB through the normal mobile release process for existing users to receive the wallet and other mobile fixes.
+
+```bash
+cd apps/mobile
+npm ci
+npm test -- --runInBand --watchman=false
+npx tsc --noEmit
+npm run build:bundle:release
+```
+
+The AAB is written to `apps/mobile/MaxxPixels-release-v1.0.37.aab`. Use `npm run build:apk:release` for a signed APK to test directly on an Android device. Build iOS through the project's existing Xcode signing and release process.
+
+## Verification performed
+
+- Reproduced the legacy schema failures in Docker, applied both migrations, and verified refresh-token issuance and rotation, Admin dashboard session checks, and device revocation. Existing test rows were preserved.
+- Tested PostgreSQL certificate verification and API startup with a non-superuser role against a disposable database.
+- Verified first-time portal enrollment and the QR in local tests. The MSG91 and Razorpay tests used simulated provider responses.
+- Opened the live PlayforFun arena as a synthetic viewer. The test established the signed launch flow. Production recharge delivery requires checking the VPS Games logs.
