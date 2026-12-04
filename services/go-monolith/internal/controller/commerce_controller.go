@@ -176,7 +176,7 @@ func (c *CommerceController) RazorpaySync(w http.ResponseWriter, r *http.Request
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	resp, err := c.svc.SyncRazorpay(r.Context())
+	resp, err := c.svc.SyncRazorpay(r.Context(), strings.TrimSpace(r.URL.Query().Get("subscriptionId")))
 	if err != nil {
 		WriteServiceError(w, err)
 		return
@@ -266,7 +266,7 @@ func (c *CommerceController) AdminPayments(w http.ResponseWriter, r *http.Reques
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		rows, err := c.svc.AdminListPayments(ctx, strings.TrimSpace(r.URL.Query().Get("search")))
+		rows, err := c.svc.AdminListPayments(ctx, strings.TrimSpace(r.URL.Query().Get("search")), strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("billingType"))))
 		if err != nil {
 			WriteServiceError(w, err)
 			return

@@ -1,12 +1,26 @@
 import React, { useEffect, useState } from "react";
-import { Card, Table, Button, Space, Tag, Input, Popconfirm, message, Typography, Modal, Descriptions } from "antd";
+import { Card, Table, Button, Space, Tag, Input, Select, message, Typography, Modal, Descriptions } from "antd";
 import { SearchOutlined, ReloadOutlined, RollbackOutlined, EyeOutlined } from "@ant-design/icons";
 import { apiGet, apiPost, extractArray } from "../../providers/api";
+
+const billingTypes = {
+  DIRECT: { label: "Direct checkout", color: "blue" },
+  AUTOPAY_INITIAL: { label: "Autopay first payment", color: "cyan" },
+  AUTOPAY_RENEWAL: { label: "Autopay renewal", color: "purple" },
+  UNKNOWN: { label: "Unclassified", color: "default" },
+};
+
+function billingTypeTag(value?: string) {
+  const type = billingTypes[value as keyof typeof billingTypes] || billingTypes.UNKNOWN;
+  return <Tag color={type.color}>{type.label}</Tag>;
+}
 
 export const PaymentsPage: React.FC = () => {
   const [rows, setRows] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
+  const [billingType, setBillingType] = useState("ALL");
+  const [syncing, setSyncing] = useState(false);
   const [refundModal, setRefundModal] = useState<any>(null);
   const [refundOtp, setRefundOtp] = useState("");
   const [otpSent, setOtpSent] = useState(false);
@@ -14,10 +28,12 @@ export const PaymentsPage: React.FC = () => {
   const [refundLoading, setRefundLoading] = useState(false);
   const [viewPayment, setViewPayment] = useState<any>(null);
 
-  const load = async () => {
+  const load = async (type = billingType) => {
     setLoading(true);
     try {
-      const data = await apiGet(`/admin/payments?size=100${search ? `&search=${encodeURIComponent(search)}` : ""}`);
+      const params = new URLSearchParams({ billingType: type });
+      if (search.trim()) params.set("search", search.trim());
+      const data = await apiGet(`/admin/payments?${params}`);
       setRows(extractArray(data));
     } catch (e: any) {
       message.error(e?.message || "Failed loading payments");
@@ -27,6 +43,25 @@ export const PaymentsPage: React.FC = () => {
   };
 
   useEffect(() => { load(); }, []);
+
+  const syncRazorpay = async (subscriptionId?: string) => {
+    setSyncing(true);
+    try {
+      const query = subscriptionId ? `?${new URLSearchParams({ subscriptionId })}` : "";
+      const result = await apiPost(`/admin/razorpay/sync${query}`, {});
+      const summary = `${result?.synced?.payments ?? 0} payments recovered. ${result?.synced?.subscriptions ?? 0} subscriptions checked.`;
+      if (result?.status === "partial") {
+        message.warning(`Razorpay sync completed with errors. ${summary}`);
+      } else {
+        message.success(result?.moreSubscriptions ? `${summary} The billing worker checks the remaining subscriptions.` : summary);
+      }
+      await load();
+    } catch (e: any) {
+      message.error(e?.message || "Razorpay sync failed");
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const openRefund = (p: any) => {
     setRefundModal(p);
@@ -68,10 +103,17 @@ export const PaymentsPage: React.FC = () => {
     <Card
       title={<Typography.Title level={4} style={{ margin: 0 }}>Payments & Transactions</Typography.Title>}
       extra={
-        <Space>
-          <Input prefix={<SearchOutlined />} placeholder="Search order / payment ID..." value={search} onChange={(e) => setSearch(e.target.value)} onPressEnter={load} style={{ width: 240 }} />
-          <Button onClick={async () => { try { const r:any = await apiPost("/admin/razorpay/sync", {}); message.success(`Razorpay synced: ${JSON.stringify(r?.synced || r)}`); load(); } catch(e:any){ message.error(e?.message||"Sync failed"); } }}>Sync Razorpay</Button>
-          <Button icon={<ReloadOutlined />} onClick={load} />
+        <Space wrap>
+          <Input prefix={<SearchOutlined />} placeholder="Order, payment or subscription ID" value={search} onChange={(e) => setSearch(e.target.value)} onPressEnter={() => load()} style={{ width: 260 }} />
+          <Select
+            aria-label="Billing type"
+            value={billingType}
+            style={{ minWidth: 180 }}
+            options={[{ value: "ALL", label: "All billing types" }, ...Object.entries(billingTypes).map(([value, type]) => ({ value, label: type.label }))]}
+            onChange={(type) => { setBillingType(type); load(type); }}
+          />
+          <Button loading={syncing} onClick={() => syncRazorpay(search.trim().startsWith("sub_") ? search.trim() : undefined)}>Sync Razorpay</Button>
+          <Button aria-label="Refresh payments" icon={<ReloadOutlined />} onClick={() => load()} />
         </Space>
       }
     >
@@ -86,8 +128,9 @@ export const PaymentsPage: React.FC = () => {
           { title: "User", dataIndex: "userName", render: (v, r) => <div><strong>{r.userPhone || r.phone || "—"}</strong><div style={{fontSize:12,opacity:0.7}}>{v || r.userEmail || "—"}</div></div> },
           { title: "Amount", dataIndex: "amount", render: (v, r) => `${r.currency || "INR"} ${v ?? 0}` },
           { title: "Provider", dataIndex: "provider", render: (v) => <Tag>{v || "RAZORPAY"}</Tag> },
+          { title: "Billing Type", dataIndex: "billingType", render: billingTypeTag },
           { title: "Status", dataIndex: "status", render: (v) => { const s = String(v||"").toUpperCase(); const ok = ["CAPTURED","PAID","SUCCESS","COMPLETED"].includes(s); const refunded = s === "REFUNDED"; return <Tag color={ok?"green":refunded?"orange":"red"}>{ok?"SUCCESS":refunded?"REFUNDED":"FAILED"}</Tag>; } },
-          { title: "Date", dataIndex: "createdAt", render: (v) => { if(!v) return "—"; const d=new Date(v); return isNaN(d.getTime())?String(v):d.toLocaleString(); } },
+          { title: "Date", dataIndex: "createdAt", render: (v, row) => { const date = row.paidAt || v; return date ? new Date(date).toLocaleString() : "—"; } },
           {
             title: "Actions",
             width: 170,
@@ -113,6 +156,8 @@ export const PaymentsPage: React.FC = () => {
             <Descriptions.Item label="Order ID">{viewPayment.orderId || viewPayment.order_id || "—"}</Descriptions.Item>
             <Descriptions.Item label="Provider Payment ID">{viewPayment.providerPaymentId || viewPayment.provider_payment_id || "—"}</Descriptions.Item>
             <Descriptions.Item label="Provider Order ID">{viewPayment.providerOrderId || viewPayment.provider_order_id || "—"}</Descriptions.Item>
+            <Descriptions.Item label="Billing Type">{billingTypeTag(viewPayment.billingType)}</Descriptions.Item>
+            <Descriptions.Item label="Razorpay Subscription ID">{viewPayment.providerSubscriptionId || "—"}</Descriptions.Item>
             <Descriptions.Item label="User">{viewPayment.userName || "—"} ({viewPayment.userPhone || "—"}) {viewPayment.userEmail ? `- ${viewPayment.userEmail}` : ""}</Descriptions.Item>
             <Descriptions.Item label="Amount">{viewPayment.currency || "INR"} {viewPayment.amount ?? "—"}</Descriptions.Item>
             <Descriptions.Item label="Refunded Amount">{viewPayment.currency || "INR"} {viewPayment.refundedAmount ?? viewPayment.refunded_amount ?? 0}</Descriptions.Item>

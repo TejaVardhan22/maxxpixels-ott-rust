@@ -472,27 +472,29 @@ type Page struct {
 func (Page) TableName() string { return "pages" }
 
 type Payment struct {
-	ID                int64      `gorm:"column:id;primaryKey" json:"id,omitempty"`
-	PaymentId         *string    `gorm:"column:payment_id" json:"paymentId,omitempty"`
-	OrderId           *string    `gorm:"column:order_id" json:"orderId,omitempty"`
-	Amount            float64    `gorm:"column:amount" json:"amount,omitempty"`
-	CreatedAt         time.Time  `gorm:"column:created_at" json:"createdAt,omitempty"`
-	PaymentMethod     *string    `gorm:"column:payment_method" json:"paymentMethod,omitempty"`
-	ProviderPaymentId *string    `gorm:"column:provider_payment_id" json:"providerPaymentId,omitempty"`
-	Status            string     `gorm:"column:status" json:"status,omitempty"`
-	TransactionId     string     `gorm:"column:transaction_id" json:"transactionId,omitempty"`
-	PaymentOrderId    int64      `gorm:"column:payment_order_id" json:"paymentOrderId,omitempty"`
-	UserId            *int64     `gorm:"column:user_id" json:"userId,omitempty"`
-	Provider          *string    `gorm:"column:provider" json:"provider,omitempty"`
-	ProviderOrderId   *string    `gorm:"column:provider_order_id" json:"providerOrderId,omitempty"`
-	ProviderSignature *string    `gorm:"column:provider_signature" json:"providerSignature,omitempty"`
-	TaxAmount         *float64   `gorm:"column:tax_amount" json:"taxAmount,omitempty"`
-	RefundedAmount    *float64   `gorm:"column:refunded_amount" json:"refundedAmount,omitempty"`
-	Currency          *string    `gorm:"column:currency" json:"currency,omitempty"`
-	ErrorCode         *string    `gorm:"column:error_code" json:"errorCode,omitempty"`
-	ErrorDescription  *string    `gorm:"column:error_description" json:"errorDescription,omitempty"`
-	FailureReason     *string    `gorm:"column:failure_reason" json:"failureReason,omitempty"`
-	PaidAt            *time.Time `gorm:"column:paid_at" json:"paidAt,omitempty"`
+	ID                     int64      `gorm:"column:id;primaryKey" json:"id,omitempty"`
+	PaymentId              *string    `gorm:"column:payment_id" json:"paymentId,omitempty"`
+	OrderId                *string    `gorm:"column:order_id" json:"orderId,omitempty"`
+	Amount                 float64    `gorm:"column:amount" json:"amount,omitempty"`
+	CreatedAt              time.Time  `gorm:"column:created_at" json:"createdAt,omitempty"`
+	PaymentMethod          *string    `gorm:"column:payment_method" json:"paymentMethod,omitempty"`
+	ProviderPaymentId      *string    `gorm:"column:provider_payment_id" json:"providerPaymentId,omitempty"`
+	ProviderSubscriptionID *string    `gorm:"column:provider_subscription_id" json:"providerSubscriptionId,omitempty"`
+	BillingType            *string    `gorm:"column:billing_type" json:"billingType,omitempty"`
+	Status                 string     `gorm:"column:status" json:"status,omitempty"`
+	TransactionId          string     `gorm:"column:transaction_id" json:"transactionId,omitempty"`
+	PaymentOrderId         int64      `gorm:"column:payment_order_id" json:"paymentOrderId,omitempty"`
+	UserId                 *int64     `gorm:"column:user_id" json:"userId,omitempty"`
+	Provider               *string    `gorm:"column:provider" json:"provider,omitempty"`
+	ProviderOrderId        *string    `gorm:"column:provider_order_id" json:"providerOrderId,omitempty"`
+	ProviderSignature      *string    `gorm:"column:provider_signature" json:"providerSignature,omitempty"`
+	TaxAmount              *float64   `gorm:"column:tax_amount" json:"taxAmount,omitempty"`
+	RefundedAmount         *float64   `gorm:"column:refunded_amount" json:"refundedAmount,omitempty"`
+	Currency               *string    `gorm:"column:currency" json:"currency,omitempty"`
+	ErrorCode              *string    `gorm:"column:error_code" json:"errorCode,omitempty"`
+	ErrorDescription       *string    `gorm:"column:error_description" json:"errorDescription,omitempty"`
+	FailureReason          *string    `gorm:"column:failure_reason" json:"failureReason,omitempty"`
+	PaidAt                 *time.Time `gorm:"column:paid_at" json:"paidAt,omitempty"`
 }
 
 func (Payment) TableName() string { return "payments" }

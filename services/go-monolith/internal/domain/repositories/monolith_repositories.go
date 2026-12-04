@@ -222,6 +222,30 @@ type PlaybackAdminRepository interface {
 	DirectIncrementViewCount(ctx context.Context, contentID int64) error
 }
 
+type RazorpaySubscriptionCharge struct {
+	SubscriptionID string
+	PaymentID      string
+	OrderID        string
+	AmountPaise    int64
+	Currency       string
+	Method         string
+	PaidAt         time.Time
+	PeriodEnd      time.Time
+	Initial        bool
+	Failed         bool
+}
+
+type RazorpayChargeResult struct {
+	Recorded bool
+	UserID   int64
+	PlanID   int64
+}
+
+type RazorpaySubscriptionTarget struct {
+	ID             int64
+	SubscriptionID string
+}
+
 // CommerceAdminRepository handles plans, subscriptions, payment orders, payments, TVOD, coupons, and Razorpay sync.
 type CommerceAdminRepository interface {
 	HasActiveSubscription(ctx context.Context, userID int64) (bool, map[string]interface{})
@@ -251,7 +275,7 @@ type CommerceAdminRepository interface {
 	AdminDeletePlan(ctx context.Context, id int64) error
 
 	AdminGetPaymentAnalytics(ctx context.Context) (totalRevenue float64, activeSubs, txCount int64)
-	AdminListPayments(ctx context.Context, search string) ([]map[string]interface{}, error)
+	AdminListPayments(ctx context.Context, search, billingType string) ([]map[string]interface{}, error)
 	AdminGetPaymentByID(ctx context.Context, id int64) (map[string]interface{}, error)
 	AdminMarkPaymentRefunded(ctx context.Context, id int64, paymentOrderID int64, reason string, now time.Time) error
 
@@ -265,7 +289,8 @@ type CommerceAdminRepository interface {
 	UpdateWebhookStatus(provider, eventID, status, errMsg string)
 	UpsertRazorpayPayment(ctx context.Context, payment, order map[string]interface{}, status string, now time.Time) (isNewCaptured bool, userID, planID int64, amount float64, currency, providerPaymentID string, err error)
 	GetUserAndPlanForEmail(ctx context.Context, userID, planID int64) (email, fullName, planName string)
-	UpsertRazorpayInvoicePayment(ctx context.Context, invoice map[string]interface{}, now time.Time) error
+	ApplyRazorpaySubscriptionCharge(ctx context.Context, charge RazorpaySubscriptionCharge) (RazorpayChargeResult, error)
+	ListRazorpaySubscriptionTargets(ctx context.Context, afterID int64, subscriptionID string, limit int) ([]RazorpaySubscriptionTarget, error)
 	UpsertRazorpaySubscription(ctx context.Context, subEnt map[string]interface{}, status string, now time.Time) error
 	RecordNotificationHistory(ctx context.Context, channel, target, title, body, status, response string)
 }

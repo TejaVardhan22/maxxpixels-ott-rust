@@ -840,12 +840,6 @@ func (s *CommerceDomainService) handleRazorpayEvent(ctx context.Context, eventTy
 
 	handlePay := func(status string) error {
 		order := entity("order")
-		if subEnt != nil && repository.StrVal(subEnt, "id") != "" {
-			if order == nil {
-				order = make(map[string]interface{})
-			}
-			order["subscription_id"] = repository.StrVal(subEnt, "id")
-		}
 		isNew, uid, pid, amt, cur, ppid, err := s.repo.UpsertRazorpayPayment(ctx, payment, order, status, now)
 		if err == nil && isNew {
 			s.dispatchPaymentConfirmedAsync(ctx, uid, pid, amt, cur, ppid, now)
@@ -858,24 +852,14 @@ func (s *CommerceDomainService) handleRazorpayEvent(ctx context.Context, eventTy
 		return handlePay("CAPTURED")
 	case "payment.failed":
 		return handlePay("FAILED")
-	case "subscription.activated", "subscription.charged", "invoice.paid":
-		if payment != nil {
-			if err := handlePay("CAPTURED"); err != nil {
-				return err
-			}
-		}
-		if subEnt != nil {
-			if err := s.repo.UpsertRazorpaySubscription(ctx, subEnt, "ACTIVE", now); err != nil {
-				return err
-			}
-		}
-		if invoice != nil {
-			_ = s.repo.UpsertRazorpayInvoicePayment(ctx, invoice, now)
-		}
-		return nil
+	case "subscription.activated", "subscription.charged":
+		return s.applySubscriptionWebhook(ctx, subEnt, payment, false)
 	case "subscription.pending", "subscription.halted":
-		if subEnt != nil {
-			return s.repo.UpsertRazorpaySubscription(ctx, subEnt, strings.ToUpper(strings.TrimPrefix(eventType, "subscription.")), now)
+		return s.applySubscriptionWebhook(ctx, subEnt, payment, true)
+	case "invoice.paid":
+		if subID := repository.StrVal(invoice, "subscription_id"); subID != "" {
+			_, _, _, err := s.reconcileRazorpaySubscriptions(ctx, 0, subID)
+			return err
 		}
 	case "subscription.cancelled", "subscription.completed":
 		if subEnt != nil {
@@ -886,108 +870,11 @@ func (s *CommerceDomainService) handleRazorpayEvent(ctx context.Context, eventTy
 			return s.repo.UpsertRazorpaySubscription(ctx, subEnt, status, now)
 		}
 	case "invoice.payment_failed":
-		if subEnt != nil {
-			_ = s.repo.UpsertRazorpaySubscription(ctx, subEnt, "PAST_DUE", now)
-		}
 		if payment != nil {
-			_ = handlePay("FAILED")
+			return handlePay("FAILED")
 		}
 	}
 	return nil
-}
-
-func (s *CommerceDomainService) fetchRazorpayItems(ctx context.Context, key, secret, url string) ([]interface{}, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.SetBasicAuth(key, secret)
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("razorpay %s: %s", resp.Status, string(body))
-	}
-	var out struct {
-		Items []interface{} `json:"items"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, err
-	}
-	return out.Items, nil
-}
-
-// SyncRazorpay concurrently fetches subscriptions and payments from Razorpay REST API and reconciles them locally.
-func (s *CommerceDomainService) SyncRazorpay(ctx context.Context) (map[string]interface{}, error) {
-	key := ""
-	secret := ""
-	if s.cfg != nil {
-		key = s.cfg.RazorpayKeyID
-		secret = s.cfg.RazorpayKeySecret
-	}
-	if key == "" || secret == "" {
-		return nil, BadRequestErr("razorpay keys not configured")
-	}
-
-	var (
-		subItems, payItems []interface{}
-		subErr, payErr     error
-	)
-	g, gctx := errgroup.WithContext(ctx)
-	g.Go(func() error {
-		subItems, subErr = s.fetchRazorpayItems(gctx, key, secret, "https://api.razorpay.com/v1/subscriptions?count=100")
-		return nil
-	})
-	g.Go(func() error {
-		payItems, payErr = s.fetchRazorpayItems(gctx, key, secret, "https://api.razorpay.com/v1/payments?count=100")
-		return nil
-	})
-	_ = g.Wait()
-
-	synced := map[string]int{"subscriptions": 0, "payments": 0}
-	now := time.Now().UTC()
-	if subErr == nil {
-		for _, it := range subItems {
-			ent, _ := it.(map[string]interface{})
-			status := strings.ToUpper(repository.StrVal(ent, "status"))
-			if status == "CHARGED" || status == "ACTIVE" || status == "AUTHENTICATED" {
-				status = "ACTIVE"
-			}
-			if status == "COMPLETED" {
-				status = "EXPIRED"
-			}
-			if err := s.repo.UpsertRazorpaySubscription(ctx, ent, status, now); err == nil {
-				synced["subscriptions"]++
-			}
-		}
-	}
-	if payErr == nil {
-		for _, it := range payItems {
-			ent, _ := it.(map[string]interface{})
-			st := strings.ToUpper(repository.StrVal(ent, "status"))
-			mapped := "FAILED"
-			if st == "CAPTURED" || st == "AUTHORIZED" {
-				mapped = "CAPTURED"
-			}
-			if isNew, uid, pid, amt, cur, ppid, err := s.repo.UpsertRazorpayPayment(ctx, ent, nil, mapped, now); err == nil {
-				synced["payments"]++
-				if isNew {
-					s.dispatchPaymentConfirmedAsync(ctx, uid, pid, amt, cur, ppid, now)
-				}
-			}
-		}
-	}
-
-	errStr := func(e error) string {
-		if e == nil {
-			return ""
-		}
-		return e.Error()
-	}
-	return map[string]interface{}{"status": "ok", "synced": synced, "subscriptionsErr": errStr(subErr), "paymentsErr": errStr(payErr)}, nil
 }
 
 func (s *CommerceDomainService) AdminListPlans(ctx context.Context) ([]map[string]interface{}, error) {
@@ -1041,8 +928,8 @@ func (s *CommerceDomainService) AdminGetPaymentAnalytics(ctx context.Context) ma
 	}
 }
 
-func (s *CommerceDomainService) AdminListPayments(ctx context.Context, search string) ([]map[string]interface{}, error) {
-	return s.repo.AdminListPayments(ctx, search)
+func (s *CommerceDomainService) AdminListPayments(ctx context.Context, search, billingType string) ([]map[string]interface{}, error) {
+	return s.repo.AdminListPayments(ctx, search, billingType)
 }
 
 func (s *CommerceDomainService) SetRefundOTPStore(store loginOTPStore) {

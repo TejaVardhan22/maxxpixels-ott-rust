@@ -2,75 +2,72 @@ package worker
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"sync"
 	"time"
 )
 
-// BillingWorker is a goroutine-based background worker that expires
-// ended subscriptions and handles recurring billing cycles.
+// BillingWorker reconciles Razorpay charges independently of webhook delivery.
 type BillingWorker struct {
-	mu      sync.Mutex
-	running bool
-	stopCh  chan struct{}
-	wg      sync.WaitGroup
+	mu        sync.Mutex
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	reconcile func(context.Context, int64) (int64, bool, error)
 }
 
 // NewBillingWorker creates a new BillingWorker.
-func NewBillingWorker() *BillingWorker {
-	return &BillingWorker{
-		stopCh: make(chan struct{}),
-	}
+func NewBillingWorker(reconcile func(context.Context, int64) (int64, bool, error)) *BillingWorker {
+	return &BillingWorker{reconcile: reconcile}
 }
 
 // Start launches the worker goroutine.
 func (w *BillingWorker) Start() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.running {
+	if w.cancel != nil {
 		return
 	}
-	w.running = true
+	ctx, cancel := context.WithCancel(context.Background())
+	w.cancel = cancel
 	w.wg.Add(1)
-	go w.run()
+	go w.run(ctx)
 }
 
 // Stop signals the worker goroutine to shut down and waits for it to exit.
 func (w *BillingWorker) Stop() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.running {
+	if w.cancel == nil {
 		return
 	}
-	close(w.stopCh)
+	w.cancel()
 	w.wg.Wait()
-	w.running = false
+	w.cancel = nil
 }
 
-func (w *BillingWorker) run() {
+func (w *BillingWorker) run(ctx context.Context) {
 	defer w.wg.Done()
-	ticker := time.NewTicker(300 * time.Second) // 5 minutes
-	defer ticker.Stop()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	var cursor int64
 
 	for {
 		select {
-		case <-w.stopCh:
-			log.Println("[billing-worker] shutting down")
+		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			if err := w.expireEndedSubscriptions(context.Background()); err != nil {
-				log.Printf("[billing-worker] error: %v", err)
+		case <-timer.C:
+			batchCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
+			next, more, err := w.reconcile(batchCtx, cursor)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				log.Printf("[billing-worker] Razorpay reconciliation: %v", err)
+			}
+			cursor = next
+			if more {
+				timer.Reset(15 * time.Second)
+			} else {
+				timer.Reset(5 * time.Minute)
 			}
 		}
 	}
 }
-
-// expireEndedSubscriptions marks ACTIVE subscriptions whose end date has passed as EXPIRED.
-func (w *BillingWorker) expireEndedSubscriptions(ctx context.Context) error {
-	_ = ctx
-	fmt.Println("[billing-worker] checking expired subscriptions (tick)")
-	return nil
-}
-
-var _ = sync.Mutex{}

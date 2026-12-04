@@ -333,7 +333,7 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, redisStore *cache.Store) *
 	// --- Workers ---
 	notificationWorker := worker.NewNotificationWorker()
 	analyticsWorker := worker.NewAnalyticsWorker()
-	billingWorker := worker.NewBillingWorker()
+	billingWorker := worker.NewBillingWorker(commerceDomainSvc.ReconcileRazorpaySubscriptionBatch)
 	eventWorker := worker.NewEventWorker()
 	scheduledPublishWorker := worker.NewScheduledPublishWorker(db)
 	backupWorker := worker.NewBackupWorker(db, cfg)
