@@ -7,11 +7,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/pkg/auth"
+	"github.com/maxxpixels/go-monolith/pkg/httpx"
 )
 
 func computeTestHMAC(payload, secret string) string {
@@ -139,7 +143,7 @@ func TestCommerceDomainService_ValidateCoupon(t *testing.T) {
 			"maxDiscountAmount": float64(200),
 		},
 	}
-	svc := NewCommerceDomainService(repo, nil, nil, nil, nil)
+	svc := NewCommerceDomainService(repo, nil, nil, nil)
 	res, err := svc.ValidateCoupon(ctx, "SAVE50", 1000)
 	if err != nil {
 		t.Fatalf("unexpected error for percentage coupon: %v", err)
@@ -279,7 +283,7 @@ func (s *stubProducerRepo) ResetProducerPassword(_ context.Context, _ int64, _ s
 }
 
 func TestProducerDomainService_UpdateProducerDetails_EmailConflict(t *testing.T) {
-	svc := NewProducerDomainService(&stubProducerRepo{conflict: true}, nil, nil, nil)
+	svc := NewProducerDomainService(&stubProducerRepo{conflict: true}, nil, nil, "", nil)
 	_, err := svc.UpdateProducerDetails(context.Background(), 5, map[string]interface{}{
 		"email": "taken@studio.maxxpixels.com",
 	})
@@ -368,7 +372,7 @@ func TestAdsDomainService_BuildAdQueue(t *testing.T) {
 }
 
 func TestProducerDomainService_IDORAndNilAsyncSafety(t *testing.T) {
-	svc := NewProducerDomainService(&stubProducerRepo{}, nil, nil, nil)
+	svc := NewProducerDomainService(&stubProducerRepo{}, nil, nil, "", nil)
 
 	// Content ID 99 does not belong to producer 5 -> 403 Forbidden
 	_, err := svc.GetProducerPortalContent(context.Background(), 100, 99)
@@ -385,6 +389,7 @@ func TestProducerDomainService_IDORAndNilAsyncSafety(t *testing.T) {
 
 type stubRefreshAuthRepo struct {
 	repositories.AuthAccountRepository
+	roles []string
 }
 
 func (s *stubRefreshAuthRepo) EnsureDevicesSchema() {}
@@ -394,14 +399,43 @@ func (s *stubRefreshAuthRepo) GetUserSummaryByID(_ context.Context, userID int64
 }
 
 func (s *stubRefreshAuthRepo) GetUserRoleNames(_ context.Context, _ int64) ([]string, error) {
+	if s.roles != nil {
+		return s.roles, nil
+	}
 	return []string{"ROLE_USER"}, nil
+}
+
+func (s *stubRefreshAuthRepo) DeviceAllowsCredential(context.Context, int64, string, time.Time) (bool, error) {
+	return true, nil
+}
+
+type testRefreshSessions map[string]string
+
+func (s testRefreshSessions) CreateRefreshSession(_ context.Context, _ int64, sid, hash string, _ time.Time) error {
+	s[sid] = hash
+	return nil
+}
+
+func (s testRefreshSessions) RotateRefreshSession(_ context.Context, _ int64, sid, previous, next string) (bool, error) {
+	if s[sid] != previous {
+		delete(s, sid)
+		return false, nil
+	}
+	s[sid] = next
+	return true, nil
+}
+
+func (s testRefreshSessions) RevokeRefreshSession(_ context.Context, _ int64, sid string) error {
+	delete(s, sid)
+	return nil
 }
 
 func TestAuthDomainService_RefreshToken(t *testing.T) {
 	tm := auth.NewTokenManager("test-secret-xyz", time.Hour, 24*time.Hour)
-	refreshTok, _, err := tm.SignRefreshToken(42)
+	tm.SetRefreshSessions(testRefreshSessions{})
+	refreshTok, err := tm.IssueRefreshToken(context.Background(), 42, 0)
 	if err != nil {
-		t.Fatalf("SignRefreshToken failed: %v", err)
+		t.Fatalf("IssueRefreshToken failed: %v", err)
 	}
 	svc := NewAuthDomainService(&stubRefreshAuthRepo{}, tm, nil, nil, nil)
 	res, err := svc.RefreshToken(context.Background(), refreshTok)
@@ -411,6 +445,22 @@ func TestAuthDomainService_RefreshToken(t *testing.T) {
 	if res["accessToken"] == "" || res["refreshToken"] == "" || res["success"] != true {
 		t.Fatalf("unexpected RefreshToken response: %#v", res)
 	}
+	if _, err := svc.RefreshToken(context.Background(), refreshTok); err == nil {
+		t.Fatal("expected a rotated refresh token to be rejected")
+	}
+	if _, err := svc.RefreshToken(context.Background(), res["refreshToken"].(string)); err == nil {
+		t.Fatal("expected token reuse to revoke the session")
+	}
+	logoutToken, err := tm.IssueRefreshToken(context.Background(), 42, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Logout(context.Background(), logoutToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RefreshToken(context.Background(), logoutToken); err == nil {
+		t.Fatal("expected logout to revoke the session")
+	}
 	// Access token must NOT be accepted as a refresh token
 	accessTok, _ := tm.SignAccessToken(42, "u@maxxpixels.com", "+919876543210", []string{"ROLE_USER"})
 	if _, err := svc.RefreshToken(context.Background(), accessTok); err == nil {
@@ -418,8 +468,107 @@ func TestAuthDomainService_RefreshToken(t *testing.T) {
 	}
 }
 
+func TestProducerRefreshRemainsScopedAfterAdminRoleGrant(t *testing.T) {
+	ctx := context.Background()
+	tm := auth.NewTokenManager("test-only-producer-session-secret", time.Hour, 24*time.Hour)
+	tm.SetRefreshSessions(testRefreshSessions{})
+	repo := &stubRefreshAuthRepo{roles: []string{"ROLE_PRODUCER", "ROLE_ADMIN"}}
+	svc := NewAuthDomainService(repo, tm, nil, nil, nil)
+	refresh, err := tm.IssueDeviceRefreshToken(ctx, 42, "producer-device", time.Hour, auth.PortalProducerTOTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := svc.RefreshPortalToken(ctx, refresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, err := tm.Parse(result["accessToken"].(string))
+	if err != nil || access.LoginMethod != auth.PortalProducerTOTP || len(access.Roles) != 1 || access.Roles[0] != "ROLE_PRODUCER" {
+		t.Fatalf("refresh failed to preserve Producer scope: %v", err)
+	}
+	if _, err := svc.RefreshToken(ctx, result["refreshToken"].(string)); err == nil {
+		t.Fatal("the viewer refresh endpoint accepted a Producer session")
+	}
+	legacy, err := tm.IssueDeviceRefreshToken(ctx, 42, "producer-device", time.Hour, auth.PortalTOTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err = svc.RefreshPortalToken(ctx, legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, err = tm.Parse(result["accessToken"].(string))
+	if err != nil || access.IsAdmin() {
+		t.Fatalf("legacy portal refresh acquired Admin access: %v", err)
+	}
+}
+
+func TestProducerPasswordRefreshFollowsMFAPolicy(t *testing.T) {
+	ctx := context.Background()
+	tm := auth.NewTokenManager("test-only-producer-session-secret", time.Hour, 24*time.Hour)
+	tm.SetRefreshSessions(testRefreshSessions{})
+	repo := &stubRefreshAuthRepo{roles: []string{"ROLE_PRODUCER", "ROLE_USER"}}
+	svc := NewAuthDomainService(repo, tm, nil, nil, nil)
+	policy := SecurityPolicy{EnforceMFAProducer: true}
+	override := false
+	svc.SetPortalPolicy(func(_ context.Context, userID int64) SecurityPolicy {
+		if userID == 42 {
+			policy.producerMFAOverride = &override
+		}
+		return policy
+	})
+	refresh, err := tm.IssueDeviceRefreshToken(ctx, 42, "producer-device", time.Hour, auth.PortalProducerPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := svc.RefreshPortalToken(ctx, refresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, err := tm.Parse(result["accessToken"].(string))
+	if err != nil || access.LoginMethod != auth.PortalProducerPassword || len(access.Roles) != 1 || access.Roles[0] != "ROLE_PRODUCER" {
+		t.Fatalf("password refresh failed to preserve Producer scope: %v", err)
+	}
+	if policy.AllowsProducerPassword([]string{"ROLE_PRODUCER", "ROLE_CONTENT_MANAGER"}) {
+		t.Fatal("the Producer toggle would exempt a staff account from MFA")
+	}
+	rotated := result["refreshToken"].(string)
+	override = true
+	if _, err := svc.RefreshPortalToken(ctx, rotated); err == nil {
+		t.Fatal("reenabling MFA allowed a password-only session to refresh")
+	}
+	override = false
+	if _, err := svc.RefreshPortalToken(ctx, rotated); err == nil {
+		t.Fatal("a revoked password-only refresh token was accepted again")
+	}
+}
+
+func TestProducerMFAOverridePrecedence(t *testing.T) {
+	require, disable := true, false
+	for _, tc := range []struct {
+		name          string
+		global        bool
+		override      *bool
+		roles         []string
+		allowPassword bool
+	}{
+		{"inherit on", true, nil, []string{"ROLE_PRODUCER"}, false},
+		{"inherit off", false, nil, []string{"ROLE_PRODUCER"}, true},
+		{"require when default off", false, &require, []string{"ROLE_PRODUCER"}, false},
+		{"disable when default on", true, &disable, []string{"ROLE_PRODUCER"}, true},
+		{"staff cannot bypass", false, &disable, []string{"ROLE_PRODUCER", "ROLE_ADMIN"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := SecurityPolicy{EnforceMFAProducer: tc.global, producerMFAOverride: tc.override}
+			if got := policy.AllowsProducerPassword(tc.roles); got != tc.allowPassword {
+				t.Fatalf("allows Producer password-only login = %t, want %t", got, tc.allowPassword)
+			}
+		})
+	}
+}
+
 func TestCommerceDomainService_AuthRequiredOnLists(t *testing.T) {
-	svc := NewCommerceDomainService(&stubCommerceRepo{}, nil, nil, nil, nil)
+	svc := NewCommerceDomainService(&stubCommerceRepo{}, nil, nil, nil)
 	if _, err := svc.ListPublicPayments(context.Background(), 0); err == nil {
 		t.Fatalf("expected 401 when listing payments unauthenticated")
 	} else if status, _, _ := ExtractServiceError(err); status != 401 {
@@ -447,7 +596,7 @@ func TestCommerceDomainService_CreatePaymentOrder_AuthoritativePricing(t *testin
 			"discountValue": float64(100),
 		},
 	}
-	svc := NewCommerceDomainService(repo, nil, nil, nil, nil)
+	svc := NewCommerceDomainService(repo, nil, nil, nil)
 
 	// 0. Unauthenticated request spoofing user_id in body must return 401
 	if _, err := svc.CreatePaymentOrder(ctx, 0, map[string]interface{}{"user_id": 12, "planId": 4}); err == nil {
@@ -497,7 +646,7 @@ func TestCommerceDomainService_BlocksProducerOnlyAccounts(t *testing.T) {
 			"discountValue": float64(100),
 		},
 	}
-	svc := NewCommerceDomainService(repo, nil, nil, nil, nil)
+	svc := NewCommerceDomainService(repo, nil, nil, nil)
 
 	if _, err := svc.CreatePaymentOrder(ctx, 220, map[string]interface{}{"planId": 4}); err == nil {
 		t.Fatalf("expected 403 for producer-only CreatePaymentOrder")
@@ -547,7 +696,7 @@ func TestCommerceDomainService_ListPublicPlans_HidesUsedSingleUseAndStripsJunkDe
 			"99:4": true,
 		},
 	}
-	svc := NewCommerceDomainService(repo, nil, nil, nil, nil)
+	svc := NewCommerceDomainService(repo, nil, nil, nil)
 
 	// Guest / unused user (uid=50) sees both plans, with stale description stripped to "".
 	resGuest, err := svc.ListPublicSubscriptionPlans(ctx, 50)
@@ -721,24 +870,27 @@ func TestAuthDeviceLimitEnforcement(t *testing.T) {
 
 type stubPlaybackRepo struct {
 	repositories.PlaybackAdminRepository
-	revoked      bool
-	otherActive  int64
-	maxStreams   int
-	deactivated  string
+	revoked     bool
+	otherActive int64
+	maxStreams  int
+	deactivated string
 }
 
 func (s *stubPlaybackRepo) GetContentForPlayback(_ context.Context, contentID int64) (map[string]interface{}, error) {
 	return map[string]interface{}{
 		"id":           contentID,
+		"status":       "PUBLISHED",
 		"monetization": "SVOD",
 		"hls_url":      "https://cdn.example.com/movie.m3u8",
 	}, nil
 }
-func (s *stubPlaybackRepo) IsAdminUser(_ context.Context, _ int64) bool           { return false }
+func (s *stubPlaybackRepo) IsAdminUser(_ context.Context, _ int64) bool { return false }
 func (s *stubPlaybackRepo) HasActiveSubscription(_ context.Context, _ int64) (bool, map[string]interface{}) {
 	return true, nil
 }
-func (s *stubPlaybackRepo) IsUserDeviceRevoked(_ context.Context, _ int64, _ string) bool { return s.revoked }
+func (s *stubPlaybackRepo) IsUserDeviceRevoked(_ context.Context, _ int64, _ string) bool {
+	return s.revoked
+}
 func (s *stubPlaybackRepo) GetUserActivePlanLimits(_ context.Context, _ int64) repositories.DevicePlanLimits {
 	ms := s.maxStreams
 	if ms <= 0 {
@@ -746,19 +898,21 @@ func (s *stubPlaybackRepo) GetUserActivePlanLimits(_ context.Context, _ int64) r
 	}
 	return repositories.DevicePlanLimits{Name: "Basic", MaxDevices: 2, MaxConcurrentStreams: ms}
 }
-func (s *stubPlaybackRepo) CountActivePlaybackSessions(_ context.Context, _ int64, _ string, _ time.Duration) (int64, error) {
-	return s.otherActive, nil
-}
-func (s *stubPlaybackRepo) DeactivateDevicePlaybackSessions(_ context.Context, _ int64, deviceID string, _ time.Time) error {
+func (s *stubPlaybackRepo) ReservePlaybackSession(_ context.Context, _ int64, deviceID string, maxStreams int, row map[string]interface{}, _ time.Time) (int64, string, error) {
+	if maxStreams > 0 && s.otherActive >= int64(maxStreams) {
+		return s.otherActive, "", nil
+	}
 	s.deactivated = deviceID
-	return nil
+	return s.otherActive, row["session_id"].(string), nil
 }
-func (s *stubPlaybackRepo) ResolveDefaultProfileID(_ context.Context, _ int64) int64          { return 1 }
-func (s *stubPlaybackRepo) DirectIncrementViewCount(_ context.Context, _ int64) error         { return nil }
+func (s *stubPlaybackRepo) ResolveDefaultProfileID(_ context.Context, _ int64) int64  { return 1 }
+func (s *stubPlaybackRepo) DirectIncrementViewCount(_ context.Context, _ int64) error { return nil }
 func (s *stubPlaybackRepo) CreatePlaybackSession(_ context.Context, _ map[string]interface{}) error {
 	return nil
 }
-func (s *stubPlaybackRepo) GetWatchHistoryResumePosition(_ context.Context, _, _ int64) int64 { return 0 }
+func (s *stubPlaybackRepo) GetWatchHistoryResumePosition(_ context.Context, _, _ int64) int64 {
+	return 0
+}
 func (s *stubPlaybackRepo) UpsertWatchHistory(_ context.Context, _, _, _, _, _, _ int64, _ float64, _ bool, _ time.Time) error {
 	return nil
 }
@@ -791,5 +945,189 @@ func TestPlaybackConcurrentStreamAndRevokedDeviceEnforcement(t *testing.T) {
 	}
 	if repo.deactivated != "dev-A" || res["status"] != "ok" {
 		t.Fatalf("expected dev-A previous session deactivated and ok response, deactivated=%q res=%#v", repo.deactivated, res)
+	}
+}
+
+type stubProducerUpgradeAuthRepo struct {
+	repositories.AuthAccountRepository
+	usersByPhone map[string]map[string]interface{}
+	usersByEmail map[string]map[string]interface{}
+	producerOnly map[int64]bool
+	rolesByUser  map[int64][]string
+	grantedCalls int
+}
+
+func (s *stubProducerUpgradeAuthRepo) EnsureDevicesSchema() {}
+
+func (s *stubProducerUpgradeAuthRepo) FindUserByPhones(_ context.Context, phones []string) (map[string]interface{}, error) {
+	for _, p := range phones {
+		if u, ok := s.usersByPhone[p]; ok {
+			return u, nil
+		}
+	}
+	return nil, errors.New("not found")
+}
+
+func (s *stubProducerUpgradeAuthRepo) FindUserByEmail(_ context.Context, email string) (map[string]interface{}, error) {
+	if u, ok := s.usersByEmail[email]; ok {
+		return u, nil
+	}
+	return nil, errors.New("not found")
+}
+
+func (s *stubProducerUpgradeAuthRepo) IsProducerOnlyUser(_ context.Context, userID int64) bool {
+	return s.producerOnly[userID]
+}
+
+func (s *stubProducerUpgradeAuthRepo) GrantUserRoleAndProfile(_ context.Context, userID int64, _, _, _ string, _ time.Time) error {
+	s.grantedCalls++
+	s.producerOnly[userID] = false
+	s.rolesByUser[userID] = []string{"ROLE_PRODUCER", "ROLE_USER"}
+	return nil
+}
+
+func (s *stubProducerUpgradeAuthRepo) GetUserRoleNames(_ context.Context, userID int64) ([]string, error) {
+	if r, ok := s.rolesByUser[userID]; ok {
+		return r, nil
+	}
+	return []string{"ROLE_USER"}, nil
+}
+
+func (s *stubProducerUpgradeAuthRepo) GetUserSummaryByID(_ context.Context, userID int64) (map[string]interface{}, error) {
+	for _, u := range s.usersByPhone {
+		if id, _ := u["id"].(int64); id == userID {
+			return u, nil
+		}
+	}
+	return nil, errors.New("user not found")
+}
+
+func (s *stubProducerUpgradeAuthRepo) HasActiveSubscription(_ context.Context, _ int64) (bool, map[string]interface{}) {
+	return false, nil
+}
+
+type testLoginOTPs map[string]string
+
+func (otps testLoginOTPs) StoreLoginOTP(_ context.Context, key, code string, _ time.Duration) error {
+	otps[key] = code
+	return nil
+}
+
+func (otps testLoginOTPs) ConsumeLoginOTP(_ context.Context, key, code string) (string, error) {
+	if otps[key] == "" {
+		return "expired", nil
+	}
+	if otps[key] != code {
+		return "invalid", nil
+	}
+	delete(otps, key)
+	return "verified", nil
+}
+
+type testSMSDelivery struct{}
+
+func (testSMSDelivery) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"type":"success"}`))}, nil
+}
+
+func TestAuthDomainService_ProducerMustRegisterAsUserForOTP(t *testing.T) {
+	ctx := context.Background()
+	producerUser := map[string]interface{}{
+		"id":        int64(301),
+		"uuid":      "prod-301",
+		"email":     "studio@maxxpixels.com",
+		"phone":     "+919876543210",
+		"full_name": "Demo Producer",
+		"status":    "ACTIVE",
+	}
+	repo := &stubProducerUpgradeAuthRepo{
+		usersByPhone: map[string]map[string]interface{}{"+919876543210": producerUser},
+		usersByEmail: map[string]map[string]interface{}{"studio@maxxpixels.com": producerUser},
+		producerOnly: map[int64]bool{301: true},
+		rolesByUser:  map[int64][]string{301: {"ROLE_PRODUCER"}},
+	}
+	tm := auth.NewTokenManager("test-secret-0123456789abcdef0123456789abcdef", time.Hour, 24*time.Hour)
+	tm.SetRefreshSessions(testRefreshSessions{})
+	svc := NewAuthDomainService(repo, tm, nil, nil, nil)
+	t.Setenv("MSG91_AUTH_KEY", "test")
+	t.Setenv("MSG91_TEMPLATE_ID", "test")
+	svc.httpClient = &http.Client{Transport: testSMSDelivery{}}
+	otps := testLoginOTPs{}
+	svc.otpStore = otps
+
+	// 1. Viewer OTP login for producer-only account is blocked (403).
+	_, err := svc.SendOTP(ctx, map[string]interface{}{"phone": "+919876543210", "mode": "login"}, false)
+	if status, msg, _ := ExtractServiceError(err); status != 403 {
+		t.Fatalf("expected 403 for producer-only SendOTP login, got %d (%v)", status, err)
+	} else if sanitized := httpx.SanitizePublicError(status, msg); sanitized != msg {
+		t.Fatalf("expected error message preserved by sanitizer, got %q (orig %q)", sanitized, msg)
+	}
+
+	_, err = svc.VerifyOTP(ctx, map[string]interface{}{"phone": "+919876543210", "otp": "654321", "mode": "login"})
+	if status, _, _ := ExtractServiceError(err); status != 400 {
+		t.Fatalf("expected missing OTP challenge to return 400, got %d (%v)", status, err)
+	}
+	otps["otp:+919876543210"] = "654321"
+	_, err = svc.VerifyOTP(ctx, map[string]interface{}{"phone": "+919876543210", "otp": "654321", "mode": "login"})
+	if status, _, _ := ExtractServiceError(err); status != 403 {
+		t.Fatalf("expected 403 for producer-only VerifyOTP login, got %d (%v)", status, err)
+	}
+
+	// 2. Viewer OTP registration for producer-only account is allowed.
+	sendRes, err := svc.SendOTP(ctx, map[string]interface{}{"phone": "+919876543210", "mode": "register", "isRegister": true}, false)
+	if err != nil || sendRes["otpSent"] != true {
+		t.Fatalf("expected SendOTP register to succeed for producer-only account, got res=%+v err=%v", sendRes, err)
+	}
+
+	// 3. Brand-new phone signup cannot claim an existing producer's email (anti-account-takeover).
+	otps["otp:+919999999999"] = "654321"
+	_, err = svc.VerifyOTP(ctx, map[string]interface{}{
+		"phone":      "+919999999999",
+		"otp":        otps["otp:+919999999999"],
+		"mode":       "register",
+		"isRegister": true,
+		"email":      "studio@maxxpixels.com",
+		"fullName":   "Imposter",
+	})
+	if status, msg, _ := ExtractServiceError(err); status != 409 {
+		t.Fatalf("expected 409 when new phone tries existing producer email, got %d (%v)", status, err)
+	} else if sanitized := httpx.SanitizePublicError(status, msg); sanitized != msg {
+		t.Fatalf("expected conflict message preserved by sanitizer, got %q", sanitized)
+	}
+
+	// 4. VerifyOTP in register mode upgrades producer-only account to dual PRODUCER + USER.
+	verifyRes, err := svc.VerifyOTP(ctx, map[string]interface{}{
+		"phone":      "+919876543210",
+		"otp":        otps["otp:+919876543210"],
+		"mode":       "register",
+		"isRegister": true,
+		"fullName":   "Demo Producer",
+	})
+	if err != nil {
+		t.Fatalf("expected VerifyOTP register to upgrade producer-only account, got %v", err)
+	}
+	if repo.grantedCalls != 1 || verifyRes["userRoleActivated"] != true {
+		t.Fatalf("expected GrantUserRoleAndProfile called once and userRoleActivated=true, calls=%d res=%+v", repo.grantedCalls, verifyRes)
+	}
+	userObj, _ := verifyRes["user"].(map[string]interface{})
+	roles, _ := userObj["roles"].([]string)
+	if len(roles) != 2 || roles[0] != "ROLE_PRODUCER" || roles[1] != "ROLE_USER" {
+		t.Fatalf("expected dual ROLE_PRODUCER + ROLE_USER roles, got %+v", roles)
+	}
+	claims, err := tm.ParseAccess(verifyRes["accessToken"].(string))
+	if err != nil || len(claims.Roles) != 1 || claims.Roles[0] != "ROLE_USER" || claims.LoginMethod != "" {
+		t.Fatalf("viewer OTP token has unexpected permissions: %+v, %v", claims, err)
+	}
+
+	// 5. Once upgraded (has ROLE_USER), SendOTP register rejects duplicate registration with 409.
+	_, err = svc.SendOTP(ctx, map[string]interface{}{"phone": "+919876543210", "mode": "register", "isRegister": true}, false)
+	if status, _, _ := ExtractServiceError(err); status != 409 {
+		t.Fatalf("expected 409 once producer already has ROLE_USER, got %d (%v)", status, err)
+	}
+
+	// 6. Verify error sanitizer preserves email registration conflict message too.
+	emailErr := "This email belongs to a Producer account. Enter your existing Producer password or register with mobile OTP to activate Viewer (User) access."
+	if got := httpx.SanitizePublicError(400, emailErr); got != emailErr {
+		t.Fatalf("expected sanitizer to preserve producer email registration message, got %q", got)
 	}
 }

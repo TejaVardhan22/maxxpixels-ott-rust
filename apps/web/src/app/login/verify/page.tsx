@@ -8,6 +8,7 @@ import { ArrowLeft, Loader2, RotateCcw, ShieldCheck } from 'lucide-react';
 import { setStoredUser } from '@/lib/auth';
 import { useBranding } from '@/hooks/useBranding';
 import { trackEvent, trackFbEvent } from '@/lib/analytics';
+import RecaptchaBox from '@/components/auth/RecaptchaBox';
 
 export default function VerifyLoginOtpPage() {
   const router = useRouter();
@@ -25,6 +26,9 @@ export default function VerifyLoginOtpPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(30);
+  const [showResendCaptcha, setShowResendCaptcha] = useState(false);
+  const [recaptchaToken, setRecaptchaToken] = useState<string | null>(null);
+  const [recaptchaReset, setRecaptchaReset] = useState(0);
   const [logoError, setLogoError] = useState(false);
 
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
@@ -152,16 +156,23 @@ export default function VerifyLoginOtpPage() {
 
   const handleResend = async () => {
     if (!fullPhone || resendCooldown > 0 || busy) return;
+    if (!recaptchaToken) {
+      setShowResendCaptcha(true);
+      return;
+    }
     setError('');
     setNotice('');
     setBusy(true);
     try {
-      await phoneOtpRequest.mutateAsync(fullPhone);
+      await phoneOtpRequest.mutateAsync({ phone: fullPhone, recaptchaToken });
+      setRecaptchaToken(null);
+      setShowResendCaptcha(false);
       setDigits(['', '', '', '', '', '']);
       setResendCooldown(30);
       setNotice(`New verification code sent to ${fullPhone}`);
       setTimeout(() => inputRefs.current[0]?.focus(), 50);
     } catch (err: unknown) {
+      setRecaptchaReset((c) => c + 1);
       setError(err instanceof Error ? err.message : 'Unable to resend code.');
     } finally {
       setBusy(false);
@@ -385,6 +396,7 @@ export default function VerifyLoginOtpPage() {
                     </span>
                   </button>
                 </div>
+                {showResendCaptcha && <RecaptchaBox onVerify={setRecaptchaToken} resetSignal={recaptchaReset} />}
               </form>
             </div>
           )}

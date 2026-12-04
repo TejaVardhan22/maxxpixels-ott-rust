@@ -33,7 +33,7 @@ func (c *ProducerController) AdminProducers(w http.ResponseWriter, r *http.Reque
 			WriteJSON(w, resp)
 			return
 		}
-		if len(parts) >= 3 && parts[2] == "review" && r.Method == http.MethodPost {
+		if len(parts) == 3 && parts[2] == "review" && r.Method == http.MethodPost {
 			id, _ := strconv.ParseInt(parts[1], 10, 64)
 			body, _ := DecodeJSONMap(r, true)
 			statusVal, _ := body["status"].(string)
@@ -50,7 +50,7 @@ func (c *ProducerController) AdminProducers(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	if len(parts) >= 2 && parts[1] == "content" && r.Method == http.MethodGet {
+	if len(parts) == 2 && parts[1] == "content" && r.Method == http.MethodGet {
 		id, _ := strconv.ParseInt(parts[0], 10, 64)
 		resp, err := c.svc.ListProducerContent(ctx, id)
 		if err != nil {
@@ -61,7 +61,7 @@ func (c *ProducerController) AdminProducers(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if len(parts) >= 2 && r.Method == http.MethodPost {
+	if len(parts) == 2 && r.Method == http.MethodPost {
 		id, _ := strconv.ParseInt(parts[0], 10, 64)
 		action := parts[1]
 		if action == "approve" || action == "reject" {
@@ -172,7 +172,7 @@ func (c *ProducerController) ProducerContent(w http.ResponseWriter, r *http.Requ
 func (c *ProducerController) AdminContentSubmissions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	_, parts := StripPrefixes(r.URL.Path, "api/v1/admin/content/submissions", "api/admin/content/submissions", "admin/content/submissions")
-	if len(parts) >= 2 && parts[1] == "review" && r.Method == http.MethodPost {
+	if len(parts) == 2 && parts[1] == "review" && r.Method == http.MethodPost {
 		id, _ := strconv.ParseInt(parts[0], 10, 64)
 		body, _ := DecodeJSONMap(r, true)
 		statusVal, _ := body["status"].(string)
@@ -200,6 +200,7 @@ func (c *ProducerController) AdminContentSubmissions(w http.ResponseWriter, r *h
 }
 
 func (c *ProducerController) ProducerSubmit(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		WriteErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -214,6 +215,7 @@ func (c *ProducerController) ProducerSubmit(w http.ResponseWriter, r *http.Reque
 }
 
 func (c *ProducerController) ProducerCollect(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	ctx := r.Context()
 	_, parts := StripPrefixes(r.URL.Path, "api/v1/producer/collect", "api/producer/collect", "producer/collect")
 	if len(parts) == 0 {

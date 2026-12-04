@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,15 +11,20 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/maxxpixels/go-monolith/internal/backup"
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/internal/notification"
 	"github.com/maxxpixels/go-monolith/internal/repository"
 	"github.com/maxxpixels/go-monolith/internal/worker"
 	"github.com/maxxpixels/go-monolith/pkg/async"
+	"github.com/maxxpixels/go-monolith/pkg/cache"
 	"github.com/maxxpixels/go-monolith/pkg/config"
+	"github.com/maxxpixels/go-monolith/pkg/httpx"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
@@ -34,6 +40,7 @@ type AdminOpsDomainService struct {
 	fcm        *notification.FCMClient
 	email      *notification.EmailSender
 	async      *async.Dispatcher
+	redis      *cache.Store
 	httpClient *http.Client
 }
 
@@ -45,6 +52,7 @@ func NewAdminOpsDomainService(
 	fcm *notification.FCMClient,
 	email *notification.EmailSender,
 	asyncDispatcher *async.Dispatcher,
+	redis *cache.Store,
 ) *AdminOpsDomainService {
 	if repo != nil {
 		repo.EnsureNotificationTables()
@@ -60,6 +68,7 @@ func NewAdminOpsDomainService(
 		fcm:        fcm,
 		email:      email,
 		async:      asyncDispatcher,
+		redis:      redis,
 		httpClient: &http.Client{Timeout: 30 * time.Second},
 	}
 }
@@ -131,7 +140,7 @@ func (s *AdminOpsDomainService) PushUserNotification(ctx context.Context, uid in
 	}
 	tokens := s.repo.GetUserDeviceFCMTokens(ctx, uid)
 	tokensCopy := append([]string(nil), tokens...)
-	s.async.GoWithTimeout("push.user", 60*time.Second, func(bg context.Context) {
+	if !s.async.GoWithTimeout("push.user", 60*time.Second, func(bg context.Context) {
 		sent, errs := 0, 0
 		for _, t := range tokensCopy {
 			if _, err := s.fcm.SendToToken(bg, t, title, msg, image, nil); err != nil {
@@ -145,7 +154,9 @@ func (s *AdminOpsDomainService) PushUserNotification(ctx context.Context, uid in
 			status = "failed"
 		}
 		s.repo.RecordNotificationHistory(bg, "PUSH", fmt.Sprintf("user:%d", uid), title, msg, status, fmt.Sprintf("sent=%d errs=%d", sent, errs))
-	})
+	}) {
+		return 0, NewServiceError(http.StatusServiceUnavailable, "Notification queue is busy")
+	}
 	return len(tokensCopy), nil
 }
 
@@ -156,14 +167,16 @@ func (s *AdminOpsDomainService) PushTopicNotification(topic, title, msg, image s
 	if title == "" || msg == "" {
 		return BadRequestErr("title and body required")
 	}
-	s.async.Go("push.topic", func(bg context.Context) {
+	if !s.async.Go("push.topic", func(bg context.Context) {
 		id, err := s.fcm.SendToTopic(bg, topic, title, msg, image, nil)
 		status, resp := "sent", id
 		if err != nil {
 			status, resp = "failed", err.Error()
 		}
 		s.repo.RecordNotificationHistory(bg, "PUSH", "topic:"+topic, title, msg, status, resp)
-	})
+	}) {
+		return NewServiceError(http.StatusServiceUnavailable, "Notification queue is busy")
+	}
 	return nil
 }
 
@@ -418,6 +431,28 @@ func (s *AdminOpsDomainService) ResolveBackupDownload(ctx context.Context, filen
 	if filename == "" || strings.Contains(filename, "..") || strings.Contains(filename, "/") || strings.Contains(filename, "\\") {
 		return nil, "", BadRequestErr("invalid filename")
 	}
+	base := strings.TrimSuffix(filename, ".json")
+	if backup.IsArchiveName(base) {
+		storage, _ := s.repo.GetBackupLocation(ctx, base)
+		if storage == "" {
+			return nil, "", NotFoundErr("backup not found")
+		}
+		path := filepath.Join(backup.Directory(), filename)
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+			return nil, path, nil
+		}
+		if storage == "bunny-private" && s.cfg != nil {
+			bunny, err := backup.BunnyFromEnvironment(s.cfg.BunnyStorageZoneName)
+			if err == nil && bunny != nil {
+				resp, err := bunny.Download(ctx, filename)
+				if err == nil {
+					return resp, "", nil
+				}
+			}
+			return nil, "", NewServiceError(http.StatusBadGateway, "Encrypted backup storage is unavailable")
+		}
+		return nil, "", NotFoundErr("backup not found")
+	}
 	storage, p := s.repo.GetBackupLocation(ctx, filename)
 	if storage == "bunny" && p != "" && s.cfg != nil && s.cfg.BunnyStorageZoneName != "" && s.cfg.BunnyStorageZonePass != "" {
 		upURL := fmt.Sprintf("https://storage.bunnycdn.com/%s/%s", s.cfg.BunnyStorageZoneName, p)
@@ -449,6 +484,9 @@ func (s *AdminOpsDomainService) ResolveBackupDownload(ctx context.Context, filen
 func (s *AdminOpsDomainService) DeleteBackup(ctx context.Context, filename string) error {
 	if filename == "" || strings.Contains(filename, "..") || strings.Contains(filename, "/") {
 		return BadRequestErr("invalid filename")
+	}
+	if backup.IsArchiveName(strings.TrimSuffix(filename, ".json")) {
+		return ForbiddenErr("Encrypted recovery archives are managed by backup retention policy")
 	}
 	storage, p := s.repo.GetBackupLocation(ctx, filename)
 	if storage == "bunny" && p != "" && s.cfg != nil && s.cfg.BunnyStorageZoneName != "" && s.cfg.BunnyStorageZonePass != "" {
@@ -526,6 +564,94 @@ func (s *AdminOpsDomainService) SaveSecuritySettings(body interface{}) {
 	})
 }
 
+func (s *AdminOpsDomainService) ProducerMFARequired(ctx context.Context) bool {
+	return loadSecurityPolicy(ctx, s.db, 0).EnforceMFAProducer
+}
+
+func (s *AdminOpsDomainService) SetProducerMFARequired(ctx context.Context, required bool, actorID int64) error {
+	err := s.db.WithContext(ctx).Exec(`
+		INSERT INTO security_policies (id, data, updated_at)
+		VALUES (1, jsonb_build_object('enforceMfaProducer', ?::boolean), NOW())
+		ON CONFLICT (id) DO UPDATE SET data =
+			(CASE WHEN jsonb_typeof(security_policies.data) = 'object' THEN security_policies.data ELSE '{}'::jsonb END)
+			|| EXCLUDED.data, updated_at = NOW()`, required).Error
+	if err != nil {
+		return err
+	}
+	s.async.Go("security.audit", func(context.Context) {
+		s.repo.LogSecurityAudit("PRODUCER_MFA_UPDATE", fmt.Sprintf("Producer MFA required=%t by user %d", required, actorID))
+	})
+	return nil
+}
+
+type ProducerAccountMFA struct {
+	Mode     string `json:"mode"`
+	Required bool   `json:"required"`
+	Editable bool   `json:"editable"`
+}
+
+func (s *AdminOpsDomainService) ProducerAccountMFASettings(ctx context.Context, userID int64) (ProducerAccountMFA, error) {
+	roles, err := getUserRoles(ctx, s.db, userID)
+	if err != nil {
+		return ProducerAccountMFA{}, err
+	}
+	if !slices.ContainsFunc(roles, httpx.ProducerPortalRole) {
+		return ProducerAccountMFA{}, NotFoundErr("Producer account not found")
+	}
+	policy := loadSecurityPolicy(ctx, s.db, userID)
+	mode := "inherit"
+	if policy.producerMFAOverride != nil {
+		mode = "required"
+		if !*policy.producerMFAOverride {
+			mode = "disabled"
+		}
+	}
+	return ProducerAccountMFA{Mode: mode, Required: !policy.AllowsProducerPassword(roles), Editable: httpx.IsProducerOnlyPortalAccount(roles)}, nil
+}
+
+func (s *AdminOpsDomainService) SetProducerAccountMFA(ctx context.Context, userID, actorID int64, mode string) (ProducerAccountMFA, error) {
+	var required *bool
+	switch mode {
+	case "inherit":
+	case "required", "disabled":
+		value := mode == "required"
+		required = &value
+	default:
+		return ProducerAccountMFA{}, BadRequestErr("Choose inherit, required, or disabled")
+	}
+	current, err := s.ProducerAccountMFASettings(ctx, userID)
+	if err != nil {
+		return ProducerAccountMFA{}, err
+	}
+	if !current.Editable {
+		return ProducerAccountMFA{}, ForbiddenErr("This account must use Google Authenticator")
+	}
+	if current.Mode == mode {
+		return current, nil
+	}
+	key := strconv.FormatInt(userID, 10)
+	update, err := json.Marshal(map[string]*bool{key: required})
+	if err != nil {
+		return ProducerAccountMFA{}, err
+	}
+	err = s.db.WithContext(ctx).Exec(`
+		INSERT INTO security_policies (id, data, updated_at)
+		VALUES (1, jsonb_build_object('producerMfaOverrides', jsonb_strip_nulls(?::jsonb)), NOW())
+		ON CONFLICT (id) DO UPDATE SET data = jsonb_set(
+			CASE WHEN jsonb_typeof(security_policies.data) = 'object' THEN security_policies.data ELSE '{}'::jsonb END,
+			'{producerMfaOverrides}', jsonb_strip_nulls(
+				(CASE WHEN jsonb_typeof(security_policies.data->'producerMfaOverrides') = 'object'
+					THEN security_policies.data->'producerMfaOverrides' ELSE '{}'::jsonb END) || ?::jsonb
+			)), updated_at = NOW()`, string(update), string(update)).Error
+	if err != nil {
+		return ProducerAccountMFA{}, err
+	}
+	s.async.Go("security.audit", func(context.Context) {
+		s.repo.LogSecurityAudit("PRODUCER_MFA_OVERRIDE", fmt.Sprintf("Producer account %d MFA mode=%s by user %d", userID, mode, actorID))
+	})
+	return s.ProducerAccountMFASettings(ctx, userID)
+}
+
 func (s *AdminOpsDomainService) ListSecurityAuditLogs(ctx context.Context) ([]map[string]interface{}, error) {
 	return s.repo.ListSecurityAuditLogs(ctx)
 }
@@ -554,11 +680,11 @@ func (s *AdminOpsDomainService) CreateOpsChatMessage(ctx context.Context, room, 
 // GetPlatformOverview probes DB and Redis concurrently via errgroup and builds runtime telemetry.
 func (s *AdminOpsDomainService) GetPlatformOverview(ctx context.Context) map[string]interface{} {
 	var (
-		dbOK                                                                                      bool
+		dbOK                                                                                               bool
 		dbLatency, openConns, inUse, adminCount, backupsCount, migrationsCount, pending, failed, e1h, e24h int64
-		maintOn                                                                                   bool
-		redisStatus                                                                               string
-		redisLatency                                                                              int64
+		maintOn                                                                                            bool
+		redisStatus, redisMeta                                                                             string
+		redisLatency                                                                                       int64
 	)
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
@@ -566,7 +692,7 @@ func (s *AdminOpsDomainService) GetPlatformOverview(ctx context.Context) map[str
 		return nil
 	})
 	g.Go(func() error {
-		redisStatus, redisLatency, _ = ProbeRedis(os.Getenv("REDIS_URL"))
+		redisStatus, redisLatency, redisMeta = probeRedis(gctx, s.redis)
 		return nil
 	})
 	_ = g.Wait()
@@ -577,7 +703,6 @@ func (s *AdminOpsDomainService) GetPlatformOverview(ctx context.Context) map[str
 	}
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
-	redisMeta := os.Getenv("REDIS_URL")
 	pgMeta := fmt.Sprintf("open=%d inUse=%d", openConns, inUse)
 	services := []map[string]interface{}{
 		{"name": "Go Monolith API", "status": "UP", "latencyMs": dbLatency, "meta": "HTTP server", "detail": "HTTP server", "type": "api"},
@@ -618,7 +743,10 @@ func (s *AdminOpsDomainService) CreatePlatformAdmin(ctx context.Context, email, 
 	if email == "" || password == "" {
 		return nil, BadRequestErr("email and password required")
 	}
-	hash, _ := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := portalPasswordHash(password)
+	if err != nil {
+		return nil, err
+	}
 	uid, err := s.repo.CreatePlatformAdmin(ctx, email, string(hash), fullName, phone, role, time.Now().UTC())
 	if err != nil {
 		return nil, err
@@ -641,10 +769,10 @@ func (s *AdminOpsDomainService) UpdatePlatformAdminStatus(ctx context.Context, i
 }
 
 func (s *AdminOpsDomainService) ResetPlatformAdminPassword(ctx context.Context, id int64, pw string) error {
-	if len(pw) < 6 {
-		return BadRequestErr("password too short")
+	hash, err := portalPasswordHash(pw)
+	if err != nil {
+		return err
 	}
-	hash, _ := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
 	return s.repo.UpdatePlatformAdminPassword(ctx, id, string(hash))
 }
 
@@ -682,12 +810,15 @@ func (s *AdminOpsDomainService) ResetAdminUserPassword(ctx context.Context, user
 	}
 	pw := strings.TrimSpace(newPw)
 	if pw == "" {
-		pw = fmt.Sprintf("Maxx#%d", time.Now().Unix()%100000)
+		pw = rand.Text()
 	}
 	if len(pw) < 6 {
 		return nil, BadRequestErr("password too short")
 	}
-	hash, _ := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, BadRequestErr("password must be at most 72 bytes")
+	}
 	email, err := s.repo.ResetAdminUserPassword(ctx, userID, string(hash), time.Now().UTC())
 	if err != nil {
 		return nil, err

@@ -1,0 +1,91 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/base32"
+	"encoding/base64"
+	"testing"
+	"time"
+)
+
+type memoryPortalAuthenticator struct {
+	secret  []byte
+	counter int64
+}
+
+func (m *memoryPortalAuthenticator) GetPortalAuthenticator(context.Context, int64) ([]byte, error) {
+	return m.secret, nil
+}
+
+func (m *memoryPortalAuthenticator) EnrollPortalAuthenticator(_ context.Context, _ int64, sealed []byte, counter int64) (bool, error) {
+	if m.secret != nil {
+		return false, nil
+	}
+	m.secret, m.counter = bytes.Clone(sealed), counter
+	return true, nil
+}
+
+func (m *memoryPortalAuthenticator) ConsumePortalAuthenticatorCounter(_ context.Context, _, counter int64) (bool, error) {
+	if counter <= m.counter {
+		return false, nil
+	}
+	m.counter = counter
+	return true, nil
+}
+
+type allowPortalAuthenticatorAttempts bool
+
+func (a allowPortalAuthenticatorAttempts) AllowRate(context.Context, string, int64, time.Duration) (bool, int64, error) {
+	return bool(a), 1, nil
+}
+
+func TestAuthenticatorCounterRFCVector(t *testing.T) {
+	secret := []byte("12345678901234567890")
+	if counter, ok := authenticatorCounter(secret, "287082", time.Unix(59, 0)); !ok || counter != 1 {
+		t.Fatalf("RFC 6238 test code did not match the expected counter: %d, %v", counter, ok)
+	}
+	if _, ok := authenticatorCounter(secret, "287082", time.Unix(90, 0)); ok {
+		t.Fatal("accepted code outside the verification window")
+	}
+}
+
+func TestPortalAuthenticatorEnrollmentBindingAndReplay(t *testing.T) {
+	const userID, email, phone, device, hash = 7, "studio@example.com", "", "device-one", "password-hash"
+	ctx := context.Background()
+	store := &memoryPortalAuthenticator{}
+	challenge := PortalAuthenticatorRequest{MFAChallenge: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", MFACode: "123456"}
+	otps := testLoginOTPs{portalChallengeKey(userID, email, device, challenge.MFAChallenge): challenge.MFACode}
+	svc := &AuthDomainService{otpStore: otps}
+	svc.ConfigurePortalAuthenticator(store, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	svc.portalAuthenticator.limit = allowPortalAuthenticatorAttempts(true)
+	step, err := svc.VerifyPortalAuthenticator(ctx, userID, email, phone, device, hash, challenge)
+	if err != nil || step == nil || step.Stage != "enroll" || step.EnrollmentToken == "" {
+		t.Fatalf("expected authenticator enrollment: %v", err)
+	}
+	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(step.ManualKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirm := PortalAuthenticatorRequest{EnrollmentToken: step.EnrollmentToken, AuthenticatorCode: authenticatorCode(secret, time.Now().Unix()/30)}
+	if _, err = svc.VerifyPortalAuthenticator(ctx, userID, email, phone, "other-device", hash, confirm); err == nil || store.secret != nil {
+		t.Fatal("enrollment ticket worked on the wrong device")
+	}
+	if step, err = svc.VerifyPortalAuthenticator(ctx, userID, email, phone, device, hash, confirm); err != nil || step != nil {
+		t.Fatalf("enrollment failed: %v", err)
+	}
+	if bytes.Contains(store.secret, secret) {
+		t.Fatal("authenticator secret was stored in plaintext")
+	}
+	step, err = svc.VerifyPortalAuthenticator(ctx, userID, email, phone, device, hash, challenge)
+	if err != nil || step == nil || step.Stage != "authenticator" || step.ManualKey != "" {
+		t.Fatalf("enrolled account did not require its authenticator: %v", err)
+	}
+	if _, err = svc.VerifyPortalAuthenticator(ctx, userID, email, phone, device, hash, confirm); err == nil {
+		t.Fatal("reused authenticator code was accepted")
+	}
+	svc.portalAuthenticator.limit = allowPortalAuthenticatorAttempts(false)
+	if _, err = svc.VerifyPortalAuthenticator(ctx, userID, email, phone, device, hash, confirm); err == nil {
+		t.Fatal("authenticator attempt was allowed after rate limit")
+	}
+}

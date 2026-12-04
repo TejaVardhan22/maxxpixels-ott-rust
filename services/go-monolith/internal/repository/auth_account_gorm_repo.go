@@ -2,10 +2,12 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"gorm.io/gorm"
 )
@@ -40,6 +42,7 @@ func (r *authAccountGormRepo) EnsureDevicesSchema() {
 		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS is_emulator BOOLEAN`,
 		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS is_tablet BOOLEAN`,
 		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_seen TIMESTAMPTZ`,
+		`ALTER TABLE devices ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ`,
 	}
 	for _, stmt := range ddls {
 		_ = r.db.Exec(stmt).Error
@@ -70,6 +73,127 @@ func (r *authAccountGormRepo) FindUserByPhones(ctx context.Context, phones []str
 		}
 	}
 	return row, nil
+}
+
+func (r *authAccountGormRepo) FindUserByEmail(ctx context.Context, email string) (map[string]interface{}, error) {
+	if r.db == nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
+	cleanEmail := strings.ToLower(strings.TrimSpace(email))
+	if cleanEmail == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+	row := map[string]interface{}{}
+	if err := r.db.WithContext(ctx).Table("users").
+		Where("LOWER(COALESCE(email,'')) = LOWER(?)", cleanEmail).
+		Order("id ASC").
+		Take(&row).Error; err != nil {
+		return nil, err
+	}
+	return row, nil
+}
+
+func (r *authAccountGormRepo) IsProducerOnlyUser(ctx context.Context, userID int64) bool {
+	if r.db == nil || userID <= 0 {
+		return false
+	}
+	var roleNames []string
+	_ = r.db.WithContext(ctx).Raw("SELECT r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ?", userID).Scan(&roleNames).Error
+	hasProducer := false
+	hasRegularOrAdmin := false
+	for _, rn := range roleNames {
+		u := strings.ToUpper(strings.TrimSpace(rn))
+		if strings.Contains(u, "PRODUCER") {
+			hasProducer = true
+		}
+		switch u {
+		case "USER", "ROLE_USER", "ADMIN", "ROLE_ADMIN", "SUPER_ADMIN", "ROLE_SUPER_ADMIN":
+			hasRegularOrAdmin = true
+		}
+	}
+	if !hasProducer {
+		var ppCnt int64
+		r.db.WithContext(ctx).Table("producer_profiles").Where("user_id = ?", userID).Count(&ppCnt)
+		hasProducer = ppCnt > 0
+	}
+	return hasProducer && !hasRegularOrAdmin
+}
+
+func (r *authAccountGormRepo) ensureUserRoleID(ctx context.Context, now time.Time) int64 {
+	var roleID int64
+	r.db.WithContext(ctx).Raw("SELECT id FROM roles WHERE UPPER(name) IN ('ROLE_USER','USER') ORDER BY CASE WHEN UPPER(name)='ROLE_USER' THEN 0 ELSE 1 END LIMIT 1").Scan(&roleID)
+	if roleID == 0 {
+		roleRow := r.schema.FilterColumns("roles", map[string]interface{}{
+			"name": "ROLE_USER", "code": "ROLE_USER", "description": "Standard Viewer User", "is_system_role": true, "created_at": now,
+		})
+		_ = r.db.WithContext(ctx).Table("roles").Create(roleRow).Error
+		r.db.WithContext(ctx).Raw("SELECT id FROM roles WHERE UPPER(name) IN ('ROLE_USER','USER') ORDER BY CASE WHEN UPPER(name)='ROLE_USER' THEN 0 ELSE 1 END LIMIT 1").Scan(&roleID)
+	}
+	return roleID
+}
+
+func (r *authAccountGormRepo) GrantUserRoleAndProfile(ctx context.Context, userID int64, fullName, email, plusPhone string, now time.Time) error {
+	if r.db == nil || userID <= 0 {
+		return fmt.Errorf("database unavailable")
+	}
+	roleID := r.ensureUserRoleID(ctx, now)
+	if roleID > 0 {
+		if err := r.db.WithContext(ctx).Exec("INSERT INTO user_roles(user_id,role_id) VALUES (?,?) ON CONFLICT DO NOTHING", userID, roleID).Error; err != nil {
+			return err
+		}
+	}
+
+	profileName := strings.TrimSpace(fullName)
+	if profileName == "" {
+		profileName = "OTT Viewer"
+	}
+	var profCnt int64
+	r.db.WithContext(ctx).Table("profiles").Where("user_id = ?", userID).Count(&profCnt)
+	if profCnt == 0 {
+		_ = r.db.WithContext(ctx).Exec("INSERT INTO profiles(user_id,name,is_kids,is_default,created_at,updated_at) VALUES (?,?,false,true,?,?)", userID, profileName, now, now).Error
+	}
+
+	var cur struct {
+		FullName string
+		Email    string
+		Phone    string
+	}
+	phoneSel := "COALESCE(phone,'') as phone"
+	if r.schema != nil && r.schema.TableColumns("users")["phone_number"] {
+		phoneSel = "COALESCE(NULLIF(phone,''), phone_number, '') as phone"
+	}
+	_ = r.db.WithContext(ctx).Table("users").
+		Select("COALESCE(full_name,'') as full_name, COALESCE(email,'') as email, "+phoneSel).
+		Where("id = ?", userID).
+		Scan(&cur).Error
+
+	upd := map[string]interface{}{
+		"phone_verified": true,
+		"updated_at":     now,
+		"last_login_at":  now,
+	}
+	if strings.TrimSpace(cur.FullName) == "" && profileName != "OTT Viewer" {
+		upd["full_name"] = profileName
+	}
+	cleanPhone := strings.TrimSpace(plusPhone)
+	if strings.TrimSpace(cur.Phone) == "" && cleanPhone != "" {
+		upd["phone"] = cleanPhone
+		upd["phone_number"] = cleanPhone
+	}
+	// Preserve existing Producer Portal email; only backfill when blank and unused elsewhere.
+	cleanEmail := strings.ToLower(strings.TrimSpace(email))
+	if strings.TrimSpace(cur.Email) == "" && cleanEmail != "" {
+		var otherCnt int64
+		r.db.WithContext(ctx).Table("users").Where("LOWER(COALESCE(email,'')) = LOWER(?) AND id <> ?", cleanEmail, userID).Count(&otherCnt)
+		if otherCnt == 0 {
+			upd["email"] = cleanEmail
+		}
+	}
+	cleanUpd := r.schema.FilterColumns("users", upd)
+	if len(cleanUpd) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Table("users").Where("id = ?", userID).Updates(cleanUpd).Error
 }
 
 func (r *authAccountGormRepo) CreateOTPUser(ctx context.Context, uuid, email, plusPhone, fullName string, now time.Time) (int64, error) {
@@ -194,7 +318,15 @@ func (r *authAccountGormRepo) UpsertUserDevice(ctx context.Context, userID int64
 		if len(cleanUpd) == 0 {
 			return nil
 		}
-		return r.db.WithContext(ctx).Table("devices").Where("user_id=? AND device_id=?", userID, deviceID).Updates(cleanUpd).Error
+		q := r.db.WithContext(ctx).Table("devices").Where("user_id=? AND device_id=?", userID, deviceID)
+		if !input.AllowReactivate {
+			q = q.Where("is_active = TRUE")
+		}
+		result := q.Updates(cleanUpd)
+		if result.Error == nil && result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return result.Error
 	}
 	updRow["user_id"] = userID
 	updRow["device_id"] = deviceID
@@ -303,14 +435,34 @@ func (r *authAccountGormRepo) GetDefaultProfileAvatar(ctx context.Context, userI
 }
 
 func (r *authAccountGormRepo) UpdateUserProfileFields(ctx context.Context, userID int64, updates map[string]interface{}) error {
-	if ph, ok := updates["phone"].(string); ok && strings.TrimSpace(ph) != "" {
-		updates["phone_number"] = strings.TrimSpace(ph)
-	}
 	clean := r.schema.FilterColumns("users", updates)
+	for _, field := range []string{"email", "email_verified", "is_email_verified", "phone", "phone_number", "phone_verified"} {
+		delete(clean, field)
+	}
 	if len(clean) == 0 {
 		return nil
 	}
 	return r.db.WithContext(ctx).Table("users").Where("id = ?", userID).Updates(clean).Error
+}
+
+func (r *authAccountGormRepo) SetVerifiedUserEmail(ctx context.Context, userID int64, previous, next string) (bool, error) {
+	updates := r.schema.FilterColumns("users", map[string]interface{}{
+		"email": next, "email_verified": true, "is_email_verified": true, "updated_at": time.Now().UTC(),
+	})
+	if updates["email"] == nil {
+		return false, fmt.Errorf("user email column unavailable")
+	}
+	result := r.db.WithContext(ctx).Table("users").Where("id = ? AND LOWER(COALESCE(email, '')) = ?", userID, previous).
+		Where(`NOT EXISTS (SELECT 1 FROM users other WHERE LOWER(other.email) = ? AND other.id <> users.id)`, next).
+		Updates(updates)
+	if result.Error != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(result.Error, &pgErr) && pgErr.Code == "23505" {
+			return false, nil
+		}
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
 }
 
 func (r *authAccountGormRepo) UpdateDefaultProfileFields(ctx context.Context, userID int64, updates map[string]interface{}) error {
@@ -329,6 +481,9 @@ func (r *authAccountGormRepo) ListUserDevices(ctx context.Context, userID int64)
 	rows := make([]map[string]interface{}, 0)
 	err := r.db.WithContext(ctx).Table("devices").Where("user_id=?", userID).Order("last_active_at DESC NULLS LAST, id DESC").Find(&rows).Error
 	for i := range rows {
+		for _, column := range []string{"fcm_token", "push_token", "ip_address", "user_agent"} {
+			delete(rows[i], column)
+		}
 		rows[i] = NormalizeRow(rows[i])
 	}
 	return rows, err
@@ -381,6 +536,17 @@ func (r *authAccountGormRepo) GetUserDeviceByDeviceID(ctx context.Context, userI
 		return false, false, nil
 	}
 	return true, row.IsActive, nil
+}
+
+func (r *authAccountGormRepo) DeviceAllowsCredential(ctx context.Context, userID int64, deviceID string, authenticatedAt time.Time) (bool, error) {
+	if r.db == nil || authenticatedAt.IsZero() {
+		return false, nil
+	}
+	var count int64
+	err := r.db.WithContext(ctx).Table("devices").
+		Where("user_id = ? AND device_id = ? AND is_active = TRUE", userID, deviceID).
+		Where("revoked_at IS NULL OR revoked_at < ?", authenticatedAt.UTC()).Count(&count).Error
+	return count > 0, err
 }
 
 func (r *authAccountGormRepo) CountActiveUserDevices(ctx context.Context, userID int64) (int64, error) {
@@ -440,7 +606,7 @@ func (r *authAccountGormRepo) LogoutOtherDevices(ctx context.Context, userID int
 		psQ = psQ.Where("COALESCE(device_id,'') <> ?", currentDeviceID)
 	}
 	_ = psQ.Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error
-	return q.Updates(map[string]interface{}{"is_active": false, "updated_at": now}).Error
+	return q.Updates(map[string]interface{}{"is_active": false, "updated_at": now, "revoked_at": now}).Error
 }
 
 func (r *authAccountGormRepo) RevokeUserDevice(ctx context.Context, userID int64, deviceID string) error {
@@ -448,7 +614,16 @@ func (r *authAccountGormRepo) RevokeUserDevice(ctx context.Context, userID int64
 	_ = r.db.WithContext(ctx).Table("playback_sessions").
 		Where("user_id=? AND device_id=? AND UPPER(COALESCE(status,''))='ACTIVE'", userID, deviceID).
 		Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error
-	return r.db.WithContext(ctx).Table("devices").Where("user_id=? AND device_id=?", userID, deviceID).Updates(map[string]interface{}{"is_active": false, "updated_at": now}).Error
+	return r.db.WithContext(ctx).Table("devices").Where("user_id=? AND device_id=?", userID, deviceID).Updates(map[string]interface{}{"is_active": false, "updated_at": now, "revoked_at": now}).Error
+}
+
+func revokeCredentialsAfterPasswordChange(tx *gorm.DB, userID int64, now time.Time) error {
+	if err := tx.Exec("DELETE FROM refresh_tokens WHERE user_id = ?", userID).Error; err != nil {
+		return err
+	}
+	return tx.Table("devices").Where("user_id = ?", userID).Updates(map[string]interface{}{
+		"is_active": false, "updated_at": now, "revoked_at": now,
+	}).Error
 }
 
 func (r *authAccountGormRepo) GetReferralStats(ctx context.Context, userID int64) (totalInvited, pendingCount, rewardedCount, totalRewardDays int64, err error) {

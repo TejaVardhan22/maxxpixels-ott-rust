@@ -9,17 +9,19 @@ import (
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/internal/worker"
+	"github.com/maxxpixels/go-monolith/pkg/fieldcrypto"
 	"gorm.io/gorm"
 )
 
 type adminOpsGormRepo struct {
 	db     *gorm.DB
 	schema *SchemaHelper
+	keys   *fieldcrypto.Ring
 }
 
 // NewAdminOpsGormRepository creates a GORM-backed AdminOpsRepository.
-func NewAdminOpsGormRepository(db *gorm.DB, schema *SchemaHelper) repositories.AdminOpsRepository {
-	return &adminOpsGormRepo{db: db, schema: schema}
+func NewAdminOpsGormRepository(db *gorm.DB, schema *SchemaHelper, keys *fieldcrypto.Ring) repositories.AdminOpsRepository {
+	return &adminOpsGormRepo{db: db, schema: schema, keys: keys}
 }
 
 func (r *adminOpsGormRepo) ListAdminUsers(ctx context.Context, search string) ([]map[string]interface{}, error) {
@@ -32,9 +34,9 @@ func (r *adminOpsGormRepo) ListAdminUsers(ctx context.Context, search string) ([
 			(SELECT COALESCE(p2.payment_method, p2.provider, '') FROM payments p2 WHERE p2.user_id = u.id ORDER BY p2.id DESC LIMIT 1) as last_payment_method`).
 		Where(`NOT EXISTS (
 			SELECT 1 FROM user_roles ur2 JOIN roles r2 ON r2.id = ur2.role_id
-			WHERE ur2.user_id = u.id AND (UPPER(r2.name) LIKE '%ADMIN%' OR UPPER(r2.name) LIKE '%PRODUCER%')
+			WHERE ur2.user_id = u.id AND UPPER(r2.name) LIKE '%ADMIN%'
 		)`).
-		Where(`EXISTS (SELECT 1 FROM user_roles ur3 JOIN roles r3 ON r3.id = ur3.role_id WHERE ur3.user_id = u.id AND UPPER(r3.name) LIKE '%USER%') OR NOT EXISTS (SELECT 1 FROM user_roles ur4 WHERE ur4.user_id = u.id)`).
+		Where(`EXISTS (SELECT 1 FROM user_roles ur3 JOIN roles r3 ON r3.id = ur3.role_id WHERE ur3.user_id = u.id AND UPPER(r3.name) IN ('ROLE_USER','USER')) OR NOT EXISTS (SELECT 1 FROM user_roles ur4 WHERE ur4.user_id = u.id)`).
 		Order("u.id DESC").Limit(200)
 	if search != "" {
 		like := "%" + search + "%"
@@ -176,7 +178,7 @@ func (r *adminOpsGormRepo) ListMarketingAgents(ctx context.Context) ([]map[strin
 		err = r.db.WithContext(ctx).Table("marketing_agents").Order("id DESC").Find(&rows).Error
 	}
 	for i := range rows {
-		rows[i] = NormalizeRow(rows[i])
+		rows[i] = redactKYC(NormalizeRow(rows[i]), false)
 		if rows[i]["name"] == nil && rows[i]["fullName"] != nil {
 			rows[i]["name"] = rows[i]["fullName"]
 		}
@@ -219,8 +221,9 @@ func (r *adminOpsGormRepo) CreateMarketingAgent(ctx context.Context, body map[st
 	if _, ok := body["status"]; !ok {
 		body["status"] = "ACTIVE"
 	}
+	r.keys.SealMap("marketing_agents", body)
 	err := r.db.WithContext(ctx).Table("marketing_agents").Create(&body).Error
-	return NormalizeRow(body), err
+	return redactKYC(NormalizeRow(body), false), err
 }
 
 func (r *adminOpsGormRepo) ToggleMarketingAgentStatus(ctx context.Context, id int64) (string, error) {
@@ -350,7 +353,8 @@ func (r *adminOpsGormRepo) RecordNotificationHistory(ctx context.Context, channe
 }
 
 func (r *adminOpsGormRepo) ListActivityLogs(ctx context.Context, limit int, action, module, q string) ([]map[string]interface{}, error) {
-	dbq := r.db.WithContext(ctx).Table("admin_activity_logs").Order("id DESC").Limit(limit)
+	dbq := r.db.WithContext(ctx).Table("admin_activity_logs").
+		Select("id, action, module, method, path, status, latency_ms, actor_email, actor_id, ip, user_agent, created_at").Order("id DESC").Limit(limit)
 	if action != "" && action != "ALL" {
 		dbq = dbq.Where("UPPER(action) = ?", action)
 	}
@@ -367,14 +371,7 @@ func (r *adminOpsGormRepo) ListActivityLogs(ctx context.Context, limit int, acti
 	}
 	out := make([]map[string]interface{}, 0, len(rows))
 	for _, row := range rows {
-		n := NormalizeRow(row)
-		if v, ok := n["requestBody"]; ok {
-			n["payload"] = v
-		}
-		if v, ok := n["request_body"]; ok {
-			n["payload"] = v
-		}
-		out = append(out, n)
+		out = append(out, NormalizeRow(row))
 	}
 	return out, nil
 }
@@ -593,7 +590,7 @@ func (r *adminOpsGormRepo) SaveSecurityMatrixJSON(dataJSON string) {
 
 func (r *adminOpsGormRepo) GetSecuritySettingsJSON(ctx context.Context) string {
 	var row struct{ Data string }
-	r.db.WithContext(ctx).Raw("SELECT COALESCE(data::text,'{}') as data FROM security_policies WHERE id=1").Scan(&row)
+	r.db.WithContext(ctx).Raw("SELECT (data - 'producerMfaOverrides')::text as data FROM security_policies WHERE id=1").Scan(&row)
 	if strings.TrimSpace(row.Data) == "" {
 		return "{}"
 	}
@@ -601,7 +598,13 @@ func (r *adminOpsGormRepo) GetSecuritySettingsJSON(ctx context.Context) string {
 }
 
 func (r *adminOpsGormRepo) SaveSecuritySettingsJSON(dataJSON string) {
-	r.db.Exec("INSERT INTO security_policies(id,data,updated_at) VALUES (1,?::jsonb,NOW()) ON CONFLICT (id) DO UPDATE SET data=EXCLUDED.data, updated_at=NOW()", dataJSON)
+	r.db.Exec(`INSERT INTO security_policies(id,data,updated_at) VALUES (1,?::jsonb - 'producerMfaOverrides',NOW())
+		ON CONFLICT (id) DO UPDATE SET data = (CASE
+			WHEN NOT jsonb_exists(EXCLUDED.data, 'enforceMfaProducer') AND jsonb_exists(security_policies.data, 'enforceMfaProducer')
+			THEN EXCLUDED.data || jsonb_build_object('enforceMfaProducer', security_policies.data->'enforceMfaProducer')
+			ELSE EXCLUDED.data END) || (CASE WHEN jsonb_exists(security_policies.data, 'producerMfaOverrides')
+			THEN jsonb_build_object('producerMfaOverrides', security_policies.data->'producerMfaOverrides') ELSE '{}'::jsonb END),
+			updated_at = NOW()`, dataJSON)
 }
 
 func (r *adminOpsGormRepo) ListSecurityAuditLogs(ctx context.Context) ([]map[string]interface{}, error) {
@@ -672,7 +675,7 @@ func (r *adminOpsGormRepo) GetPlatformStats(ctx context.Context) (dbOK bool, dbL
 		keyCol, valCol = "setting_key", "setting_value"
 	}
 	var maint struct{ Value string }
-	r.db.WithContext(ctx).Raw("SELECT COALESCE("+valCol+",'false') as value FROM system_settings WHERE "+keyCol+"='maintenanceMode' LIMIT 1").Scan(&maint)
+	r.db.WithContext(ctx).Raw("SELECT COALESCE(" + valCol + ",'false') as value FROM system_settings WHERE " + keyCol + "='maintenanceMode' LIMIT 1").Scan(&maint)
 	maintOn = strings.ToLower(strings.TrimSpace(maint.Value)) == "true"
 	return
 }
@@ -739,11 +742,8 @@ func (r *adminOpsGormRepo) UpdatePlatformAdminStatus(ctx context.Context, id int
 }
 
 func (r *adminOpsGormRepo) UpdatePlatformAdminPassword(ctx context.Context, id int64, passwordHash string) error {
-	if err := r.db.WithContext(ctx).Exec("UPDATE users SET password_hash=?, updated_at=NOW() WHERE id=?", passwordHash, id).Error; err != nil {
-		return err
-	}
-	r.db.WithContext(ctx).Exec("DELETE FROM refresh_tokens WHERE user_id=?", id)
-	return nil
+	_, err := r.ResetAdminUserPassword(ctx, id, passwordHash, time.Now().UTC())
+	return err
 }
 
 func (r *adminOpsGormRepo) SetMaintenanceMode(ctx context.Context, enabled bool) error {
@@ -783,18 +783,27 @@ func (r *adminOpsGormRepo) RevokeAdminUserDevices(ctx context.Context, userID in
 	_ = r.db.WithContext(ctx).Table("playback_sessions").
 		Where("user_id = ? AND UPPER(COALESCE(status,'')) = 'ACTIVE'", userID).
 		Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error
-	return r.db.WithContext(ctx).Table("devices").Where("user_id = ?", userID).Update("is_active", false).Error
+	return r.db.WithContext(ctx).Table("devices").Where("user_id = ?", userID).Updates(map[string]interface{}{"is_active": false, "revoked_at": time.Now().UTC()}).Error
 }
 
 func (r *adminOpsGormRepo) ResetAdminUserPassword(ctx context.Context, userID int64, passwordHash string, now time.Time) (string, error) {
-	if err := r.db.WithContext(ctx).Table("users").Where("id = ?", userID).Updates(map[string]interface{}{
-		"password_hash": passwordHash, "updated_at": now,
-	}).Error; err != nil {
-		return "", err
-	}
 	var email string
-	r.db.WithContext(ctx).Table("users").Select("COALESCE(email,'')").Where("id = ?", userID).Scan(&email)
-	return email, nil
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Table("users").Where("id = ?", userID).Updates(map[string]interface{}{
+			"password_hash": passwordHash, "updated_at": now,
+		})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		if err := revokeCredentialsAfterPasswordChange(tx, userID, now); err != nil {
+			return err
+		}
+		return tx.Table("users").Select("COALESCE(email,'')").Where("id = ?", userID).Scan(&email).Error
+	})
+	return email, err
 }
 
 func (r *adminOpsGormRepo) RevokeDeviceByID(ctx context.Context, id int64) error {
@@ -809,7 +818,7 @@ func (r *adminOpsGormRepo) RevokeDeviceByID(ctx context.Context, id int64) error
 			Where("user_id = ? AND device_id = ? AND UPPER(COALESCE(status,'')) = 'ACTIVE'", dev.UserID, dev.DeviceID).
 			Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error
 	}
-	return r.db.WithContext(ctx).Table("devices").Where("id = ?", id).Update("is_active", false).Error
+	return r.db.WithContext(ctx).Table("devices").Where("id = ?", id).Updates(map[string]interface{}{"is_active": false, "revoked_at": time.Now().UTC()}).Error
 }
 
 func (r *adminOpsGormRepo) ListUserNotifications(ctx context.Context, userID int64) ([]map[string]interface{}, int64, error) {
@@ -858,9 +867,9 @@ func (r *adminOpsGormRepo) ListOutboxEvents(ctx context.Context, status string, 
 }
 
 func (r *adminOpsGormRepo) RetryFailedOutboxEvents(ctx context.Context) (int64, error) {
-	res := r.db.WithContext(ctx).Table("outbox_events").Where("UPPER(COALESCE(status,'')) = 'FAILED'").Updates(map[string]interface{}{
-		"status": "PENDING", "updated_at": time.Now().UTC(),
-	})
+	res := r.db.WithContext(ctx).Table("outbox_events").
+		Where("UPPER(COALESCE(status,'')) = 'FAILED'").
+		Update("status", "PENDING")
 	return res.RowsAffected, res.Error
 }
 

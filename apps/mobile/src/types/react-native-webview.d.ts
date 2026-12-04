@@ -11,7 +11,7 @@ declare module 'react-native-webview' {
   }
 
   export interface WebViewMessageEvent {
-    nativeEvent: { data: string };
+    nativeEvent: { data: string; url?: string };
   }
 
   export interface WebViewHttpErrorEvent {

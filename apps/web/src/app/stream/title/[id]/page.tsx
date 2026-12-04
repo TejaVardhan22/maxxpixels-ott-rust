@@ -1,11 +1,13 @@
-'use client';
+'use client';;
+import { use } from "react";
 
 import { useQuery } from '@tanstack/react-query';
 import { fetchTitleById } from '@/lib/streaming/api';
 import { useStoredUser } from '@/lib/auth';
 import { TitleDetailView } from './title-detail-view';
 
-export default function StreamTitlePage({ params }: { params: { id: string } }) {
+export default function StreamTitlePage(props: { params: Promise<{ id: string }> }) {
+  const params = use(props.params);
   const { session } = useStoredUser();
   const titleQ = useQuery({
     queryKey: ['stream', 'title', params.id, session?.userId ?? 0, session?.deviceId ?? 'web'],

@@ -16,6 +16,7 @@ import {
 } from "antd";
 import { CheckOutlined, CloseOutlined, ReloadOutlined, EyeOutlined } from "@ant-design/icons";
 import { apiGet, apiPost, extractArray } from "../../providers/api";
+import { externalUrl } from "../../utils/externalUrl";
 
 const { Title, Text } = Typography;
 
@@ -147,14 +148,16 @@ export const ProducerReviewsPage: React.FC = () => {
                     {
                       title: "Media",
                       width: 110,
-                      render: (_: any, r: any) =>
-                        r.rawVideoUrl || r.googleDriveLink ? (
-                          <Button size="small" icon={<EyeOutlined />} href={r.rawVideoUrl || r.googleDriveLink} target="_blank">
+                      render: (_: any, r: any) => {
+                        const href = externalUrl(r.rawVideoUrl) || externalUrl(r.googleDriveLink);
+                        return href ? (
+                          <Button size="small" icon={<EyeOutlined />} href={href} target="_blank" rel="noreferrer">
                             Inspect
                           </Button>
                         ) : (
                           "-"
-                        ),
+                        );
+                      },
                     },
                     {
                       title: "Actions",
@@ -203,7 +206,7 @@ export const ProducerReviewsPage: React.FC = () => {
                       title: "PAN",
                       render: (_: any, r: any) => (
                         <Space direction="vertical" size={2}>
-                          <Text code>{r.panNumber || "N/A"}</Text>
+                          <Text>{r.hasPan ? "On file" : "N/A"}</Text>
                           <Space size={4}>
                             <Tag color={r.panStatus === "VERIFIED" ? "green" : "orange"}>{r.panStatus || "PENDING"}</Tag>
                             {r.panStatus !== "VERIFIED" && (
@@ -217,7 +220,7 @@ export const ProducerReviewsPage: React.FC = () => {
                       title: "Aadhaar",
                       render: (_: any, r: any) => (
                         <Space direction="vertical" size={2}>
-                          <Text code>{r.aadharNumber || "N/A"}</Text>
+                          <Text>{r.hasAadhaar ? "On file" : "N/A"}</Text>
                           <Space size={4}>
                             <Tag color={r.aadharStatus === "VERIFIED" ? "green" : "orange"}>{r.aadharStatus || "PENDING"}</Tag>
                             {r.aadharStatus !== "VERIFIED" && (

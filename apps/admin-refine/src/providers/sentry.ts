@@ -1,6 +1,6 @@
 import * as Sentry from "@sentry/react";
 import React from "react";
-import { getToken, USER_KEY } from "./api";
+import { USER_KEY } from "./api";
 
 let initialized = false;
 
@@ -65,7 +65,6 @@ export function captureAdminException(error: unknown, extra?: Record<string, unk
   if (typeof window !== "undefined") {
     const rawPath = String(extra?.path || window.location.pathname || "");
     if (!rawPath.includes("logs/client-error")) {
-      const token = getToken();
       let userEmail: string | undefined;
       try {
         const rawUser = localStorage.getItem(USER_KEY);
@@ -80,7 +79,6 @@ export function captureAdminException(error: unknown, extra?: Record<string, unk
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           app: appTag,

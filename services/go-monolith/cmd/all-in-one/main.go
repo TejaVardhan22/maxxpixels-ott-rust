@@ -11,12 +11,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/maxxpixels/go-monolith/internal/repository"
 	"github.com/maxxpixels/go-monolith/internal/wire"
 	"github.com/maxxpixels/go-monolith/pkg/cache"
 	"github.com/maxxpixels/go-monolith/pkg/config"
 	"github.com/maxxpixels/go-monolith/pkg/database"
 	"github.com/maxxpixels/go-monolith/pkg/httpx"
-	"github.com/maxxpixels/go-monolith/pkg/kafka"
 	"github.com/maxxpixels/go-monolith/pkg/logger"
 	"github.com/maxxpixels/go-monolith/pkg/models"
 	"github.com/maxxpixels/go-monolith/routes"
@@ -39,22 +39,13 @@ func main() {
 	}
 
 	// Connect Redis (rate limiting + cache). Fail-open if unavailable.
-	redisStore := cache.New(cfg.RedisURL)
+	redisStore := cache.New(cfg.RedisURL, cfg.JWTSecret)
 	if err := redisStore.Ping(context.Background()); err != nil {
 		log.Printf("redis unavailable (rate limit will use in-memory fallback): %v", err)
 		redisStore = nil
 	} else {
 		log.Println("redis connected")
 	}
-
-	// Kafka publisher (optional, parity with go-api)
-	kafkaPublisher := kafka.NewPublisher(cfg.KafkaEnabled, cfg.KafkaBrokers)
-	if kafkaPublisher.Enabled() {
-		log.Printf("kafka publisher enabled brokers=%v", cfg.KafkaBrokers)
-	} else {
-		log.Println("kafka publisher disabled")
-	}
-	defer kafkaPublisher.Close()
 
 	// Connect to DB using GORM ORM with connection pool tuning (PrepareStmt, SkipDefaultTransaction, UTC NowFunc)
 	db, err := database.Connect(cfg)
@@ -117,9 +108,20 @@ func main() {
 		log.Printf("autoMigrate warning (non-fatal): %v", err)
 		log.Println("Tables may already exist - continuing...")
 	}
+	if err := db.AutoMigrate(&models.PortalAuthenticator{}); err != nil {
+		log.Printf("portal authenticator migration failed: %v", err)
+	}
+	if os.Getenv("PORTAL_AUTH_RLS_ENABLED") == "true" {
+		if err := repository.EnsurePortalAuthenticatorRLS(db); err != nil {
+			log.Fatalf("enable portal authenticator row security: %v", err)
+		}
+	}
 
 	// Build the modular dependency container (ORM repositories -> services -> handlers -> workers)
-	c := wire.NewContainer(db, cfg, kafkaPublisher, redisStore)
+	c := wire.NewContainer(db, cfg, redisStore)
+	if err := c.UserService.EnsureLoginLockColumns(); err != nil {
+		log.Printf("login lockout migration failed: %v", err)
+	}
 
 	// Start background goroutine workers (multithreaded background processing)
 	c.StartWorkers()
@@ -127,14 +129,15 @@ func main() {
 
 	// Register routes using the modular handler layer
 	r := routes.RegisterAll(c)
-	adminGuarded := httpx.AdminAuthMiddleware(cfg.JWTSecret)(r)
-	cached := httpx.CacheMiddleware(redisStore)(adminGuarded)
-	handler := httpx.AuditMiddleware(db)(httpx.RateLimitMiddleware(redisStore, httpx.RateLimitConfig{
+	cached := httpx.CacheMiddleware(redisStore)(r)
+	adminGuarded := httpx.AdminAuthMiddleware(cfg.JWTSecret, c.UserService.CheckPortalAccess)(cached)
+	handler := httpx.AuditMiddleware(db, cfg.JWTSecret)(httpx.RateLimitMiddleware(redisStore, httpx.RateLimitConfig{
 		Disabled:         cfg.DisableRateLimit,
 		GeneralPerMinute: cfg.RateLimitGeneralPerMinute,
 		AuthPerMinute:    cfg.RateLimitAuthPerMinute,
 		PaymentPerMinute: cfg.RateLimitPaymentPerMinute,
-	})(cached))
+	})(adminGuarded))
+	handler = c.TokenManager.CheckDeviceAccess(c.AuthDomainService.CheckDeviceAccess, c.UserService.IsActiveAccount)(handler)
 	handler = httpx.MaintenanceMiddleware(db)(handler)
 	httpx.SetServerErrorRecorder(func(rec httpx.ServerErrorRecord) {
 		uid, _ := strconv.ParseInt(rec.UserID, 10, 64)
@@ -161,6 +164,9 @@ func main() {
 		go c.AdminOpsDomainService.RecordAppErrorLog(context.Background(), payload)
 	})
 	handler = httpx.SentryMiddleware(cfg.JWTSecret)(handler)
+	handler = httpx.PortalSession(handler)
+	handler = httpx.TrustedProxy(os.Getenv("TRUSTED_PROXY_CIDRS"))(handler)
+	handler = httpx.BrowserSecurity(cfg.CORSAllowedOrigins)(handler)
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
@@ -170,7 +176,10 @@ func main() {
 	fmt.Printf("   Listening on %s\n", addr)
 	fmt.Printf("   Environment: %s\n", cfg.Env)
 
-	srv := &http.Server{Addr: addr, Handler: handler}
+	srv := &http.Server{
+		Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 2 * time.Minute,
+		IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10,
+	}
 
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

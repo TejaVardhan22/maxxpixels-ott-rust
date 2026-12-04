@@ -3,12 +3,14 @@ package database
 import (
 	"context"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/maxxpixels/go-monolith/pkg/config"
 	"github.com/maxxpixels/go-monolith/pkg/httpx"
 	"github.com/maxxpixels/go-monolith/pkg/outbox"
@@ -117,6 +119,22 @@ func NormalizePostgresURL(raw string) string {
 	return u.String()
 }
 
+func requireSecureDatabase(dsn string) error {
+	parsed, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return fmt.Errorf("invalid PostgreSQL configuration")
+	}
+	if parsed.TLSConfig == nil {
+		return fmt.Errorf("production PostgreSQL requires TLS")
+	}
+	for _, fallback := range parsed.Fallbacks {
+		if fallback.TLSConfig == nil {
+			return fmt.Errorf("production PostgreSQL cannot fall back to plaintext")
+		}
+	}
+	return nil
+}
+
 // Connect initializes a high-concurrency GORM v2 connection pool tuned for OTT workloads:
 // - PrepareStmt: true (prepared statement cache across goroutines)
 // - SkipDefaultTransaction: true (eliminates ~30% unnecessary BEGIN/COMMIT overhead on single queries)
@@ -128,10 +146,25 @@ func Connect(cfg *config.AppConfig) (*gorm.DB, error) {
 	}
 
 	dsn := NormalizePostgresDSN(cfg.DatabaseURL)
+	production := strings.EqualFold(cfg.Env, "production") || strings.EqualFold(cfg.Env, "prod")
+	if production {
+		if err := requireSecureDatabase(dsn); err != nil {
+			return nil, err
+		}
+		if cfg.DatabaseReplicaURL != "" {
+			if err := requireSecureDatabase(cfg.DatabaseReplicaURL); err != nil {
+				return nil, err
+			}
+		}
+	}
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
 		PrepareStmt:            true,
 		SkipDefaultTransaction: true,
-		Logger:                 logger.Default.LogMode(logLevel),
+		Logger: logger.New(log.Default(), logger.Config{
+			LogLevel:             logLevel,
+			SlowThreshold:        200 * time.Millisecond,
+			ParameterizedQueries: true,
+		}),
 		NowFunc: func() time.Time {
 			return time.Now().UTC()
 		},
@@ -139,6 +172,17 @@ func Connect(cfg *config.AppConfig) (*gorm.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gorm open postgres: %w", err)
 	}
+
+	if production {
+		var superuser bool
+		if err := db.Raw("SELECT rolsuper FROM pg_roles WHERE rolname = current_user").Scan(&superuser).Error; err != nil || superuser {
+			if underlying, dbErr := db.DB(); dbErr == nil {
+				_ = underlying.Close()
+			}
+			return nil, fmt.Errorf("production PostgreSQL requires a non-superuser application role")
+		}
+	}
+	cfg.DatabaseURL = dsn
 
 	if cfg.DatabaseReplicaURL != "" {
 		if err := db.Use(dbresolver.Register(dbresolver.Config{

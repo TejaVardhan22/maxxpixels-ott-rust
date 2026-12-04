@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -19,7 +20,7 @@ import (
 func main() {
 	cfg := games.LoadConfig()
 	if cfg.GamesDatabaseURL == "" {
-		slog.Error("GAMES_DATABASE_URL (or DATABASE_URL) is required (set it in .env)")
+		slog.Error("GAMES_DATABASE_URL is required and must point to the games database")
 		os.Exit(1)
 	}
 	if cfg.JWTSecret == "" {
@@ -32,19 +33,27 @@ func main() {
 		logLevel = logger.Info
 	}
 	db, err := gorm.Open(postgres.Open(cfg.GamesDatabaseURL), &gorm.Config{
-		Logger: logger.Default.LogMode(logLevel),
+		Logger: logger.New(log.Default(), logger.Config{SlowThreshold: 500 * time.Millisecond, LogLevel: logLevel, ParameterizedQueries: true}),
 	})
 	if err != nil {
 		slog.Error("failed connecting to games database", "err", err)
 		os.Exit(1)
 	}
-	if sqlDB, err := db.DB(); err == nil {
-		sqlDB.SetMaxOpenConns(10)
-		sqlDB.SetMaxIdleConns(2)
-		sqlDB.SetConnMaxIdleTime(5 * time.Minute)
+	sqlDB, err := db.DB()
+	if err != nil {
+		slog.Error("games database pool unavailable", "err", err)
+		os.Exit(1)
 	}
+	defer sqlDB.Close()
+	maxConnections := min(max(cfg.DBMaxConnections, 1), 64)
+	sqlDB.SetMaxOpenConns(maxConnections)
+	sqlDB.SetMaxIdleConns(min(maxConnections, 8))
+	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 
-	if err := games.RunMigrations(context.Background(), db); err != nil {
+	migrationCtx, cancelMigration := context.WithTimeout(context.Background(), 30*time.Second)
+	err = games.RunMigrations(migrationCtx, db)
+	cancelMigration()
+	if err != nil {
 		slog.Error("games schema migration failed", "err", err)
 		os.Exit(1)
 	}
@@ -54,10 +63,11 @@ func main() {
 	srv := &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
 		Handler:           svc.Router(),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       120 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       8 * time.Second,
+		WriteTimeout:      14 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
 	}
 
 	go func() {

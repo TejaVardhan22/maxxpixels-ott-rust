@@ -281,7 +281,6 @@ export default function HlsStitchedPlayer({
     fetchStitchedStream(videoId, userToken, {
       videoType,
       quality,
-      sourceUrl: normalizedSourceUrl || undefined,
     })
       .then((result) => {
         if (cancelled) return;
@@ -534,7 +533,7 @@ export default function HlsStitchedPlayer({
           videoId,
           userToken,
           currentTimeRef.current,
-          { videoType, quality: quality || 720, sourceUrl: normalizedSourceUrl || undefined },
+          { videoType, quality: quality || 720 },
         );
         applyManifestText(m3u8Text);
         setHasStitchedAds(false);

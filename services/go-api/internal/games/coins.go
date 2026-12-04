@@ -393,7 +393,7 @@ func (s *Service) HandleCoinWebhook(ctx context.Context, rawBody, signature stri
 	var entity map[string]any
 	if pObj, ok := payload["payload"].(map[string]any); ok {
 		switch event {
-		case "payment.captured", "payment.authorized", "payment.failed":
+		case "payment.captured", "payment.failed":
 			if pay, ok := pObj["payment"].(map[string]any); ok {
 				entity, _ = pay["entity"].(map[string]any)
 			}
@@ -434,7 +434,23 @@ func (s *Service) HandleCoinWebhook(ctx context.Context, rawBody, signature stri
 		return map[string]any{"received": true, "event": event, "processed": "unknown_order"}, nil
 	}
 
-	return s.settleOrder(ctx, orderRow, probeStr(entity, "id"), event)
+	var paymentID string
+	if event == "order.paid" {
+		// Use the payment entity if present; an order ID is never a payment reference.
+		pObj, _ := payload["payload"].(map[string]any)
+		pay, _ := pObj["payment"].(map[string]any)
+		entity, _ = pay["entity"].(map[string]any)
+		if probeStr(entity, "order_id") != orderID {
+			return map[string]any{"received": true, "event": event, "processed": false}, nil
+		}
+	}
+	paymentID = probeStr(entity, "id")
+	paid, hasAmount := probeInt64(entity, "amount")
+	ordered, _ := probeInt64(orderRow, "amount_paise")
+	if paymentID == "" || !hasAmount || paid != ordered || !strings.EqualFold(probeStr(entity, "currency"), probeStr(orderRow, "currency")) {
+		return nil, errBadRequest("Captured payment does not match the coin order")
+	}
+	return s.settleOrder(ctx, orderRow, paymentID, event)
 }
 
 func (s *Service) grantPFFCoins(ctx context.Context, userID string, amount int64, reason, idempotencyKey string) (any, error) {
@@ -474,7 +490,7 @@ func (s *Service) grantPFFCoins(ctx context.Context, userID string, amount int64
 }
 
 func (s *Service) flushPendingPFFGrants(ctx context.Context, playerID, gamerID string) {
-	rows, err := queryJSONRows(ctx, s.DB, "SELECT row_to_json(r) AS row FROM recharges r WHERE r.player_id = ?::uuid AND r.status = 'PENDING_PFF_SYNC'", playerID)
+	rows, err := queryJSONRows(ctx, s.DB, "SELECT row_to_json(r) AS row FROM recharges r WHERE r.player_id = ?::uuid AND r.status = 'PENDING_PFF_SYNC' ORDER BY r.id LIMIT 1", playerID)
 	if err != nil || len(rows) == 0 {
 		return
 	}
@@ -581,9 +597,11 @@ func (s *Service) settleOrder(ctx context.Context, orderRow map[string]any, paym
 		if prow, err := queryRowJSON(ctx, s.DB, "SELECT row_to_json(p) AS row FROM players p WHERE p.id = ?::uuid", playerID); err == nil && prow != nil {
 			gamerID := probeStr(prow, "gamer_uid")
 			if gamerID != "" {
-				s.flushPendingPFFGrants(ctx, playerID, gamerID)
 				pff, pffErr := s.grantPFFCoins(ctx, gamerID, coins, "purchase_"+paymentID, paymentID)
 				s.recordPFFGrantOutcome(ctx, paymentID, pff, pffErr)
+				if pffErr == nil {
+					s.flushPendingPFFGrants(ctx, playerID, gamerID)
+				}
 			}
 		}
 	}
@@ -619,9 +637,6 @@ func (s *Service) GrantSubscription(ctx context.Context, bearer string, req Subs
 	if paymentID != "" {
 		reference := "sub_" + paymentID
 		coins := s.Config.SubscriptionGrantCoins
-		if req.Coins != nil && *req.Coins > 0 {
-			coins = *req.Coins
-		}
 
 		// Verify Razorpay payment status == captured
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, razorpayAPI+"/payments/"+paymentID, nil)
@@ -673,11 +688,10 @@ func (s *Service) GrantSubscription(ctx context.Context, bearer string, req Subs
 			return nil, errDatabase("Grant commit failed: " + err.Error())
 		}
 
-		s.mirrorSubscriptionGrantToPFF(ctx, prow, coins, reference)
-
 		creditedCoins := int64(0)
 		if balance != nil {
 			creditedCoins = coins
+			s.mirrorSubscriptionGrantToPFF(ctx, prow, coins, reference)
 		}
 		return map[string]any{
 			"credited":         balance != nil,
@@ -751,11 +765,10 @@ func (s *Service) GrantSubscription(ctx context.Context, bearer string, req Subs
 		return nil, errDatabase("Grant commit failed: " + err.Error())
 	}
 
-	s.mirrorSubscriptionGrantToPFF(ctx, prow, coins, reference)
-
 	creditedCoins := int64(0)
 	if balance != nil {
 		creditedCoins = coins
+		s.mirrorSubscriptionGrantToPFF(ctx, prow, coins, reference)
 	}
 	return map[string]any{
 		"credited":         balance != nil,

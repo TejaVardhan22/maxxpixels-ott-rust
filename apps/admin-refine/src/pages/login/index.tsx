@@ -1,8 +1,10 @@
+import { getPortalDeviceId } from "../../utils/deviceInfo";
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { Button, Card, Input, Typography, Checkbox, message } from "antd";
 import { UserOutlined, LockOutlined, MailOutlined } from "@ant-design/icons";
-import { apiGet, apiPost, TOKEN_KEY, USER_KEY } from "../../providers/api";
+import { apiGet, apiPost, USER_KEY } from "../../providers/api";
+import { usePortalAuthenticator } from "../../components/PortalAuthenticator";
 
 const { Title, Text } = Typography;
 
@@ -15,6 +17,7 @@ export const LoginPage: React.FC = () => {
   const [brandLogo, setBrandLogo] = useState<string>("");
   const [brandName, setBrandName] = useState<string>("MaxxPixels Admin");
   const [logoFailed, setLogoFailed] = useState(false);
+  const authenticator = usePortalAuthenticator();
 
   useEffect(() => {
     apiGet<any>("/settings/public")
@@ -36,12 +39,11 @@ export const LoginPage: React.FC = () => {
     }
     setLoading(true);
     try {
-      const data = await apiPost<any>("/auth/login", { email, password });
-      const token = data?.accessToken || data?.token;
-      if (!token) {
+      const data = await apiPost<any>("/auth/portal-login", { email, password, deviceId: getPortalDeviceId(), platform: "WEB", portal: "admin", ...authenticator.challenge });
+      if (authenticator.advance(data)) return;
+      if (data?.portalSession !== true) {
         throw new Error("Invalid login response from server");
       }
-      localStorage.setItem(TOKEN_KEY, token);
       if (data?.user) {
         localStorage.setItem(USER_KEY, JSON.stringify(data.user));
       } else {
@@ -116,6 +118,7 @@ export const LoginPage: React.FC = () => {
               size="large"
               prefix={<MailOutlined />}
               autoComplete="email"
+              disabled={authenticator.active}
             />
           </div>
 
@@ -127,9 +130,11 @@ export const LoginPage: React.FC = () => {
               size="large"
               prefix={<LockOutlined />}
               autoComplete="current-password"
+              disabled={authenticator.active}
             />
           </div>
 
+          {authenticator.field}
           <div style={{ marginBottom: 24 }}>
             <Checkbox checked={remember} onChange={(e) => setRemember(e.target.checked)}>
               Remember me
@@ -142,6 +147,7 @@ export const LoginPage: React.FC = () => {
             block
             size="large"
             loading={loading}
+            disabled={!authenticator.ready}
             style={{
               height: 44,
               fontWeight: 700,
@@ -149,7 +155,7 @@ export const LoginPage: React.FC = () => {
               border: "none",
             }}
           >
-            Sign in
+            {authenticator.active ? "Verify and sign in" : "Sign in"}
           </Button>
         </form>
       </Card>

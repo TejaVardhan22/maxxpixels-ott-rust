@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -12,28 +11,27 @@ import (
 	"github.com/maxxpixels/go-monolith/internal/notification"
 	"github.com/maxxpixels/go-monolith/internal/repository"
 	"github.com/maxxpixels/go-monolith/pkg/async"
-	"github.com/maxxpixels/go-monolith/pkg/kafka"
 	"time"
 )
 
 var (
-	SeasonCols      = map[string]bool{"series_id": true, "season_number": true, "title": true, "description": true, "synopsis": true, "poster_url": true, "release_year": true, "release_date": true, "is_active": true, "created_at": true, "updated_at": true}
-	EpisodeCols     = map[string]bool{"season_id": true, "episode_number": true, "title": true, "description": true, "synopsis": true, "duration_seconds": true, "duration_minutes": true, "thumbnail_url": true, "still_image_url": true, "video_url": true, "bunny_video_guid": true, "video_asset_id": true, "access_type": true, "is_free_preview": true, "is_premium": true, "status": true, "release_date": true, "published_at": true, "created_at": true, "updated_at": true}
-	LiveChannelCols = map[string]bool{"name": true, "slug": true, "description": true, "logo_url": true, "poster_url": true, "stream_url": true, "hls_stream_url": true, "epg_url": true, "drm_license_url": true, "category": true, "language_code": true, "access_type": true, "channel_number": true, "is_live": true, "is_active": true, "is_premium": true, "is_drm_protected": true, "status": true, "display_order": true, "created_at": true, "updated_at": true}
-	LiveEventCols   = map[string]bool{"channel_id": true, "title": true, "slug": true, "description": true, "poster_url": true, "stream_url": true, "hls_stream_url": true, "start_time": true, "end_time": true, "scheduled_start": true, "scheduled_end": true, "status": true, "access_type": true, "is_premium": true, "is_ppv": true, "ppv_price": true, "is_drm_protected": true, "created_at": true, "updated_at": true}
+	SeasonCols       = map[string]bool{"series_id": true, "season_number": true, "title": true, "description": true, "synopsis": true, "poster_url": true, "release_year": true, "release_date": true, "is_active": true, "created_at": true, "updated_at": true}
+	EpisodeCols      = map[string]bool{"season_id": true, "episode_number": true, "title": true, "description": true, "synopsis": true, "duration_seconds": true, "duration_minutes": true, "thumbnail_url": true, "still_image_url": true, "video_url": true, "bunny_video_guid": true, "video_asset_id": true, "access_type": true, "is_free_preview": true, "is_premium": true, "status": true, "release_date": true, "published_at": true, "created_at": true, "updated_at": true}
+	LiveChannelCols  = map[string]bool{"name": true, "slug": true, "description": true, "logo_url": true, "poster_url": true, "stream_url": true, "hls_stream_url": true, "epg_url": true, "drm_license_url": true, "category": true, "language_code": true, "access_type": true, "channel_number": true, "is_live": true, "is_active": true, "is_premium": true, "is_drm_protected": true, "status": true, "display_order": true, "created_at": true, "updated_at": true}
+	LiveEventCols    = map[string]bool{"channel_id": true, "title": true, "slug": true, "description": true, "poster_url": true, "stream_url": true, "hls_stream_url": true, "start_time": true, "end_time": true, "scheduled_start": true, "scheduled_end": true, "status": true, "access_type": true, "is_premium": true, "is_ppv": true, "ppv_price": true, "is_drm_protected": true, "created_at": true, "updated_at": true}
 	BannerCols       = map[string]bool{"action_url": true, "display_order": true, "image_url": true, "is_active": true, "title": true, "content_id": true, "subtitle": true, "mobile_image_url": true, "trailer_url": true, "target_url": true, "placement": true, "page_slug": true, "start_time": true, "end_time": true, "created_at": true, "updated_at": true}
 	PortalBannerCols = map[string]bool{"title": true, "subtitle": true, "image_url": true, "mobile_image_url": true, "target_url": true, "portal_key": true, "content_id": true, "button_label": true, "display_order": true, "is_active": true, "created_at": true, "updated_at": true}
 	IntroVideoCols   = map[string]bool{"title": true, "description": true, "video_url": true, "poster_url": true, "cta_label": true, "is_active": true, "display_order": true, "created_at": true, "updated_at": true}
 	SectionCols      = map[string]bool{"title": true, "slug": true, "section_type": true, "target_audience": true, "display_order": true, "is_active": true, "layout": true, "auto_fetch_limit": true, "content_type_filter": true, "category_id": true, "genre_id": true, "created_at": true, "updated_at": true}
 	SectionItemCols  = map[string]bool{"section_id": true, "content_id": true, "display_order": true, "created_at": true}
-	LegalPageCols   = map[string]bool{"slug": true, "title": true, "content": true, "is_published": true, "is_active": true, "version": true, "created_at": true, "updated_at": true}
+	LegalPageCols    = map[string]bool{"slug": true, "title": true, "content": true, "is_published": true, "is_active": true, "version": true, "created_at": true, "updated_at": true}
 )
 
 // CatalogDomainService orchestrates public catalog, admin movies, series, taxonomies, live, and CMS operations.
 type CatalogDomainService struct {
 	repo  repositories.CatalogAdminRepository
 	email *notification.EmailSender
-	kafka *kafka.Publisher
+
 	async *async.Dispatcher
 }
 
@@ -41,10 +39,10 @@ type CatalogDomainService struct {
 func NewCatalogDomainService(
 	repo repositories.CatalogAdminRepository,
 	email *notification.EmailSender,
-	kafkaPub *kafka.Publisher,
+
 	asyncDispatcher *async.Dispatcher,
 ) *CatalogDomainService {
-	return &CatalogDomainService{repo: repo, email: email, kafka: kafkaPub, async: asyncDispatcher}
+	return &CatalogDomainService{repo: repo, email: email, async: asyncDispatcher}
 }
 
 func (s *CatalogDomainService) ListPublicTaxonomies(ctx context.Context, table string, activeOnly bool) ([]map[string]interface{}, error) {
@@ -69,7 +67,7 @@ func (s *CatalogDomainService) GetPublicCatalogDetail(ctx context.Context, idOrS
 }
 
 func (s *CatalogDomainService) ListPublicSeasonEpisodes(ctx context.Context, seasonID int64) ([]map[string]interface{}, error) {
-	return s.repo.ListEpisodes(ctx, seasonID)
+	return s.repo.ListPublicEpisodes(ctx, seasonID)
 }
 
 func (s *CatalogDomainService) ListPublicCategoryContent(ctx context.Context, catIDOrSlug string) ([]map[string]interface{}, error) {
@@ -119,6 +117,14 @@ func (s *CatalogDomainService) ListLegalPages(ctx context.Context) ([]map[string
 }
 
 func (s *CatalogDomainService) ListAdminMovies(ctx context.Context, page, size int, contentType string) (map[string]interface{}, error) {
+	return s.listMovies(ctx, page, size, contentType, false)
+}
+
+func (s *CatalogDomainService) ListPublicMovies(ctx context.Context, page, size int, contentType string) (map[string]interface{}, error) {
+	return s.listMovies(ctx, page, size, contentType, true)
+}
+
+func (s *CatalogDomainService) listMovies(ctx context.Context, page, size int, contentType string, publishedOnly bool) (map[string]interface{}, error) {
 	if page <= 0 {
 		page = 1
 	}
@@ -129,7 +135,7 @@ func (s *CatalogDomainService) ListAdminMovies(ctx context.Context, page, size i
 		size = 1000
 	}
 	offset := (page - 1) * size
-	rows, total, err := s.repo.ListAdminMovies(ctx, strings.ToUpper(strings.TrimSpace(contentType)), size, offset)
+	rows, total, err := s.repo.ListMovies(ctx, strings.ToUpper(strings.TrimSpace(contentType)), size, offset, publishedOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -251,13 +257,7 @@ func (s *CatalogDomainService) UpdateAdminMovie(ctx context.Context, id int64, b
 		return err
 	}
 	if st, _ := normalized["status"].(string); strings.ToUpper(st) == "PUBLISHED" {
-		title, prodID, pEmail := s.repo.GetPublishedContentNotificationTarget(ctx, id)
-		if s.kafka != nil && s.kafka.Enabled() {
-			payload, _ := json.Marshal(map[string]interface{}{"event": "content.published", "contentId": id, "title": title, "producerId": prodID, "ts": time.Now().UTC()})
-			s.async.Go("kafka.content.published", func(bg context.Context) {
-				_ = s.kafka.Publish(bg, "content.published", fmt.Sprint(id), payload)
-			})
-		}
+		title, _, pEmail := s.repo.GetPublishedContentNotificationTarget(ctx, id)
 		if pEmail != "" && s.email != nil {
 			subj, msg := notification.ContentPublishedEmail(title)
 			s.async.Go("email.content.published", func(bg context.Context) {
@@ -407,6 +407,7 @@ func (s *CatalogDomainService) CreateTableRow(ctx context.Context, table string,
 	}
 	clean := repository.NormalizeSnakeBody(body, allowed)
 	if table == "sections" {
+		setSectionTypeColumns(clean, body, "CURATED")
 		if slug, _ := clean["slug"].(string); strings.TrimSpace(slug) == "" {
 			if title, _ := clean["title"].(string); strings.TrimSpace(title) != "" {
 				sSlug := strings.ToLower(strings.TrimSpace(title))
@@ -423,7 +424,27 @@ func (s *CatalogDomainService) UpdateTableRow(ctx context.Context, table string,
 		body["is_active"] = body["active"]
 	}
 	clean := repository.NormalizeSnakeBody(body, allowed)
+	if table == "sections" {
+		setSectionTypeColumns(clean, body, "")
+	}
 	return s.repo.UpdateTableRow(ctx, table, id, clean)
+}
+
+// Keep both column names in sync. The repository filters out columns absent from the schema.
+func setSectionTypeColumns(clean, body map[string]interface{}, fallback string) {
+	sectionType := fallback
+	for _, key := range []string{"sectionType", "section_type", "type"} {
+		if value, ok := body[key].(string); ok && strings.TrimSpace(value) != "" {
+			sectionType = strings.TrimSpace(value)
+			break
+		}
+	}
+	if sectionType == "" {
+		delete(clean, "section_type")
+		return
+	}
+	clean["section_type"] = sectionType
+	clean["type"] = sectionType
 }
 
 func (s *CatalogDomainService) DeleteTableRow(ctx context.Context, table string, id int64) error {

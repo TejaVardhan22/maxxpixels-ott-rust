@@ -428,7 +428,7 @@ func NewProducerService(ppRepo repositories.ProducerProfileRepository, db *gorm.
 func (s *ProducerService) Create(ctx context.Context, pp *models.ProducerProfile) (int64, error) {
 	tx := s.db.Begin()
 	if tx.Error != nil { return 0, fmt.Errorf("begin: %w", tx.Error) }
-	repo := repository.NewGormProducerProfileRepository(tx)
+	repo := s.ppRepo.WithDB(tx)
 	id, err := repo.Create(ctx, pp)
 	if err != nil { tx.Rollback(); return 0, fmt.Errorf("create producer: %w", err) }
 	if err := tx.Commit().Error; err != nil { return 0, fmt.Errorf("commit: %w", err) }
@@ -458,7 +458,7 @@ func NewMarketingService(maRepo repositories.MarketingAgentRepository, db *gorm.
 func (s *MarketingService) Create(ctx context.Context, ma *models.MarketingAgent) (int64, error) {
 	tx := s.db.Begin()
 	if tx.Error != nil { return 0, fmt.Errorf("begin: %w", tx.Error) }
-	repo := repository.NewGormMarketingAgentRepository(tx)
+	repo := s.maRepo.WithDB(tx)
 	id, err := repo.Create(ctx, ma)
 	if err != nil { tx.Rollback(); return 0, fmt.Errorf("create agent: %w", err) }
 	if err := tx.Commit().Error; err != nil { return 0, fmt.Errorf("commit: %w", err) }

@@ -21,7 +21,7 @@ import StorePage from '../../store/page';
 export const revalidate = 60;
 
 interface PageProps {
-  params: { language: string; contentType: string };
+  params: Promise<{ language: string; contentType: string }>;
 }
 
 function formatSegment(value: string): string {
@@ -44,7 +44,8 @@ const USER_PAGE_TITLES: Record<string, string> = {
   store: 'Rentals & Store',
 };
 
-export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
+export async function generateMetadata(props: PageProps): Promise<Metadata> {
+  const params = await props.params;
   const rawSecond = decodeURIComponent(params.contentType || '').toLowerCase().trim();
   if (USER_SCOPED_PAGES.has(rawSecond)) {
     const label = USER_PAGE_TITLES[rawSecond] ?? formatSegment(rawSecond);
@@ -61,7 +62,8 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   };
 }
 
-export default async function LanguageOrUserScopedPage({ params }: PageProps) {
+export default async function LanguageOrUserScopedPage(props: PageProps) {
+  const params = await props.params;
   const rawFirst = decodeURIComponent(params.language || '').toLowerCase().trim();
   const rawSecond = decodeURIComponent(params.contentType || '').toLowerCase().trim();
 

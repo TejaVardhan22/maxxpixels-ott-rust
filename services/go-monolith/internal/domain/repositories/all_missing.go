@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/maxxpixels/go-monolith/pkg/models"
+	"gorm.io/gorm"
 )
 
 // SeriesRepository defines the data access contract for Series entities.
@@ -188,6 +189,7 @@ type AdEventRepository interface {
 
 // ProducerProfileRepository defines the data access contract for ProducerProfile entities.
 type ProducerProfileRepository interface {
+	WithDB(db *gorm.DB) ProducerProfileRepository
 	Create(ctx context.Context, pp *models.ProducerProfile) (int64, error)
 	GetByID(ctx context.Context, id int64) (*models.ProducerProfile, error)
 	GetByUserID(ctx context.Context, userID int64) (*models.ProducerProfile, error)
@@ -199,6 +201,7 @@ type ProducerProfileRepository interface {
 
 // MarketingAgentRepository defines the data access contract for MarketingAgent entities.
 type MarketingAgentRepository interface {
+	WithDB(db *gorm.DB) MarketingAgentRepository
 	Create(ctx context.Context, ma *models.MarketingAgent) (int64, error)
 	GetByID(ctx context.Context, id int64) (*models.MarketingAgent, error)
 	GetByCode(ctx context.Context, code string) (*models.MarketingAgent, error)

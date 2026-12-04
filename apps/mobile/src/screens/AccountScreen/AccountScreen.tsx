@@ -1,11 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Dimensions,
   Image,
   Modal,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -58,7 +56,10 @@ export const AccountScreen: React.FC = () => {
 
   const [fullName, setFullName] = useState(user?.fullName || user?.userName || '');
   const [email, setEmail] = useState(user?.email || '');
-  const [selectedAvatar, setSelectedAvatar] = useState(user?.image || '');
+  const [emailChallenge, setEmailChallenge] = useState('');
+  const [emailCode, setEmailCode] = useState('');
+  const [verifyingEmail, setVerifyingEmail] = useState(false);
+  const [selectedAvatar, setSelectedAvatar] = useState('');
   const [selectedFile, setSelectedFile] = useState<{ uri: string; name?: string; type?: string; base64?: string } | null>(null);
   const [customAvatarUrl, setCustomAvatarUrl] = useState('');
   const [showAvatarModal, setShowAvatarModal] = useState(false);
@@ -85,12 +86,11 @@ export const AccountScreen: React.FC = () => {
   );
 
   useEffect(() => {
-    if (user) {
-      if (user.fullName || user.userName) setFullName(user.fullName || user.userName || '');
-      if (user.email) setEmail(user.email);
-      if (user.image && !selectedFile) setSelectedAvatar(user.image);
-    }
-  }, [user]);
+    setFullName(user?.fullName || user?.userName || '');
+  }, [user?.fullName, user?.userName]);
+
+  useEffect(() => { setEmail(user?.email || ''); }, [user?.email]);
+
 
   const handlePickFromGallery = async () => {
     try {
@@ -152,17 +152,10 @@ export const AccountScreen: React.FC = () => {
       return;
     }
 
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      Toast.warning('Please enter a valid email address.', 'Validation Error');
-      return;
-    }
-
     setSaving(true);
     try {
       const updatedUser = await updateProfile({
         fullName: fullName.trim(),
-        email: cleanEmail,
         image: selectedAvatar || user?.image,
         imageBase64: selectedFile?.base64,
         imageFile: selectedFile || undefined,
@@ -181,6 +174,26 @@ export const AccountScreen: React.FC = () => {
       Toast.error(e.message || 'Failed to update profile.', 'Update Failed');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleEmailChange = async () => {
+    if (verifyingEmail) return;
+    setVerifyingEmail(true);
+    try {
+      const result = await AuthService.changeProfileEmail(email.trim().toLowerCase(), emailChallenge, emailCode);
+      if (result.challenge) {
+        setEmailChallenge(result.challenge);
+        Toast.success('Check the new address for a six-digit code.', 'Code Sent');
+      } else if (result.email) {
+        setEmailChallenge('');
+        setEmailCode('');
+        Toast.success('Email address verified and updated.', 'Email Updated');
+      }
+    } catch (err) {
+      Toast.error(err instanceof Error ? err.message : 'Unable to verify your email address.', 'Verification Failed');
+    } finally {
+      setVerifyingEmail(false);
     }
   };
 
@@ -255,12 +268,32 @@ export const AccountScreen: React.FC = () => {
             placeholder="Enter email address"
             placeholderTextColor="#475569"
             value={email}
-            onChangeText={setEmail}
+            onChangeText={(value) => { setEmail(value); setEmailChallenge(''); setEmailCode(''); }}
             keyboardType="email-address"
             autoCapitalize="none"
+            editable={!verifyingEmail}
             style={styles.input}
           />
         </View>
+        {Boolean(email.trim() && email.trim().toLowerCase() !== (user?.email || '').toLowerCase()) && (
+          <View style={{ marginTop: 10, gap: 8 }}>
+            {Boolean(emailChallenge) && (
+              <View style={styles.inputBox}>
+                <TextInput accessibilityLabel="Email verification code" placeholder="Six-digit code" placeholderTextColor="#64748B"
+                  value={emailCode} style={styles.input} keyboardType="number-pad" textContentType="oneTimeCode"
+                  onChangeText={(value) => setEmailCode(value.replace(/\D/g, '').slice(0, 6))} />
+              </View>
+            )}
+            <TouchableOpacity onPress={handleEmailChange} disabled={saving || verifyingEmail || Boolean(emailChallenge && emailCode.length !== 6)}>
+              <Text style={styles.upgradeLink}>{verifyingEmail ? 'Working…' : emailChallenge ? 'Verify email' : 'Send verification code'}</Text>
+            </TouchableOpacity>
+            {Boolean(emailChallenge) && (
+              <TouchableOpacity onPress={() => { setEmailChallenge(''); setEmailCode(''); }} disabled={verifyingEmail}>
+                <Text style={styles.readOnlyHelpText}>Use a new code</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
 
         {/* 3. Mobile Number (Strictly Read-Only) */}
         <Text style={[styles.inputLabel, { marginTop: 18 }]}>MOBILE NUMBER (READ ONLY)</Text>
@@ -308,7 +341,7 @@ export const AccountScreen: React.FC = () => {
         <TouchableOpacity
           activeOpacity={0.85}
           onPress={handleSave}
-          disabled={saving}
+          disabled={saving || verifyingEmail}
           style={styles.saveButton}
         >
           {saving ? (

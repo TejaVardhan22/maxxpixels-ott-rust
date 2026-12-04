@@ -276,7 +276,8 @@ export default function HeroBanner({ banners }: HeroBannerProps) {
               rawBanner.content?.video_id,
             );
             const isSaved = savedIds.has(resourceId);
-            const rawActionUrl = String(rawBanner.action_url || rawBanner.actionUrl || '').trim();
+            const action = String(rawBanner.action_url || rawBanner.actionUrl || '').trim();
+            const rawActionUrl = /^(?:\/(?!\/)|https?:\/\/|video\/\d)/i.test(action) && !/[\\\s]/.test(action) ? action : '';
             const isLegacyVideoUrl = /^\/?video\/\d+/i.test(rawActionUrl);
             const hasExplicitNonContentAction =
               Boolean(rawActionUrl) && !isLegacyVideoUrl && resourceId <= 0;

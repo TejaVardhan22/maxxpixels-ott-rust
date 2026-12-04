@@ -1,0 +1,37 @@
+# PostgreSQL backup, recovery and key rotation
+
+The Go Monolith worker and `db-backup create` produce a custom PostgreSQL archive encrypted with age. Every encrypted archive has a detached Ed25519-signed `.json` manifest. Keep both files. The manifest records when the source snapshot was taken. Re-encrypting old data preserves that timestamp.
+
+Portable backups are the default. The worker copies the source into an isolated PostgreSQL cluster, decrypts the protected KYC and bank values and portal authenticator seeds there, and streams the result directly into the encrypted archive. Live database values stay encrypted. Password hashes stay hashed. Restoring a portable archive seals those fields with the destination's keys before the data reaches the destination. `DB_BACKUP_MODE=physical` retains the source ciphertext and requires the original field keys after recovery.
+
+## Initial setup
+
+- Create the recovery keys on a trusted recovery host with `db-backup keygen /private/new-backup-key-directory`. The path must be new. Store `restore.identity` offline. The backup worker receives `backup.recipient` and `backup.signing`, while recovery receives the identity and trusted `backup.verify` file. Keep an independent copy of the signing public key outside Bunny. Mount private files read-only with mode 0600 on the owning service account.
+- Set `DB_BACKUP_DATABASE_URL` to a separate read-only PostgreSQL login. Grant read access to the full backup scope, including relevant schemas and sequences. When row-level security is active, provision `BYPASSRLS` for this dedicated backup login only. Regular application and viewer roles must have `NOBYPASSRLS`. The worker uses PostgreSQL's default full-dump behavior, which fails if row security would silently omit data.
+- Set `DB_BACKUP_STAGE_DATABASE_URL` to a staging superuser on a separate disposable PostgreSQL cluster using the source's major version. Use an isolated connection and volatile or encrypted storage sized for the full database and its WAL. Keep staging out of replication, snapshots and database statement logging. The command creates and drops its own temporary databases. If cleanup fails, the error identifies the staging database to remove. Grant `EXECUTE` on `pg_catalog.pg_control_system()` to the source backup and destination restore roles so the tool can reject staging aliases that point to the same cluster.
+- Supply the source `DB_FIELD_KEYRING_FILE` and `PORTAL_TOTP_ENCRYPTION_KEY` when protected values are present. The field keyring needs every key in use by the snapshot.
+- Set `DB_BACKUP_RECIPIENTS_FILE`, `DB_BACKUP_SIGNING_KEY_FILE`, and a persistent private `DB_BACKUP_DIR`. The Go Monolith image includes `/app/db-backup` and PostgreSQL 16 clients for the local stack. Build with `POSTGRES_CLIENT_MAJOR` set to the staging major version when using a different PostgreSQL release. Run the backup and restore with clients that match their staging servers. For a major-version upgrade, use a staging cluster and client tools matching the destination during restore.
+- For offsite copies, configure `BACKUP_BUNNY_ZONE`, `BACKUP_BUNNY_HOST`, and `BACKUP_BUNNY_ACCESS_KEY`. Use a dedicated Storage zone with no linked Pull Zone. The worker publishes the manifest after the archive. A failed upload keeps the encrypted local copy and returns a local-only status. Cron and the in-app worker share the archive format. Schedule one backup worker per source to avoid redundant dumps.
+
+## Restore and migration drill
+
+1. Create a fresh, empty PostgreSQL database and ensure required extension packages are installed on the destination. Database roles, ownership, and grants need their own provisioning, because the restore skips original owners and ACLs.
+2. Set `DB_BACKUP_IDENTITIES_FILE` and `DB_BACKUP_VERIFY_KEYS_FILE` on the recovery host. For portable restore, set `DB_FIELD_KEYRING_FILE` and `PORTAL_TOTP_ENCRYPTION_KEY` to the keys the destination app will use. Keep the source keys available for any retained physical archives.
+3. Download the selected archive and manifest from Admin Refine or run `db-backup fetch FILENAME` with the private Storage credentials. Recover the newest verified source snapshot. A rotation or download date does not tell you how recent the underlying data is.
+4. Run `db-backup verify ARCHIVE`. This checks the signature, encrypted checksum and decryption through EOF.
+5. Set `DB_RESTORE_DATABASE_URL` to the empty destination. For a portable archive, set `DB_BACKUP_STAGE_DATABASE_URL` to the disposable cluster matching the destination's PostgreSQL major version. Run `db-backup restore ARCHIVE`. The command validates the destination and authenticates the archive. It re-encrypts the portable fields in staging and loads the destination in one PostgreSQL transaction.
+6. Compare source and target data counts, check constraints and run a test login, playback request and producer record read before cutover. Run the final backup after application writes are paused for a migration. A scheduled logical backup alone cannot recover writes made after its snapshot. Use PostgreSQL WAL archiving and point-in-time recovery if the recovery objective requires those writes.
+
+## Database field protection
+
+The field keyring encrypts Aadhaar, PAN, GST and bank fields in producer profiles and submissions, plus Aadhaar and PAN for marketing agents. Account email and phone remain queryable by the existing authentication flows. Document contents, historical plaintext dumps and existing database snapshots require separate handling.
+
+Set `DB_FIELD_MIGRATION_DATABASE_URL` on the controlled migration host. Before enabling encryption, make and restore a verified backup. Run `db-backup field-prepare` to widen the protected character columns to text. Create a keyring with `db-backup field-keygen /private/new-fields.json KEY_ID`, mount it as `DB_FIELD_KEYRING_FILE`, and deploy the new writers. Run `db-backup field-rekey` to encrypt older values in bounded transactions. Run `db-backup field-verify` to authenticate all encrypted values and check legacy and previous-key counts. These commands do not print plaintext.
+
+To rotate field keys, set `DB_FIELD_KEYRING_FILE` to the current file and use `field-keygen` with a new path and key ID. It writes a new file retaining the old keys. Deploy it to the writers before rekeying historical rows, then verify coverage. Retain the old keys offline while live rows or retained physical archives need them.
+
+Portal authenticator row security is available through `PORTAL_AUTH_RLS_ENABLED=true`. Deploy the code, provision the separate full-dump role, turn on the policy, and run a restore drill before cutover. The app uses transaction-local user scoping with a forced table policy. This protection applies to the authenticator table, not the entire user or producer schema.
+
+## Backup recipient rotation
+
+Generate a new key pair, place the new public recipient in `DB_BACKUP_RECIPIENTS_FILE`, and verify a new backup with the new identity. For overlap, include both public recipients on separate lines. Keep the older restore key while older archives still use it. To re-encrypt an existing archive, set the old restore identity and the new recipients, then run `db-backup rotate ARCHIVE`. This writes a separate signed archive with the original snapshot date. Verify or restore it with the new key before retiring the older key. Rotation cannot revoke a key's access to ciphertext that has already been copied.

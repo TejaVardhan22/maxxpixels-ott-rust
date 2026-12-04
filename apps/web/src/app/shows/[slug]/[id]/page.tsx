@@ -4,11 +4,12 @@ import type { Metadata } from 'next';
 
 export const revalidate = 60;
 
-export async function generateMetadata({
-  params,
-}: {
-  params: { slug: string; id: string };
-}): Promise<Metadata> {
+export async function generateMetadata(
+  props: {
+    params: Promise<{ slug: string; id: string }>;
+  }
+): Promise<Metadata> {
+  const params = await props.params;
   const content = (await fetchContentDetailServer(params.slug || params.id)) as any;
   const title = String(content?.title || content?.name || params.slug);
   const description = String(content?.shortDescription || content?.description || `Watch ${title} on MaxxPixels.`);
@@ -23,11 +24,12 @@ export async function generateMetadata({
   };
 }
 
-export default function ShowDetailWithIdPage({
-  params,
-}: {
-  params: { slug: string; id: string };
-}) {
+export default async function ShowDetailWithIdPage(
+  props: {
+    params: Promise<{ slug: string; id: string }>;
+  }
+) {
+  const params = await props.params;
   return (
     <ContentDetailPage
       slug={params.slug}

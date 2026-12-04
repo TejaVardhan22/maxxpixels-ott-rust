@@ -5,7 +5,7 @@ import { useNavigate } from "react-router";
 import { Card, Row, Col, Typography, Table, Tag, Select, Space, Button, Spin, message, Statistic, theme } from "antd";
 import { LogoutOutlined, ReloadOutlined } from "@ant-design/icons";
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
-import { apiGet, TOKEN_KEY, USER_KEY } from "../../providers/api";
+import { apiGet, hasPortalSession, clearPortalSession, USER_KEY } from "../../providers/api";
 import { registerPortalDevice } from "../../utils/deviceInfo";
 
 const { Title, Text } = Typography;
@@ -21,7 +21,7 @@ export default function ProducerDashboardPage() {
   const loginPath = isProducerHost ? "/login" : "/producer/login";
 
   const load = async (contentId?: number) => {
-    if (!localStorage.getItem(TOKEN_KEY)) {
+    if (!hasPortalSession()) {
       navigate(loginPath, { replace: true });
       return;
     }
@@ -43,7 +43,7 @@ export default function ProducerDashboardPage() {
     load();
     try {
       const key = "maxxpixels.producer-device-registered";
-      if (localStorage.getItem(TOKEN_KEY) && !sessionStorage.getItem(key)) {
+      if (hasPortalSession() && !sessionStorage.getItem(key)) {
         sessionStorage.setItem(key, "1");
         registerPortalDevice("PRODUCER_DASHBOARD").catch(() => {});
       }
@@ -56,8 +56,7 @@ export default function ProducerDashboardPage() {
   };
 
   const logout = () => {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
+    void clearPortalSession();
     navigate(loginPath, { replace: true });
   };
 

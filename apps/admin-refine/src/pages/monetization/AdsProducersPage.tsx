@@ -3,6 +3,7 @@ import { useNavigate } from "react-router";
 import { Card, Tabs, Table, Button, Space, Tag, message, Typography, Form, Input, Switch, Row, Col, Statistic, Divider, Alert, Drawer, Descriptions, Modal } from "antd";
 import { ReloadOutlined, CheckOutlined, CloseOutlined, SaveOutlined, EyeOutlined, KeyOutlined, CopyOutlined, EditOutlined } from "@ant-design/icons";
 import { apiGet, apiPost, apiPut, extractArray } from "../../providers/api";
+import { ProducerMFASetting } from "../../components/ProducerMFASetting";
 
 const PRODUCER_PORTAL_URL = "https://producer.maxxpixels.com/login";
 
@@ -32,6 +33,8 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
   const [perf, setPerf] = useState<any>({});
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [producerMfaRequired, setProducerMfaRequired] = useState<boolean | null>(null);
+  const [savingProducerMfa, setSavingProducerMfa] = useState(false);
   const [viewProducer, setViewProducer] = useState<any>(null);
   const [form] = Form.useForm();
   const navigate = useNavigate();
@@ -78,6 +81,32 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
   };
 
   useEffect(() => { load(); }, []);
+
+  useEffect(() => {
+    if (!producersOnly) return;
+    let active = true;
+    void apiGet<{ required: boolean }>("/admin/producers/mfa-policy")
+      .then(({ required }) => {
+        if (active && typeof required === "boolean") setProducerMfaRequired(required);
+      })
+      .catch(() => {
+        if (active) message.error("Could not load Producer MFA policy");
+      });
+    return () => { active = false; };
+  }, [producersOnly]);
+
+  const saveProducerMfa = async (required: boolean) => {
+    setSavingProducerMfa(true);
+    try {
+      const saved = await apiPut<{ required: boolean }>("/admin/producers/mfa-policy", { required });
+      setProducerMfaRequired(saved.required);
+      message.success(saved.required ? "Producer MFA required" : "Producer MFA optional");
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "Could not save Producer MFA policy");
+    } finally {
+      setSavingProducerMfa(false);
+    }
+  };
 
   const saveAdSettings = async () => {
     try {
@@ -210,9 +239,14 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
           <Descriptions.Item label="Status">{viewProducer.status || "—"}</Descriptions.Item>
           <Descriptions.Item label="KYC Status">{viewProducer.kycStatus || "—"}</Descriptions.Item>
           <Descriptions.Item label="User ID">{viewProducer.userId || "—"}</Descriptions.Item>
+          {viewProducer.userId && (
+            <Descriptions.Item label="Producer MFA">
+              <ProducerMFASetting key={viewProducer.userId} userId={viewProducer.userId} />
+            </Descriptions.Item>
+          )}
           <Descriptions.Item label="Revenue Share">{viewProducer.revenueSharePercent ?? viewProducer.revenueShare ?? "—"}</Descriptions.Item>
           <Descriptions.Item label="GST Number">{viewProducer.gstNumber || "—"}</Descriptions.Item>
-          <Descriptions.Item label="PAN Number">{viewProducer.panNumber || "—"}</Descriptions.Item>
+          <Descriptions.Item label="PAN">{viewProducer.hasPan ? "On file" : "—"}</Descriptions.Item>
           <Descriptions.Item label="Bank">{viewProducer.bankName || "—"} {viewProducer.ifscCode || viewProducer.bankIfsc || ""}</Descriptions.Item>
           <Descriptions.Item label="Created At">{(viewProducer.createdAt || viewProducer.created_at) ? new Date(viewProducer.createdAt || viewProducer.created_at).toLocaleString() : "—"}</Descriptions.Item>
         </Descriptions>
@@ -225,6 +259,23 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
         title={<Typography.Title level={4} style={{ margin: 0 }}>Producers ({producers.length})</Typography.Title>}
         extra={<Button icon={<ReloadOutlined />} onClick={load}>Refresh</Button>}
       >
+        <Card size="small" title="Producer Portal sign-in" style={{ marginBottom: 16 }}>
+          <Space direction="vertical">
+            <Space>
+              <Typography.Text>Require Google Authenticator</Typography.Text>
+              <Switch
+                aria-label="Require Google Authenticator for Producers"
+                checked={producerMfaRequired !== false}
+                disabled={producerMfaRequired === null}
+                loading={savingProducerMfa}
+                onChange={saveProducerMfa}
+              />
+            </Space>
+            <Typography.Text type="secondary">
+              Applies to Producer-only accounts that use the default setting. Open a producer’s details to set an individual requirement.
+            </Typography.Text>
+          </Space>
+        </Card>
         {producerTable}
         {producerDrawer}
       </Card>

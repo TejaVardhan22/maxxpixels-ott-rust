@@ -18,6 +18,9 @@ export default function EditProfilePage() {
   const { user, isLoggedIn, isReady } = useStoredUser();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [emailChallenge, setEmailChallenge] = useState('');
+  const [emailCode, setEmailCode] = useState('');
+  const [verifyingEmail, setVerifyingEmail] = useState(false);
   const [phone, setPhone] = useState('');
   const [image, setImage] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState('');
@@ -29,10 +32,18 @@ export default function EditProfilePage() {
 
   useEffect(() => {
     setName(user?.full_name ?? '');
+  }, [user?.full_name]);
+
+  useEffect(() => {
     setEmail(user?.email ?? '');
     setPhone(user?.mobile_number ?? '');
+    setEmailChallenge('');
+    setEmailCode('');
+  }, [user?.email, user?.mobile_number]);
+
+  useEffect(() => {
     setAvatarFailed(false);
-  }, [user?.full_name, user?.email, user?.mobile_number, user?.image]);
+  }, [user?.image]);
 
   useEffect(() => {
     if (!image) {
@@ -73,16 +84,9 @@ export default function EditProfilePage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user?.id) return;
+    if (!user?.id || verifyingEmail) return;
     setMessage('');
     setError('');
-
-    const cleanEmail = email.trim().toLowerCase();
-
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setError('Please enter a valid email address.');
-      return;
-    }
 
     setSaving(true);
     try {
@@ -113,7 +117,7 @@ export default function EditProfilePage() {
           uploadJson?.avatarUrl;
       }
 
-      // 2. Update name & email via JSON profile endpoint
+      // 2. Update the name and avatar via the profile endpoint.
       const profileRes = await fetch('/api/v1/me', {
         method: 'PUT',
         headers: {
@@ -122,7 +126,6 @@ export default function EditProfilePage() {
         },
         body: JSON.stringify({
           fullName: name.trim(),
-          email: cleanEmail,
           ...(uploadedAvatarUrl ? { avatarUrl: uploadedAvatarUrl } : {}),
         }),
       });
@@ -140,7 +143,6 @@ export default function EditProfilePage() {
       setStoredUser({
         ...user,
         full_name: name.trim(),
-        email: cleanEmail,
         image: finalAvatar || '',
         avatarUrl: finalAvatar || '',
         auth_token: user.auth_token,
@@ -162,6 +164,41 @@ export default function EditProfilePage() {
       showToast({ title: 'Update Failed', message: msg, variant: 'error' });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleEmailChange = async () => {
+    if (!user || verifyingEmail) return;
+    const nextEmail = email.trim().toLowerCase();
+    setError('');
+    setMessage('');
+    setVerifyingEmail(true);
+    try {
+      const token = getUserToken();
+      const res = await fetch('/api/v1/auth/email-change', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: token.startsWith('Bearer ') ? token : `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ email: nextEmail, challenge: emailChallenge, code: emailCode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || 'Unable to verify your email address.');
+      if (typeof data.challenge === 'string') {
+        setEmailChallenge(data.challenge);
+        setMessage('Check the new address for a six-digit code.');
+      } else if (typeof data.email === 'string') {
+        setStoredUser({ ...user, email: data.email });
+        queryClient.invalidateQueries({ queryKey: queryKeys.profile(user.id) });
+        setEmailChallenge('');
+        setEmailCode('');
+        setMessage('Email address verified and updated.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to verify your email address.');
+    } finally {
+      setVerifyingEmail(false);
     }
   };
 
@@ -343,11 +380,31 @@ export default function EditProfilePage() {
                 <input
                   type="email"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setEmailChallenge('');
+                    setEmailCode('');
+                  }}
                   placeholder="you@example.com"
                   className={inputClass}
-                  required
+                  disabled={verifyingEmail}
                 />
+                {email.trim() && email.trim().toLowerCase() !== (user?.email || '').toLowerCase() && (
+                  <div className="mt-2 space-y-2">
+                    {emailChallenge && (
+                      <input aria-label="Email verification code" placeholder="Six-digit code" autoComplete="one-time-code" inputMode="numeric"
+                        className={inputClass} value={emailCode} onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6))} />
+                    )}
+                    <button type="button" className="text-sm font-semibold text-[#FF8A54] disabled:opacity-60"
+                      disabled={saving || verifyingEmail || Boolean(emailChallenge && emailCode.length !== 6)} onClick={handleEmailChange}>
+                      {verifyingEmail ? 'Working…' : emailChallenge ? 'Verify email' : 'Send verification code'}
+                    </button>
+                    {emailChallenge && (
+                      <button type="button" className="ml-3 text-sm text-zinc-400" disabled={verifyingEmail}
+                        onClick={() => { setEmailChallenge(''); setEmailCode(''); }}>Use a new code</button>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -396,7 +453,7 @@ export default function EditProfilePage() {
               </Link>
               <button
                 type="submit"
-                disabled={saving}
+                disabled={saving || verifyingEmail}
                 className="inline-flex h-11 items-center justify-center gap-2 rounded-md bg-gradient-to-r from-[#FF6D2E] to-[#FF5500] px-8 text-xs font-bold text-white shadow-[0_6px_20px_rgba(255,109,46,0.4)] transition hover:brightness-110 disabled:opacity-50"
               >
                 {saving && <Loader2 size={14} className="animate-spin" />}

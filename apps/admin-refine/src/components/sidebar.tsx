@@ -35,7 +35,7 @@ import {
   SoundOutlined,
   CrownOutlined,
 } from "@ant-design/icons";
-import { apiGet, extractArray, TOKEN_KEY, USER_KEY } from "../providers/api";
+import { apiGet, extractArray, clearPortalSession, USER_KEY } from "../providers/api";
 
 const getUser = () => {
   try {
@@ -76,8 +76,7 @@ export const Sidebar: React.FC = () => {
   }, []);
 
   const handleLogout = () => {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
+    void clearPortalSession();
     navigate("/login");
   };
 

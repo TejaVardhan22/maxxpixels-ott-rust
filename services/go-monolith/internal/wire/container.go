@@ -2,6 +2,7 @@ package wire
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/maxxpixels/go-monolith/internal/controller"
@@ -16,7 +17,6 @@ import (
 	"github.com/maxxpixels/go-monolith/pkg/auth"
 	"github.com/maxxpixels/go-monolith/pkg/cache"
 	"github.com/maxxpixels/go-monolith/pkg/config"
-	"github.com/maxxpixels/go-monolith/pkg/kafka"
 	"gorm.io/gorm"
 )
 
@@ -31,15 +31,15 @@ type Container struct {
 	SchemaHelper    *repository.SchemaHelper
 
 	// --- Domain Repositories (GORM ORM) ---
-	AuthAccountRepo   repositories.AuthAccountRepository
-	CatalogAdminRepo  repositories.CatalogAdminRepository
-	PlaybackAdminRepo repositories.PlaybackAdminRepository
-	CommerceAdminRepo repositories.CommerceAdminRepository
-	AdsAdminRepo      repositories.AdsAdminRepository
-	ProducerAdminRepo repositories.ProducerAdminRepository
+	AuthAccountRepo    repositories.AuthAccountRepository
+	CatalogAdminRepo   repositories.CatalogAdminRepository
+	PlaybackAdminRepo  repositories.PlaybackAdminRepository
+	CommerceAdminRepo  repositories.CommerceAdminRepository
+	AdsAdminRepo       repositories.AdsAdminRepository
+	ProducerAdminRepo  repositories.ProducerAdminRepository
 	AnalyticsAdminRepo repositories.AnalyticsAdminRepository
-	SettingsAdminRepo repositories.SettingsAdminRepository
-	AdminOpsRepo      repositories.AdminOpsRepository
+	SettingsAdminRepo  repositories.SettingsAdminRepository
+	AdminOpsRepo       repositories.AdminOpsRepository
 
 	// --- Existing Repositories (GORM implementations) ---
 	ContentRepo            repositories.ContentRepository
@@ -171,7 +171,6 @@ type Container struct {
 	BunnyClient    *mediastreamer.BunnyStreamClient
 	FCM            *notification.FCMClient
 	Email          *notification.EmailSender
-	Kafka          *kafka.Publisher
 	Redis          *cache.Store
 
 	// --- Storage Handler ---
@@ -179,9 +178,9 @@ type Container struct {
 }
 
 // NewContainer builds the full dependency graph from a GORM DB and configuration.
-func NewContainer(db *gorm.DB, cfg *config.AppConfig, kafkaPublisher *kafka.Publisher, redisStore *cache.Store) *Container {
+func NewContainer(db *gorm.DB, cfg *config.AppConfig, redisStore *cache.Store) *Container {
 	if cfg == nil {
-		cfg = &config.AppConfig{JWTSecret: "maxxpixels-dev-secret"}
+		cfg = &config.AppConfig{}
 	}
 	asyncDispatcher := async.NewDispatcher(32)
 	schemaHelper := repository.NewSchemaHelper(db)
@@ -192,10 +191,10 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, kafkaPublisher *kafka.Publ
 	playbackAdminRepo := repository.NewPlaybackAdminGormRepository(db, schemaHelper)
 	commerceAdminRepo := repository.NewCommerceAdminGormRepository(db, schemaHelper)
 	adsAdminRepo := repository.NewAdsAdminGormRepository(db)
-	producerAdminRepo := repository.NewProducerAdminGormRepository(db, schemaHelper)
+	producerAdminRepo := repository.NewProducerAdminGormRepository(db, schemaHelper, cfg.DataFieldKeys)
 	analyticsAdminRepo := repository.NewAnalyticsAdminGormRepository(db, schemaHelper)
 	settingsAdminRepo := repository.NewSettingsAdminGormRepository(db, schemaHelper)
-	adminOpsRepo := repository.NewAdminOpsGormRepository(db, schemaHelper)
+	adminOpsRepo := repository.NewAdminOpsGormRepository(db, schemaHelper, cfg.DataFieldKeys)
 
 	// --- Existing Modular Repositories ---
 	contentRepo := repository.NewGormContentRepository(db)
@@ -222,8 +221,8 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, kafkaPublisher *kafka.Publ
 	adCampaignRepo := repository.NewGormAdCampaignRepository(db)
 	adPlacementRepo := repository.NewGormAdPlacementRepository(db)
 	adEventRepo := repository.NewGormAdEventRepository(db)
-	producerProfileRepo := repository.NewGormProducerProfileRepository(db)
-	marketingAgentRepo := repository.NewGormMarketingAgentRepository(db)
+	producerProfileRepo := repository.NewGormProducerProfileRepository(db, cfg.DataFieldKeys)
+	marketingAgentRepo := repository.NewGormMarketingAgentRepository(db, cfg.DataFieldKeys)
 	introVideoRepo := repository.NewGormIntroVideoRepository(db)
 	portalBannerRepo := repository.NewGormPortalBannerRepository(db)
 	legalPageRepo := repository.NewGormLegalPageRepository(db)
@@ -245,6 +244,8 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, kafkaPublisher *kafka.Publ
 
 	// --- Auth, Media & Notification Clients ---
 	tokenManager := auth.NewTokenManager(cfg.JWTSecret, 24*time.Hour, 30*24*time.Hour)
+	tokenManager.SetRefreshSessions(refreshTokenRepo)
+	tokenManager.SetAccessRevocations(redisStore)
 	bunnyClient := mediastreamer.NewBunnyStreamClient(cfg)
 	streamPipeline := mediastreamer.NewStreamPipeline(bunnyClient)
 	storageHandler := handler.NewStorageHandler(cfg, bunnyClient)
@@ -254,18 +255,26 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, kafkaPublisher *kafka.Publ
 	// --- Domain Services ---
 	adsDomainSvc := service.NewAdsDomainService(adsAdminRepo)
 	authDomainSvc := service.NewAuthDomainService(authAccountRepo, tokenManager, redisStore, storageHandler, asyncDispatcher)
-	catalogDomainSvc := service.NewCatalogDomainService(catalogAdminRepo, emailSender, kafkaPublisher, asyncDispatcher)
+	authDomainSvc.SetPortalEmail(emailSender)
+	if !authDomainSvc.ConfigurePortalAuthenticator(repository.NewPortalAuthenticatorStore(db), cfg.PortalTOTPEncryptionKey) {
+		slog.Warn("portal sign-in requires a valid PORTAL_TOTP_ENCRYPTION_KEY and database")
+	}
+	catalogDomainSvc := service.NewCatalogDomainService(catalogAdminRepo, emailSender, asyncDispatcher)
 	playbackDomainSvc := service.NewPlaybackDomainService(playbackAdminRepo, adsDomainSvc, redisStore)
-	commerceDomainSvc := service.NewCommerceDomainService(commerceAdminRepo, cfg, emailSender, kafkaPublisher, asyncDispatcher)
-	producerDomainSvc := service.NewProducerDomainService(producerAdminRepo, emailSender, kafkaPublisher, asyncDispatcher)
-	analyticsDomainSvc := service.NewAnalyticsDomainService(analyticsAdminRepo, asyncDispatcher)
+	playbackDomainSvc.ConfigureBunnySigning(cfg.BunnyStreamCDNHostname, cfg.BunnyStreamTokenAuthKey, cfg.PublicBaseURL)
+	commerceDomainSvc := service.NewCommerceDomainService(commerceAdminRepo, cfg, emailSender, asyncDispatcher)
+	commerceDomainSvc.SetRefundOTPStore(redisStore)
+	producerDomainSvc := service.NewProducerDomainService(producerAdminRepo, emailSender, asyncDispatcher, cfg.JWTSecret, redisStore)
+	analyticsDomainSvc := service.NewAnalyticsDomainService(analyticsAdminRepo, asyncDispatcher, redisStore)
 	settingsDomainSvc := service.NewSettingsDomainService(settingsAdminRepo, redisStore, asyncDispatcher)
-	adminOpsDomainSvc := service.NewAdminOpsDomainService(adminOpsRepo, db, cfg, fcmClient, emailSender, asyncDispatcher)
+	adminOpsDomainSvc := service.NewAdminOpsDomainService(adminOpsRepo, db, cfg, fcmClient, emailSender, asyncDispatcher, redisStore)
 
 	// --- Existing Modular Services ---
 	contentService := service.NewContentService(contentRepo, db)
 	bannerService := service.NewBannerService(bannerRepo, db)
 	userService := service.NewUserService(userRepo, db)
+	authDomainSvc.SetPortalPolicy(userService.GetProducerSecurityPolicy)
+	playbackDomainSvc.SetPortalPolicy(userService.GetSecurityPolicy)
 	seriesService := service.NewSeriesService(seriesRepo, db)
 	deviceService := service.NewDeviceService(deviceRepo, db)
 	profileService := service.NewProfileService(profileRepo, db)
@@ -301,7 +310,7 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, kafkaPublisher *kafka.Publ
 	// --- Existing Modular Handlers ---
 	contentHandler := handler.NewContentHandler(contentService)
 	bannerHandler := handler.NewBannerHandler(bannerService)
-	userHandler := handler.NewUserHandler(userService, tokenManager)
+	userHandler := handler.NewUserHandler(userService, tokenManager, authDomainSvc)
 	seriesHandler := handler.NewSeriesHandler(seriesService)
 	deviceHandler := handler.NewDeviceHandler(deviceService)
 	profileV2Handler := handler.NewProfileV2Handler(profileService)
@@ -470,7 +479,6 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, kafkaPublisher *kafka.Publ
 		BunnyClient:    bunnyClient,
 		FCM:            fcmClient,
 		Email:          emailSender,
-		Kafka:          kafkaPublisher,
 		Redis:          redisStore,
 		StorageHandler: storageHandler,
 	}

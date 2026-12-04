@@ -53,7 +53,7 @@ sentry-down:
 	$(SENTRY_LOCAL_COMPOSE) rm -f sentry-web sentry-worker sentry-migrate || true
 
 sentry-bootstrap:
-	docker exec -i maxx-sentry-web ./manage.py shell < infra/sentry/bootstrap.py
+	docker exec -i maxx-sentry-web python /opt/maxxpixels/sentry-redis-entrypoint.py ./manage.py shell < infra/sentry/bootstrap.py
 
 check-db:
 	@docker run --rm --add-host=host.docker.internal:host-gateway alpine:3.20 \

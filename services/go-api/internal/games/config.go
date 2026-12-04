@@ -72,6 +72,11 @@ func loadCoinPacks() []CoinPack {
 // Config mirrors services/games/src/config.rs 1:1.
 type Config struct {
 	GamesDatabaseURL         string
+	DBMaxConnections         int
+	PlayerConcurrency        int
+	CallbackConcurrency      int
+	OTTConcurrency           int
+	OTTRequestsPerSecond     int
 	MainAPIURL               string
 	JWTSecret                string
 	PFFTenant                string
@@ -103,9 +108,6 @@ func LoadConfig() Config {
 	jwtSecret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
 
 	dbURL := strings.TrimSpace(os.Getenv("GAMES_DATABASE_URL"))
-	if dbURL == "" {
-		dbURL = strings.TrimSpace(os.Getenv("DATABASE_URL"))
-	}
 
 	corsRaw := getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:3001,http://localhost:4200")
 	var origins []string
@@ -117,6 +119,11 @@ func LoadConfig() Config {
 
 	return Config{
 		GamesDatabaseURL:         database.NormalizePostgresURL(dbURL),
+		DBMaxConnections:         getEnvInt("GAMES_DB_MAX_CONNECTIONS", 10),
+		PlayerConcurrency:        getEnvInt("GAMES_PLAYER_CONCURRENCY", 24),
+		CallbackConcurrency:      getEnvInt("GAMES_CALLBACK_CONCURRENCY", 8),
+		OTTConcurrency:           getEnvInt("GAMES_OTT_CONCURRENCY", 4),
+		OTTRequestsPerSecond:     getEnvInt("GAMES_OTT_REQUESTS_PER_SECOND", 16),
 		MainAPIURL:               strings.TrimRight(getEnv("MAIN_API_URL", "https://api.maxxpixels.com"), "/"),
 		JWTSecret:                jwtSecret,
 		PFFTenant:                strings.TrimSpace(getEnv("PLAYFORFUN_TENANT_ID", "maxxpixels")),

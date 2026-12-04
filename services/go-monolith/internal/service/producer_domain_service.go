@@ -5,8 +5,8 @@ import (
 	cryptorand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"log"
 	"math"
 	"math/big"
 	"net/http"
@@ -20,22 +20,25 @@ import (
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/internal/notification"
 	"github.com/maxxpixels/go-monolith/pkg/async"
-	"github.com/maxxpixels/go-monolith/pkg/kafka"
-	"golang.org/x/crypto/bcrypt"
+	"github.com/maxxpixels/go-monolith/pkg/httpx"
 	"golang.org/x/sync/errgroup"
+	"gorm.io/gorm"
 )
 
 type collectOTPEntry struct {
+	Attempts  int
 	OTP       string
 	ExpiresAt time.Time
 }
 
 // ProducerDomainService manages producer onboarding, profile editing, password resets, collect submissions, and producer portal analytics.
 type ProducerDomainService struct {
-	repo         repositories.ProducerAdminRepository
-	email        *notification.EmailSender
-	kafka        *kafka.Publisher
+	jwtSecret string
+	repo      repositories.ProducerAdminRepository
+	email     *notification.EmailSender
+
 	async        *async.Dispatcher
+	allowRate    func(context.Context, string, int64, time.Duration) (bool, int64)
 	collectOTPMu sync.RWMutex
 	collectOTPs  map[string]collectOTPEntry
 }
@@ -44,14 +47,18 @@ type ProducerDomainService struct {
 func NewProducerDomainService(
 	repo repositories.ProducerAdminRepository,
 	email *notification.EmailSender,
-	kafkaPub *kafka.Publisher,
+
 	asyncDispatcher *async.Dispatcher,
+	jwtSecret string,
+	rateStore httpx.RateLimitStore,
 ) *ProducerDomainService {
 	return &ProducerDomainService{
-		repo:        repo,
-		email:       email,
-		kafka:       kafkaPub,
+		jwtSecret: jwtSecret,
+		repo:      repo,
+		email:     email,
+
 		async:       asyncDispatcher,
+		allowRate:   httpx.NewRateLimiter(rateStore),
 		collectOTPs: make(map[string]collectOTPEntry),
 	}
 }
@@ -131,10 +138,16 @@ func (s *ProducerDomainService) ReviewContentSubmission(ctx context.Context, id 
 func (s *ProducerDomainService) ResetProducerPassword(ctx context.Context, id int64, requestedPw string) (map[string]interface{}, error) {
 	newPw := strings.TrimSpace(requestedPw)
 	if newPw == "" {
-		newPw = fmt.Sprintf("Producer@%d", time.Now().Unix()%100000)
+		newPw = cryptorand.Text()
 	}
-	hash, _ := bcrypt.GenerateFromPassword([]byte(newPw), bcrypt.DefaultCost)
+	hash, err := portalPasswordHash(newPw)
+	if err != nil {
+		return nil, err
+	}
 	email, err := s.repo.ResetProducerPassword(ctx, id, string(hash))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, NotFoundErr("producer account not found")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -237,8 +250,11 @@ func (s *ProducerDomainService) OnboardProducer(ctx context.Context, body map[st
 		}
 	}
 
-	rawPw := fmt.Sprintf("Maxx#%d", time.Now().UnixNano()%1000000)
-	hash, _ := bcrypt.GenerateFromPassword([]byte(rawPw), bcrypt.DefaultCost)
+	rawPw := cryptorand.Text()
+	hash, err := portalPasswordHash(rawPw)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 
 	profile := map[string]interface{}{
@@ -253,17 +269,14 @@ func (s *ProducerDomainService) OnboardProducer(ctx context.Context, body map[st
 		"updated_at": now,
 	}
 
-	existingID, userID, err := s.repo.OnboardProducer(ctx, email, studioName, producerName, phone, string(hash), profile, now)
+	existingID, _, err := s.repo.OnboardProducer(ctx, email, studioName, producerName, phone, string(hash), profile, now)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, BadRequestErr("This account cannot be onboarded as a producer")
+	}
 	if err != nil {
 		return nil, err
 	}
 
-	if s.kafka != nil && s.kafka.Enabled() && s.async != nil {
-		payload, _ := json.Marshal(map[string]interface{}{"event": "producer.onboarded", "producerId": existingID, "userId": userID, "email": email, "studioName": studioName, "ts": now})
-		s.async.Go("kafka.producer.onboarded", func(bg context.Context) {
-			_ = s.kafka.Publish(bg, "producer.onboarded", fmt.Sprint(existingID), payload)
-		})
-	}
 	if s.email != nil {
 		subj, emailBody := notification.ProducerOnboardEmail(studioName, email, rawPw, producerLoginURL())
 		if s.async != nil {
@@ -532,13 +545,6 @@ func (s *ProducerDomainService) GetProducerPortalContent(ctx context.Context, ui
 	return map[string]interface{}{"data": rows, "items": rows, "total": len(rows)}, nil
 }
 
-func collectSecretKey() string {
-	if s := strings.TrimSpace(os.Getenv("JWT_SECRET")); s != "" {
-		return s
-	}
-	return "maxxpixels-dev-secret"
-}
-
 func normalizeCollectDigits(raw string) string {
 	var b strings.Builder
 	for _, r := range raw {
@@ -558,14 +564,14 @@ func (s *ProducerDomainService) CollectSendOTP(ctx context.Context, rawPhone str
 	if len(digits) < 10 {
 		return nil, NewServiceJSONError(400, map[string]interface{}{"success": false, "message": "Please enter a valid 10-digit mobile number."})
 	}
-	n, err := cryptorand.Int(cryptorand.Reader, big.NewInt(900000))
-	otpNum := int64(100000)
-	if err == nil {
-		otpNum += n.Int64()
-	} else {
-		otpNum += time.Now().UnixNano() % 900000
+	if allowed, _ := s.allowRate(ctx, "otp-dispatch:+91"+digits, 3, time.Minute); !allowed {
+		return nil, NewServiceJSONError(http.StatusTooManyRequests, map[string]interface{}{"success": false, "message": "Too many OTP requests. Try again shortly."})
 	}
-	otp := fmt.Sprintf("%06d", otpNum)
+	n, err := cryptorand.Int(cryptorand.Reader, big.NewInt(900000))
+	if err != nil {
+		return nil, NewServiceError(503, "OTP service unavailable")
+	}
+	otp := fmt.Sprintf("%06d", 100000+n.Int64())
 
 	now := time.Now().UTC()
 	s.collectOTPMu.Lock()
@@ -580,7 +586,6 @@ func (s *ProducerDomainService) CollectSendOTP(ctx context.Context, rawPhone str
 	s.collectOTPs[digits] = collectOTPEntry{OTP: otp, ExpiresAt: now.Add(10 * time.Minute)}
 	s.collectOTPMu.Unlock()
 
-	log.Printf("[COLLECT OTP] phone=91%s otp=%s", digits, otp)
 	authKey := strings.TrimSpace(os.Getenv("MSG91_AUTH_KEY"))
 	templateID := strings.TrimSpace(os.Getenv("MSG91_TEMPLATE_ID"))
 	senderID := strings.TrimSpace(os.Getenv("MSG91_SENDER_ID"))
@@ -589,7 +594,7 @@ func (s *ProducerDomainService) CollectSendOTP(ctx context.Context, rawPhone str
 	}
 	if authKey != "" && templateID != "" && s.async != nil {
 		formattedMobile := "91" + digits
-		s.async.Go("collect.send_otp", func(bg context.Context) {
+		if !s.async.Go("collect.send_otp", func(bg context.Context) {
 			payload := map[string]interface{}{
 				"template_id": templateID, "sender": senderID, "short_url": "0",
 				"mobiles": formattedMobile, "otp": otp, "var1": otp,
@@ -605,7 +610,9 @@ func (s *ProducerDomainService) CollectSendOTP(ctx context.Context, rawPhone str
 			if res, dErr := client.Do(req); dErr == nil {
 				_ = res.Body.Close()
 			}
-		})
+		}) {
+			return nil, NewServiceError(http.StatusServiceUnavailable, "OTP delivery queue is busy. Try again shortly.")
+		}
 	}
 	return map[string]interface{}{"success": true, "message": "OTP sent"}, nil
 }
@@ -622,10 +629,19 @@ func (s *ProducerDomainService) CollectVerifyOTP(ctx context.Context, rawPhone, 
 		delete(s.collectOTPs, digits)
 		ok = false
 	}
-	if ok && entry.OTP == code {
-		delete(s.collectOTPs, digits)
-	} else {
-		ok = false
+	if ok {
+		switch {
+		case entry.OTP == code:
+			delete(s.collectOTPs, digits)
+		default:
+			entry.Attempts++
+			if entry.Attempts >= 5 {
+				delete(s.collectOTPs, digits)
+			} else {
+				s.collectOTPs[digits] = entry
+			}
+			ok = false
+		}
 	}
 	s.collectOTPMu.Unlock()
 
@@ -639,7 +655,10 @@ func (s *ProducerDomainService) CollectVerifyOTP(ctx context.Context, rawPhone, 
 		"exp":     time.Now().UTC().Add(30 * time.Minute).Unix(),
 		"iat":     time.Now().UTC().Unix(),
 	}
-	tokStr, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(collectSecretKey()))
+	if strings.TrimSpace(s.jwtSecret) == "" {
+		return nil, NewServiceError(503, "Phone verification is unavailable")
+	}
+	tokStr, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(s.jwtSecret))
 	if err != nil {
 		return nil, NewServiceJSONError(500, map[string]interface{}{"success": false, "message": "Failed to generate verification token"})
 	}
@@ -659,11 +678,11 @@ func (s *ProducerDomainService) CollectSubmit(ctx context.Context, body map[stri
 		return nil, NewServiceJSONError(401, map[string]interface{}{"success": false, "message": "Phone verification token is required."})
 	}
 	parsedTok, err := jwt.Parse(otpTok, func(t *jwt.Token) (interface{}, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method")
+		if strings.TrimSpace(s.jwtSecret) == "" {
+			return nil, errors.New("JWT signing secret missing")
 		}
-		return []byte(collectSecretKey()), nil
-	})
+		return []byte(s.jwtSecret), nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
 	if err != nil || parsedTok == nil || !parsedTok.Valid {
 		return nil, NewServiceJSONError(401, map[string]interface{}{"success": false, "message": "Invalid or expired phone verification token."})
 	}
@@ -725,7 +744,7 @@ func (s *ProducerDomainService) CollectSubmit(ctx context.Context, body map[stri
 	}
 	id, err := s.repo.CreateCollectSubmission(ctx, row)
 	if err != nil {
-		return nil, NewServiceJSONError(500, map[string]interface{}{"success": false, "message": err.Error()})
+		return nil, fmt.Errorf("create producer submission: %w", err)
 	}
 	return map[string]interface{}{
 		"success": true,
@@ -749,7 +768,13 @@ func (s *ProducerDomainService) CollectStatus(ctx context.Context, token string)
 	if err != nil || row == nil {
 		return nil, NewServiceJSONError(404, map[string]interface{}{"success": false, "message": "Submission link not found or expired."})
 	}
-	return map[string]interface{}{"success": true, "data": row}, nil
+	status := make(map[string]interface{})
+	for _, field := range []string{"id", "contentType", "title", "productionName", "producerName", "status", "oneLineBrief", "reviewNotes"} {
+		if value, ok := row[field]; ok {
+			status[field] = value
+		}
+	}
+	return map[string]interface{}{"success": true, "data": status}, nil
 }
 
 func (s *ProducerDomainService) CollectKYC(ctx context.Context, token string, body map[string]interface{}) (map[string]interface{}, error) {
@@ -759,9 +784,6 @@ func (s *ProducerDomainService) CollectKYC(ctx context.Context, token string, bo
 	}
 	if s.repo == nil {
 		return nil, NewServiceJSONError(500, map[string]interface{}{"success": false, "message": "Submission repository unavailable"})
-	}
-	if _, err := s.repo.GetCollectSubmissionByToken(ctx, token); err != nil {
-		return nil, NewServiceJSONError(404, map[string]interface{}{"success": false, "message": "Submission link not found or expired."})
 	}
 	strField := func(k string) string {
 		if v, ok := body[k].(string); ok {
@@ -801,7 +823,10 @@ func (s *ProducerDomainService) CollectKYC(ctx context.Context, token string, bo
 		"updated_at":            now,
 	}
 	if err := s.repo.UpdateCollectSubmissionKYC(ctx, token, updates); err != nil {
-		return nil, NewServiceJSONError(500, map[string]interface{}{"success": false, "message": err.Error()})
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NewServiceJSONError(404, map[string]interface{}{"success": false, "message": "Submission link is expired or closed for KYC changes."})
+		}
+		return nil, fmt.Errorf("update submission KYC: %w", err)
 	}
 	return map[string]interface{}{
 		"success": true,

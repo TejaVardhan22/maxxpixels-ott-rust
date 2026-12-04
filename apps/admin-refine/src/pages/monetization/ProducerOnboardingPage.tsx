@@ -5,16 +5,18 @@ import {
 } from "antd";
 import { ArrowLeftOutlined, CheckCircleOutlined, CopyOutlined, UploadOutlined } from "@ant-design/icons";
 import { apiPost, apiUpload } from "../../providers/api";
+import { producerDocumentUrl } from "../../utils/externalUrl";
 
 const { Title, Text } = Typography;
 
 const uploadDoc = async (file: File, folder: string) => {
-  const res = await apiUpload(`/storage/upload?folder=${encodeURIComponent(folder)}`, file);
+  const res = await apiUpload(`/admin/producers/documents?folder=${encodeURIComponent(folder)}`, file);
   return res?.url || res?.fileUrl || res?.publicUrl || res?.path || res?.key || "";
 };
 
 const DocUpload: React.FC<{ value?: string; onChange?: (v: string) => void; folder: string; label: string }> = ({ value, onChange, folder, label }) => {
   const [uploading, setUploading] = useState(false);
+  const href = producerDocumentUrl(value);
   return (
     <Space direction="vertical" style={{ width: "100%" }} size={4}>
       <Upload
@@ -37,7 +39,7 @@ const DocUpload: React.FC<{ value?: string; onChange?: (v: string) => void; fold
       >
         <Button icon={<UploadOutlined />} loading={uploading}>Upload {label}</Button>
       </Upload>
-      {value ? <a href={value} target="_blank" rel="noreferrer">View uploaded file</a> : <Text type="secondary" style={{ fontSize: 12 }}>No file uploaded</Text>}
+      {href ? <a href={href} target="_blank" rel="noreferrer">View uploaded file</a> : <Text type="secondary" style={{ fontSize: 12 }}>No file uploaded</Text>}
     </Space>
   );
 };

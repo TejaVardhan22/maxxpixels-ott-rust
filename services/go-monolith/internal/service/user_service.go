@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/maxxpixels/go-monolith/pkg/models"
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/internal/repository"
+	"github.com/maxxpixels/go-monolith/pkg/models"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
@@ -32,8 +33,72 @@ type RegisterResult struct {
 	Email  string
 }
 
-// Register creates a new user with a bcrypt-hashed password inside a transaction.
+func isProducerOnlyUserTx(ctx context.Context, tx *gorm.DB, userID int64) bool {
+	if tx == nil || userID <= 0 {
+		return false
+	}
+	var roleNames []string
+	_ = tx.WithContext(ctx).Raw("SELECT r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ?", userID).Scan(&roleNames).Error
+	hasProducer := false
+	hasRegularOrAdmin := false
+	for _, rn := range roleNames {
+		u := strings.ToUpper(strings.TrimSpace(rn))
+		if strings.Contains(u, "PRODUCER") {
+			hasProducer = true
+		}
+		switch u {
+		case "USER", "ROLE_USER", "ADMIN", "ROLE_ADMIN", "SUPER_ADMIN", "ROLE_SUPER_ADMIN":
+			hasRegularOrAdmin = true
+		}
+	}
+	if !hasProducer {
+		var ppCnt int64
+		tx.WithContext(ctx).Table("producer_profiles").Where("user_id = ?", userID).Count(&ppCnt)
+		hasProducer = ppCnt > 0
+	}
+	return hasProducer && !hasRegularOrAdmin
+}
+
+func ensureUserRoleAndDefaultProfileTx(ctx context.Context, tx *gorm.DB, userID int64, fullName string, now time.Time) error {
+	if tx == nil || userID <= 0 {
+		return fmt.Errorf("database unavailable")
+	}
+	var roleID int64
+	tx.WithContext(ctx).Raw("SELECT id FROM roles WHERE UPPER(name) IN ('ROLE_USER','USER') ORDER BY CASE WHEN UPPER(name)='ROLE_USER' THEN 0 ELSE 1 END LIMIT 1").Scan(&roleID)
+	if roleID == 0 {
+		_ = tx.WithContext(ctx).Exec(
+			"INSERT INTO roles(name, code, description, is_system_role, created_at) VALUES ('ROLE_USER', 'ROLE_USER', 'Standard Viewer User', true, ?) ON CONFLICT DO NOTHING",
+			now,
+		).Error
+		tx.WithContext(ctx).Raw("SELECT id FROM roles WHERE UPPER(name) IN ('ROLE_USER','USER') ORDER BY CASE WHEN UPPER(name)='ROLE_USER' THEN 0 ELSE 1 END LIMIT 1").Scan(&roleID)
+	}
+	if roleID > 0 {
+		if err := tx.WithContext(ctx).Exec("INSERT INTO user_roles(user_id, role_id) VALUES (?, ?) ON CONFLICT DO NOTHING", userID, roleID).Error; err != nil {
+			return err
+		}
+	}
+	profileName := strings.TrimSpace(fullName)
+	if profileName == "" {
+		profileName = "OTT Viewer"
+	}
+	var profCnt int64
+	tx.WithContext(ctx).Table("profiles").Where("user_id = ?", userID).Count(&profCnt)
+	if profCnt == 0 {
+		_ = tx.WithContext(ctx).Exec(
+			"INSERT INTO profiles(user_id, name, is_kids, is_default, created_at, updated_at) VALUES (?, ?, false, true, ?, ?)",
+			userID, profileName, now, now,
+		).Error
+	}
+	return nil
+}
+
+// Register creates a new user with a bcrypt-hashed password inside a transaction,
+// or activates Viewer (ROLE_USER) access for an existing Producer-only account after verifying their password.
 func (s *UserService) Register(ctx context.Context, email, password, fullName, phone string) (*RegisterResult, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	fullName = strings.TrimSpace(fullName)
+	phone = strings.TrimSpace(phone)
+
 	tx := s.db.Begin()
 	if tx.Error != nil {
 		return nil, fmt.Errorf("begin transaction: %w", tx.Error)
@@ -45,11 +110,36 @@ func (s *UserService) Register(ctx context.Context, email, password, fullName, p
 		}
 	}()
 
-	// Check if email already exists within the same transaction
+	now := time.Now().UTC()
 	txRepo := repository.NewGormUserRepository(tx)
-	if _, err := txRepo.GetByEmail(ctx, email); err == nil {
-		tx.Rollback()
-		return nil, fmt.Errorf("email already registered")
+
+	var existing models.User
+	if err := tx.WithContext(ctx).Where("LOWER(COALESCE(email,'')) = LOWER(?)", email).Order("id ASC").First(&existing).Error; err == nil && existing.ID > 0 {
+		if !isProducerOnlyUserTx(ctx, tx, existing.ID) {
+			tx.Rollback()
+			return nil, fmt.Errorf("email already registered")
+		}
+		if !AccountAllowsLogin(existing.Status) {
+			tx.Rollback()
+			return nil, fmt.Errorf("Your account is blocked or suspended. Please contact support.")
+		}
+		if strings.TrimSpace(existing.PasswordHash) == "" || bcrypt.CompareHashAndPassword([]byte(existing.PasswordHash), []byte(password)) != nil {
+			tx.Rollback()
+			return nil, fmt.Errorf("This email belongs to a Producer account. Enter your existing Producer password or register with mobile OTP to activate Viewer (User) access.")
+		}
+		if err := ensureUserRoleAndDefaultProfileTx(ctx, tx, existing.ID, fullName, now); err != nil {
+			tx.Rollback()
+			return nil, fmt.Errorf("activate viewer role: %w", err)
+		}
+		upd := map[string]interface{}{"updated_at": now}
+		if (existing.FullName == nil || strings.TrimSpace(*existing.FullName) == "") && fullName != "" {
+			upd["full_name"] = fullName
+		}
+		_ = tx.WithContext(ctx).Table("users").Where("id = ?", existing.ID).Updates(upd).Error
+		if err := tx.Commit().Error; err != nil {
+			return nil, fmt.Errorf("commit transaction: %w", err)
+		}
+		return &RegisterResult{UserID: existing.ID, Email: existing.Email}, nil
 	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
@@ -71,6 +161,10 @@ func (s *UserService) Register(ctx context.Context, email, password, fullName, p
 	if _, err := txRepo.Create(ctx, u); err != nil {
 		tx.Rollback()
 		return nil, fmt.Errorf("create user: %w", err)
+	}
+	if err := ensureUserRoleAndDefaultProfileTx(ctx, tx, u.ID, fullName, now); err != nil {
+		tx.Rollback()
+		return nil, fmt.Errorf("assign user role: %w", err)
 	}
 
 	if err := tx.Commit().Error; err != nil {
@@ -96,6 +190,9 @@ func (s *UserService) Authenticate(ctx context.Context, email, password string) 
 	if err != nil {
 		return nil, fmt.Errorf("invalid credentials")
 	}
+	if u == nil || !AccountAllowsLogin(u.Status) {
+		return nil, fmt.Errorf("invalid credentials")
+	}
 	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {
 		return nil, fmt.Errorf("invalid credentials")
 	}
@@ -109,6 +206,15 @@ func (s *UserService) Authenticate(ctx context.Context, email, password string) 
 	}()
 
 	return u, nil
+}
+
+// AccountAllowsLogin applies the same disabled-account rules to every credential flow.
+func AccountAllowsLogin(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "BLOCKED", "SUSPENDED", "DEACTIVATED", "DELETED", "DISABLED", "INACTIVE", "BANNED":
+		return false
+	}
+	return true
 }
 
 // GetByEmail fetches a user by email.
@@ -167,11 +273,16 @@ func (s *UserService) GetProfile(ctx context.Context, id int64) (*models.User, e
 
 // GetRoles returns role names for a user.
 func (s *UserService) GetRoles(ctx context.Context, userID int64) ([]string, error) {
+	return getUserRoles(ctx, s.db, userID)
+}
+
+func getUserRoles(ctx context.Context, db *gorm.DB, userID int64) ([]string, error) {
 	var roles []string
-	err := s.db.WithContext(ctx).
+	err := db.WithContext(ctx).
 		Table("roles").
 		Select("roles.name").
 		Joins("JOIN user_roles ON user_roles.role_id = roles.id").
+		Joins("JOIN users ON users.id = user_roles.user_id").
 		Where("user_roles.user_id = ?", userID).
 		Pluck("name", &roles).Error
 	if err != nil {
@@ -185,6 +296,15 @@ func (s *UserService) GetRoles(ctx context.Context, userID int64) ([]string, err
 
 // UpdateProfile updates basic profile fields within a transaction.
 func (s *UserService) UpdateProfile(ctx context.Context, id int64, fullName, phone, avatarURL *string) error {
+	if phone != nil {
+		roles, err := s.GetRoles(ctx, id)
+		if err != nil {
+			return err
+		}
+		if hasPortalRole(roles) {
+			phone = nil
+		}
+	}
 	tx := s.db.Begin()
 	if tx.Error != nil {
 		return fmt.Errorf("begin transaction: %w", tx.Error)
@@ -265,42 +385,80 @@ func (s *UserService) ChangePassword(ctx context.Context, id int64, oldPassword,
 var _ = time.Second
 
 type SecurityPolicy struct {
-	JWTExpirationHours        int    `json:"jwtExpirationHours"`
-	RefreshTokenExpirationDays int   `json:"refreshTokenExpirationDays"`
-	MaxFailedLoginAttempts    int    `json:"maxFailedLoginAttempts"`
-	AllowedIPCIDRBlocks       string `json:"allowedIpCidrBlocks"`
-	EnforceMFAAdmin           bool   `json:"enforceMfaAdmin"`
-	EnforceMFAProducer        bool   `json:"enforceMfaProducer"`
+	JWTExpirationHours         int    `json:"jwtExpirationHours"`
+	RefreshTokenExpirationDays int    `json:"refreshTokenExpirationDays"`
+	MaxFailedLoginAttempts     int    `json:"maxFailedLoginAttempts"`
+	AllowedIPCIDRBlocks        string `json:"allowedIpCidrBlocks"`
+	EnforceMFAAdmin            bool   `json:"enforceMfaAdmin"`
+	EnforceMFAProducer         bool   `json:"enforceMfaProducer"`
+	producerMFAOverride        *bool
 }
 
 func (s *UserService) GetSecurityPolicy(ctx context.Context) SecurityPolicy {
+	return s.GetProducerSecurityPolicy(ctx, 0)
+}
+
+func (s *UserService) GetProducerSecurityPolicy(ctx context.Context, userID int64) SecurityPolicy {
+	return loadSecurityPolicy(ctx, s.db, userID)
+}
+
+func loadSecurityPolicy(ctx context.Context, db *gorm.DB, userID int64) SecurityPolicy {
 	p := SecurityPolicy{JWTExpirationHours: 24, RefreshTokenExpirationDays: 30, MaxFailedLoginAttempts: 5, EnforceMFAAdmin: true, EnforceMFAProducer: true}
-	var row struct{ Data string }
-	if err := s.db.WithContext(ctx).Raw("SELECT COALESCE(data::text,'{}') as data FROM security_policies WHERE id=1").Scan(&row).Error; err == nil && strings.TrimSpace(row.Data) != "" {
-		_ = json.Unmarshal([]byte(row.Data), &p)
+	var row struct {
+		Data     string
+		Override *bool
 	}
-	if p.JWTExpirationHours <= 0 { p.JWTExpirationHours = 24 }
-	if p.RefreshTokenExpirationDays <= 0 { p.RefreshTokenExpirationDays = 30 }
-	if p.MaxFailedLoginAttempts <= 0 { p.MaxFailedLoginAttempts = 5 }
+	if err := db.WithContext(ctx).Raw(`
+		SELECT data::text AS data,
+		       CASE WHEN jsonb_typeof(override) = 'boolean' THEN override::text::boolean END AS override
+		FROM (
+			SELECT CASE WHEN jsonb_typeof(data) = 'object' THEN data - 'producerMfaOverrides' ELSE '{}'::jsonb END AS data,
+			       data->'producerMfaOverrides'->?::text AS override
+			FROM security_policies WHERE id=1
+		) AS policy`, strconv.FormatInt(userID, 10)).Scan(&row).Error; err == nil && strings.TrimSpace(row.Data) != "" {
+		if err := json.Unmarshal([]byte(row.Data), &p); err != nil {
+			p.EnforceMFAProducer = true
+		} else {
+			p.producerMFAOverride = row.Override
+		}
+	}
+	p.EnforceMFAAdmin = true
+	if p.JWTExpirationHours <= 0 {
+		p.JWTExpirationHours = 24
+	}
+	if p.RefreshTokenExpirationDays <= 0 {
+		p.RefreshTokenExpirationDays = 30
+	}
+	if p.MaxFailedLoginAttempts <= 0 {
+		p.MaxFailedLoginAttempts = 5
+	}
 	return p
 }
 
-func (s *UserService) EnsureLoginLockColumns() {
-	s.db.Exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_login_attempts INT DEFAULT 0")
-	s.db.Exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ")
+// EnsureLoginLockColumns runs before login queries can prepare a users table read.
+func (s *UserService) EnsureLoginLockColumns() error {
+	rows, err := s.db.Raw("SELECT failed_login_attempts, locked_until FROM users LIMIT 0").Rows()
+	if err == nil {
+		return rows.Close()
+	}
+	return s.db.Exec(`ALTER TABLE users
+		ADD COLUMN IF NOT EXISTS failed_login_attempts INT DEFAULT 0,
+		ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ`).Error
 }
 
 func (s *UserService) IsLoginLocked(ctx context.Context, userID int64) (bool, time.Time) {
-	s.EnsureLoginLockColumns()
 	var row struct{ LockedUntil *time.Time }
 	s.db.WithContext(ctx).Raw("SELECT locked_until FROM users WHERE id=?", userID).Scan(&row)
-	if row.LockedUntil != nil && row.LockedUntil.After(time.Now()) { return true, *row.LockedUntil }
+	if row.LockedUntil != nil && row.LockedUntil.After(time.Now()) {
+		return true, *row.LockedUntil
+	}
 	return false, time.Time{}
 }
 
 func (s *UserService) RecordLoginFailure(ctx context.Context, userID int64, maxAttempts int) (locked bool) {
-	s.EnsureLoginLockColumns()
-	if maxAttempts <= 0 { maxAttempts = 5 }
+	if maxAttempts <= 0 {
+		maxAttempts = 5
+	}
 	s.db.Exec("UPDATE users SET failed_login_attempts = COALESCE(failed_login_attempts,0)+1, updated_at=NOW() WHERE id=?", userID)
 	var attempts int
 	s.db.WithContext(ctx).Raw("SELECT COALESCE(failed_login_attempts,0) FROM users WHERE id=?", userID).Scan(&attempts)
@@ -313,25 +471,36 @@ func (s *UserService) RecordLoginFailure(ctx context.Context, userID int64, maxA
 }
 
 func (s *UserService) ClearLoginFailures(ctx context.Context, userID int64) {
-	s.EnsureLoginLockColumns()
 	s.db.Exec("UPDATE users SET failed_login_attempts=0, locked_until=NULL, updated_at=NOW() WHERE id=?", userID)
 }
 
 func IsIPAllowedByCIDR(remoteIP, cidrList string) bool {
 	cidrList = strings.TrimSpace(cidrList)
-	if cidrList == "" { return true }
+	if cidrList == "" {
+		return true
+	}
 	ipStr := strings.TrimSpace(remoteIP)
-	if host, _, err := net.SplitHostPort(ipStr); err == nil { ipStr = host }
+	if host, _, err := net.SplitHostPort(ipStr); err == nil {
+		ipStr = host
+	}
 	ip := net.ParseIP(ipStr)
-	if ip == nil { return false }
+	if ip == nil {
+		return false
+	}
 	for _, part := range strings.Split(cidrList, ",") {
 		part = strings.TrimSpace(part)
-		if part == "" { continue }
+		if part == "" {
+			continue
+		}
 		if strings.Contains(part, "/") {
 			_, nw, err := net.ParseCIDR(part)
-			if err == nil && nw.Contains(ip) { return true }
+			if err == nil && nw.Contains(ip) {
+				return true
+			}
 		} else {
-			if pip := net.ParseIP(part); pip != nil && pip.Equal(ip) { return true }
+			if pip := net.ParseIP(part); pip != nil && pip.Equal(ip) {
+				return true
+			}
 		}
 	}
 	return false

@@ -1,12 +1,17 @@
 package controller
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/maxxpixels/go-monolith/internal/service"
+	"github.com/maxxpixels/go-monolith/pkg/auth"
+	"github.com/maxxpixels/go-monolith/pkg/httpx"
 )
 
 // AuthController handles HTTP endpoints for OTP login, profiles, avatars, user devices, and referrals.
@@ -26,7 +31,9 @@ func (c *AuthController) SendOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, _ := DecodeJSONMap(r, true)
-	resp, err := c.svc.SendOTP(r.Context(), body)
+	browser, _ := body["browserSession"].(bool)
+	browser = browser || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != ""
+	resp, err := c.svc.SendOTP(r.Context(), body, browser)
 	if err != nil {
 		WriteServiceError(w, err)
 		return
@@ -57,12 +64,25 @@ func (c *AuthController) VerifyOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, _ := DecodeJSONMap(r, true)
+	browser, _ := body["browserSession"].(bool)
+	if browser && !httpx.PortalOrigin(r) {
+		WriteErrorJSON(w, http.StatusForbidden, "Cross-origin browser login")
+		return
+	}
 	body = attachRequestDeviceMeta(r, body)
 	resp, err := c.svc.VerifyOTP(r.Context(), body)
 	if err != nil {
 		WriteServiceError(w, err)
 		return
 	}
+	if browser {
+		access, _ := resp["accessToken"].(string)
+		refresh, _ := resp["refreshToken"].(string)
+		httpx.PortalCookies(w, r, access, refresh, 0, 0)
+		resp["accessToken"] = httpx.BrowserSessionMarker
+		delete(resp, "refreshToken")
+	}
+
 	WriteJSON(w, resp)
 }
 
@@ -83,8 +103,13 @@ func (c *AuthController) Profile(w http.ResponseWriter, r *http.Request) {
 		WriteErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	if uid <= 0 {
+		WriteErrorJSON(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
 	var body map[string]interface{}
 	if isWrite {
+		r.Body = http.MaxBytesReader(w, r.Body, 28<<20)
 		var err error
 		body, err = DecodeJSONMap(r, false)
 		if err != nil {
@@ -93,6 +118,34 @@ func (c *AuthController) Profile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	resp, err := c.svc.GetOrUpdateProfile(r.Context(), uid, isWrite, body)
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
+	WriteJSON(w, resp)
+}
+
+func (c *AuthController) ProfileEmailChange(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		WriteErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	uid := ExtractUserID(r, c.jwtSecret)
+	if uid <= 0 {
+		WriteErrorJSON(w, http.StatusUnauthorized, "Sign in to update your email address")
+		return
+	}
+	deviceID := ""
+	if claims, ok := auth.FromContext(r.Context()); ok {
+		deviceID = claims.DeviceID
+	}
+	var in service.ProfileEmailChangeRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil {
+		WriteErrorJSON(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	resp, err := c.svc.ChangeProfileEmail(r.Context(), uid, deviceID, in)
 	if err != nil {
 		WriteServiceError(w, err)
 		return
@@ -120,7 +173,8 @@ func (c *AuthController) UploadAvatar(w http.ResponseWriter, r *http.Request) {
 		WriteErrorJSON(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	if err := r.ParseMultipartForm(20 << 20); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, 21<<20)
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		WriteErrorJSON(w, http.StatusBadRequest, "invalid multipart form")
 		return
 	}
@@ -157,19 +211,89 @@ func (c *AuthController) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, _ := DecodeJSONMap(r, true)
-	tok := ""
-	for _, k := range []string{"refreshToken", "refresh_token", "token"} {
-		if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
-			tok = strings.TrimSpace(v)
-			break
-		}
-	}
-	resp, err := c.svc.RefreshToken(r.Context(), tok)
+	resp, err := c.svc.RefreshToken(r.Context(), readRefreshToken(body))
 	if err != nil {
 		WriteServiceError(w, err)
 		return
 	}
 	WriteJSON(w, resp)
+}
+
+func readRefreshToken(body map[string]interface{}) string {
+	for _, key := range []string{"refreshToken", "refresh_token", "token"} {
+		if value, ok := body[key].(string); ok && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func (c *AuthController) Logout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		WriteErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	body, err := DecodeJSONMap(r, true)
+	if err != nil {
+		WriteErrorJSON(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := errors.Join(c.svc.Logout(r.Context(), readRefreshToken(body)), c.svc.LogoutAccess(r, false)); err != nil {
+		WriteServiceError(w, err)
+		return
+	}
+	WriteJSON(w, map[string]interface{}{"success": true})
+}
+
+func (c *AuthController) PortalLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		WriteErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !httpx.PortalOrigin(r) {
+		WriteErrorJSON(w, http.StatusForbidden, "Cross-origin portal logout")
+		return
+	}
+	refreshName := httpx.PortalRefreshCookie
+	if r.URL.Path == "/api/v1/auth/portal/logout" {
+		refreshName = httpx.AdminRefreshCookie
+		httpx.AdminPortalCookies(w, r, "", "", 0, 0)
+	} else {
+		httpx.PortalCookies(w, r, "", "", 0, 0)
+	}
+	var refreshToken string
+	if cookie, err := r.Cookie(refreshName); err == nil {
+		refreshToken = cookie.Value
+	}
+	if err := errors.Join(c.svc.Logout(r.Context(), refreshToken), c.svc.LogoutAccess(r, true)); err != nil {
+		WriteServiceError(w, err)
+		return
+	}
+	WriteJSON(w, map[string]interface{}{"success": true})
+}
+
+func (c *AuthController) PortalRefresh(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		WriteErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !httpx.PortalOrigin(r) {
+		WriteErrorJSON(w, http.StatusForbidden, "Cross-origin portal refresh")
+		return
+	}
+	cookie, err := r.Cookie(httpx.AdminRefreshCookie)
+	if err != nil {
+		WriteErrorJSON(w, http.StatusUnauthorized, "Sign in again to continue")
+		return
+	}
+	session, err := c.svc.RefreshPortalToken(r.Context(), cookie.Value)
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
+	expiresIn, _ := session["refreshExpiresIn"].(time.Duration)
+	httpx.AdminPortalCookies(w, r, session["accessToken"].(string), session["refreshToken"].(string), min(auth.PortalAccessTTL, expiresIn), expiresIn)
+	WriteJSON(w, map[string]interface{}{"success": true})
 }
 
 func (c *AuthController) RegisterDevice(w http.ResponseWriter, r *http.Request) {

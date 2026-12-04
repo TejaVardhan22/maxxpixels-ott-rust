@@ -8,7 +8,7 @@ import { BannerSkeleton } from '@/components/ui/Skeleton';
 export const revalidate = 60;
 
 interface PageProps {
-  params: { language: string };
+  params: Promise<{ language: string }>;
 }
 
 function formatSegment(value: string): string {
@@ -17,7 +17,8 @@ function formatSegment(value: string): string {
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
-export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
+export async function generateMetadata(props: PageProps): Promise<Metadata> {
+  const params = await props.params;
   const langLabel = formatSegment(params.language);
   return {
     title: `${langLabel} Movies, Shows & Originals | MaxxPixels`,
@@ -25,7 +26,8 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   };
 }
 
-export default async function LanguageHomePage({ params }: PageProps) {
+export default async function LanguageHomePage(props: PageProps) {
+  const params = await props.params;
   const rawLang = decodeURIComponent(params.language || '').toLowerCase().trim();
   if (!rawLang || rawLang.includes('.') || rawLang.startsWith('_')) {
     notFound();

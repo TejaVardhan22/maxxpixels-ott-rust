@@ -2,23 +2,27 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"strings"
 	"time"
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
+	"github.com/maxxpixels/go-monolith/pkg/fieldcrypto"
 	"gorm.io/gorm"
 )
 
 type producerGormRepo struct {
 	db     *gorm.DB
 	schema *SchemaHelper
+	keys   *fieldcrypto.Ring
 }
 
 // NewProducerAdminGormRepository creates a GORM-backed ProducerAdminRepository.
-func NewProducerAdminGormRepository(db *gorm.DB, schema *SchemaHelper) repositories.ProducerAdminRepository {
-	return &producerGormRepo{db: db, schema: schema}
+func NewProducerAdminGormRepository(db *gorm.DB, schema *SchemaHelper, keys *fieldcrypto.Ring) repositories.ProducerAdminRepository {
+	return &producerGormRepo{db: db, schema: schema, keys: keys}
 }
 
 func (r *producerGormRepo) ListProducers(ctx context.Context) ([]map[string]interface{}, error) {
@@ -67,7 +71,7 @@ func (r *producerGormRepo) ListProducers(ctx context.Context) ([]map[string]inte
 				n["contactPhone"] = ph
 			}
 		}
-		rows[i] = n
+		rows[i] = redactKYC(n, false)
 	}
 
 	extraUsers := make([]map[string]interface{}, 0)
@@ -108,7 +112,7 @@ func (r *producerGormRepo) GetProducerByID(ctx context.Context, id int64) (map[s
 	row := map[string]interface{}{}
 	if err := r.db.WithContext(ctx).Table("producer_profiles").Where("id = ?", id).Take(&row).Error; err != nil {
 		uRow := map[string]interface{}{}
-		if uErr := r.db.WithContext(ctx).Table("users").Where("id = ?", id).Take(&uRow).Error; uErr != nil {
+		if uErr := r.producerUser(ctx, id).Select("id, full_name, email, COALESCE(NULLIF(phone,''), phone_number) AS phone, created_at").Take(&uRow).Error; uErr != nil {
 			return nil, fmt.Errorf("not found")
 		}
 		row = map[string]interface{}{
@@ -143,7 +147,13 @@ func (r *producerGormRepo) GetProducerByID(ctx context.Context, id int64) (map[s
 	var contentCount int64
 	r.db.WithContext(ctx).Table("contents").Where("producer_id = ?", id).Count(&contentCount)
 	row["contentCount"] = contentCount
-	return row, nil
+	return redactKYC(row, true), nil
+}
+
+func (r *producerGormRepo) producerUser(ctx context.Context, id int64) *gorm.DB {
+	return r.db.WithContext(ctx).Table("users").Where("id = ?", id).Where(`EXISTS (
+		SELECT 1 FROM user_roles ur JOIN roles role ON role.id = ur.role_id
+		WHERE ur.user_id = users.id AND UPPER(role.name) IN ('ROLE_PRODUCER','PRODUCER'))`)
 }
 
 func (r *producerGormRepo) ListProducerContent(ctx context.Context, producerID int64) ([]map[string]interface{}, error) {
@@ -183,7 +193,7 @@ func (r *producerGormRepo) ListContentSubmissions(ctx context.Context, status st
 		return []map[string]interface{}{}, nil
 	}
 	for i := range rows {
-		rows[i] = NormalizeRow(rows[i])
+		rows[i] = redactKYC(NormalizeRow(rows[i]), false)
 	}
 	return rows, nil
 }
@@ -203,25 +213,34 @@ func (r *producerGormRepo) ReviewContentSubmission(ctx context.Context, id int64
 }
 
 func (r *producerGormRepo) ResetProducerPassword(ctx context.Context, id int64, passwordHash string) (string, error) {
-	var userID int64
-	r.db.WithContext(ctx).Table("producer_profiles").Where("id = ?", id).Select("user_id").Scan(&userID)
 	var email string
-	r.db.WithContext(ctx).Table("producer_profiles").Where("id = ?", id).Select("email").Scan(&email)
-	if userID == 0 && email == "" {
-		r.db.WithContext(ctx).Table("users").Where("id = ?", id).Select("id").Scan(&userID)
-		r.db.WithContext(ctx).Table("users").Where("id = ?", id).Select("email").Scan(&email)
-	}
-	if userID > 0 {
-		r.db.WithContext(ctx).Exec("UPDATE users SET password_hash=?, updated_at=NOW() WHERE id=?", passwordHash, userID)
-		r.db.Exec("DELETE FROM refresh_tokens WHERE user_id=?", userID)
-		if email == "" {
-			r.db.WithContext(ctx).Table("users").Where("id = ?", userID).Select("email").Scan(&email)
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var target struct {
+			ID    int64
+			Email string
 		}
-	} else if email != "" {
-		r.db.WithContext(ctx).Exec("UPDATE users SET password_hash=?, updated_at=NOW() WHERE email=?", passwordHash, email)
-	}
-	return email, nil
+		if err := tx.Table("users").Select("id, COALESCE(email,'') AS email").Where(`id = COALESCE(
+			(SELECT user_id FROM producer_profiles WHERE id = ?), ?)
+			AND EXISTS (SELECT 1 FROM user_roles ur JOIN roles role ON role.id = ur.role_id
+				WHERE ur.user_id = users.id AND UPPER(role.name) IN ('ROLE_PRODUCER','PRODUCER'))`, id, id).
+			Where(nonStaffProducerAccount).Take(&target).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("UPDATE users SET password_hash=?, updated_at=NOW() WHERE id=?", passwordHash, target.ID).Error; err != nil {
+			return err
+		}
+		if err := revokeCredentialsAfterPasswordChange(tx, target.ID, time.Now().UTC()); err != nil {
+			return err
+		}
+		email = target.Email
+		return nil
+	})
+	return email, err
 }
+
+const nonStaffProducerAccount = `NOT EXISTS (SELECT 1 FROM user_roles ur JOIN roles role ON role.id = ur.role_id
+	WHERE ur.user_id = users.id AND REGEXP_REPLACE(UPPER(role.name), '^ROLE_', '') IN
+	('SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER', 'FINANCE', 'MODERATOR', 'SUPPORT', 'OPS', 'STAFF', 'INVESTOR'))`
 
 func (r *producerGormRepo) EmailExists(ctx context.Context, email string) bool {
 	var existsID int64
@@ -230,20 +249,8 @@ func (r *producerGormRepo) EmailExists(ctx context.Context, email string) bool {
 }
 
 func (r *producerGormRepo) OnboardProducer(ctx context.Context, email, studioName, producerName, phone, passwordHash string, profile map[string]interface{}, now time.Time) (producerID, userID int64, err error) {
-	r.db.WithContext(ctx).Raw("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", email).Scan(&userID)
-	if userID == 0 && strings.TrimSpace(phone) != "" {
-		digits := make([]rune, 0, len(phone))
-		for _, ch := range strings.TrimSpace(phone) {
-			if ch >= '0' && ch <= '9' {
-				digits = append(digits, ch)
-			}
-		}
-		variants := []string{strings.TrimSpace(phone)}
-		if len(digits) >= 10 {
-			last10 := string(digits[len(digits)-10:])
-			variants = append(variants, last10, "91"+last10, "+91"+last10)
-		}
-		r.db.WithContext(ctx).Raw("SELECT id FROM users WHERE phone IN ? OR phone_number IN ? ORDER BY id ASC LIMIT 1", variants, variants).Scan(&userID)
+	if err := r.db.WithContext(ctx).Raw("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", email).Scan(&userID).Error; err != nil {
+		return 0, 0, err
 	}
 	if userID == 0 {
 		userUUID := fmt.Sprintf("prod-%d-%d", now.UnixNano(), time.Now().UnixNano()%100000)
@@ -264,8 +271,12 @@ func (r *producerGormRepo) OnboardProducer(ctx context.Context, email, studioNam
 			"phone_number":  NilIfEmpty(phone),
 			"updated_at":    now,
 		})
-		if len(updUser) > 0 {
-			_ = r.db.WithContext(ctx).Table("users").Where("id = ?", userID).Updates(updUser).Error
+		result := r.db.WithContext(ctx).Table("users").Where("id = ?", userID).Where(nonStaffProducerAccount).Updates(updUser)
+		if result.Error != nil {
+			return 0, userID, result.Error
+		}
+		if result.RowsAffected == 0 {
+			return 0, userID, gorm.ErrRecordNotFound
 		}
 	}
 
@@ -282,6 +293,7 @@ func (r *producerGormRepo) OnboardProducer(ctx context.Context, email, studioNam
 		r.db.WithContext(ctx).Exec("INSERT INTO user_roles(user_id,role_id) VALUES (?,?) ON CONFLICT DO NOTHING", userID, prodRoleID)
 	}
 
+	r.keys.SealMap("producer_profiles", profile)
 	profile["user_id"] = userID
 	var existingID int64
 	r.db.WithContext(ctx).Raw("SELECT id FROM producer_profiles WHERE user_id = ? OR LOWER(COALESCE(email,'')) = LOWER(?) LIMIT 1", userID, email).Scan(&existingID)
@@ -307,7 +319,9 @@ func (r *producerGormRepo) CheckProducerUpdateTarget(ctx context.Context, id int
 	if hasProfile {
 		userID = ToInt64(existing["user_id"])
 	} else {
-		r.db.WithContext(ctx).Table("users").Where("id = ?", id).Select("id").Scan(&userID)
+		if err := r.producerUser(ctx, id).Select("id").Scan(&userID).Error; err != nil {
+			return false, 0, false, err
+		}
 		if userID == 0 {
 			return false, 0, false, fmt.Errorf("producer not found")
 		}
@@ -323,6 +337,7 @@ func (r *producerGormRepo) CheckProducerUpdateTarget(ctx context.Context, id int
 }
 
 func (r *producerGormRepo) UpdateProducerProfile(ctx context.Context, id int64, hasProfile bool, userID int64, updates, userUpdates map[string]interface{}, now time.Time) (map[string]interface{}, error) {
+	r.keys.SealMap("producer_profiles", updates)
 	targetProfileID := id
 	if hasProfile {
 		cleanUpdates := r.schema.FilterColumns("producer_profiles", updates)
@@ -352,52 +367,34 @@ func (r *producerGormRepo) UpdateProducerProfile(ctx context.Context, id int64, 
 			userUpdates["phone_number"] = strings.TrimSpace(ph)
 		}
 		cleanUserUpdates := r.schema.FilterColumns("users", userUpdates)
-		_ = r.db.WithContext(ctx).Table("users").Where("id = ?", userID).Updates(cleanUserUpdates).Error
+		if err := r.db.WithContext(ctx).Table("users").Where("id = ?", userID).Where(nonStaffProducerAccount).Updates(cleanUserUpdates).Error; err != nil {
+			return nil, err
+		}
 	}
 
 	updated := map[string]interface{}{}
 	_ = r.db.WithContext(ctx).Table("producer_profiles").Where("id = ?", targetProfileID).Take(&updated).Error
-	return NormalizeRow(updated), nil
+	return redactKYC(NormalizeRow(updated), true), nil
 }
 
 func (r *producerGormRepo) GetProducerByRequestUser(ctx context.Context, userID int64) (map[string]interface{}, int64, error) {
-	row := map[string]interface{}{}
-	err := r.db.WithContext(ctx).Table("producer_profiles").Where("user_id = ?", userID).Take(&row).Error
-	if err != nil {
-		var u struct {
-			ID       int64
-			Email    string
-			FullName string `gorm:"column:full_name"`
-			Phone    string
-		}
-		r.db.WithContext(ctx).Table("users").Select("id, email, full_name, COALESCE(NULLIF(phone,''), phone_number, '') as phone").Where("id = ?", userID).Scan(&u)
-		if u.Email != "" {
-			err = r.db.WithContext(ctx).Table("producer_profiles").Where("LOWER(email) = LOWER(?)", u.Email).Take(&row).Error
-		}
-		if err != nil && u.ID > 0 {
-			var roleCnt int64
-			r.db.WithContext(ctx).Raw("SELECT COUNT(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ? AND UPPER(r.name) LIKE '%PRODUCER%'", userID).Scan(&roleCnt)
-			if roleCnt > 0 {
-				row = map[string]interface{}{
-					"id":             u.ID,
-					"user_id":        u.ID,
-					"email":          u.Email,
-					"contact_person": u.FullName,
-					"company_name":   u.FullName,
-					"studio_name":    u.FullName,
-					"phone":          u.Phone,
-					"status":         "APPROVED",
-				}
-				err = nil
-			}
-		}
+	if userID <= 0 || r.db == nil {
+		return nil, 0, gorm.ErrRecordNotFound
 	}
+	var row map[string]interface{}
+	err := r.db.WithContext(ctx).Table("producer_profiles p").Select("p.id, p.user_id, p.studio_name, p.company_name, p.email, p.status").
+		Joins("JOIN users u ON u.id = p.user_id").
+		Where("p.user_id = ? AND p.is_active = TRUE", userID).
+		Where("UPPER(COALESCE(NULLIF(to_jsonb(p)->>'status', ''), to_jsonb(p)->>'kyc_status', '')) = 'APPROVED'").
+		Where("UPPER(COALESCE(u.status, '')) NOT IN ('BLOCKED', 'SUSPENDED', 'DEACTIVATED', 'DELETED')").
+		Where(`EXISTS (
+			SELECT 1 FROM user_roles ur JOIN roles role ON role.id = ur.role_id
+			WHERE ur.user_id = p.user_id AND UPPER(role.name) IN ('ROLE_PRODUCER', 'PRODUCER')
+		)`).Take(&row).Error
 	if err != nil {
-		return nil, userID, err
+		return nil, 0, err
 	}
-	row = NormalizeRow(row)
-	pid := ToInt64(row["id"])
-	return row, pid, nil
+	return NormalizeRow(row), ToInt64(row["id"]), nil
 }
 
 func (r *producerGormRepo) ListProducerAnalyticsContent(ctx context.Context, producerID int64) ([]repositories.ProducerPerfItem, error) {
@@ -453,14 +450,35 @@ func (r *producerGormRepo) CreateCollectSubmission(ctx context.Context, row map[
 	if len(clean) == 0 {
 		return 0, fmt.Errorf("no valid submission columns")
 	}
+	token, _ := clean["kyc_token"].(string)
+	if token == "" {
+		return 0, fmt.Errorf("missing submission token")
+	}
+	r.keys.SealMap("producer_submissions", clean)
+	storedToken := collectTokenDigest(token)
+	clean["kyc_token"] = storedToken
 	if err := r.db.WithContext(ctx).Table("producer_submissions").Create(clean).Error; err != nil {
 		return 0, err
 	}
 	var id int64
-	if tok, _ := row["kyc_token"].(string); strings.TrimSpace(tok) != "" {
-		_ = r.db.WithContext(ctx).Table("producer_submissions").Select("id").Where("kyc_token = ?", tok).Order("id DESC").Limit(1).Scan(&id).Error
+	err := r.db.WithContext(ctx).Table("producer_submissions").Select("id").Where("kyc_token = ?", storedToken).Order("id DESC").Limit(1).Scan(&id).Error
+	return id, err
+}
+
+const collectTokenHashPrefix = "sha256:"
+
+func collectTokenDigest(token string) string {
+	digest := sha256.Sum256([]byte(token))
+	return collectTokenHashPrefix + hex.EncodeToString(digest[:])
+}
+
+func (r *producerGormRepo) collectSubmission(ctx context.Context, token string) *gorm.DB {
+	q := r.db.WithContext(ctx).Table("producer_submissions").Where("created_at >= ?", time.Now().UTC().Add(-7*24*time.Hour))
+	if token == "" || len(token) > 128 || strings.HasPrefix(token, collectTokenHashPrefix) {
+		return q.Where("1 = 0")
 	}
-	return id, nil
+	// The second match keeps unexpired links issued before digest storage valid.
+	return q.Where("kyc_token IN (?, ?)", collectTokenDigest(token), token)
 }
 
 func (r *producerGormRepo) GetCollectSubmissionByToken(ctx context.Context, token string) (map[string]interface{}, error) {
@@ -468,7 +486,7 @@ func (r *producerGormRepo) GetCollectSubmissionByToken(ctx context.Context, toke
 		return nil, gorm.ErrRecordNotFound
 	}
 	var row map[string]interface{}
-	if err := r.db.WithContext(ctx).Table("producer_submissions").Where("kyc_token = ?", token).Take(&row).Error; err != nil {
+	if err := r.collectSubmission(ctx, token).Take(&row).Error; err != nil {
 		return nil, err
 	}
 	n := NormalizeRow(row)
@@ -489,8 +507,18 @@ func (r *producerGormRepo) UpdateCollectSubmissionKYC(ctx context.Context, token
 		return fmt.Errorf("database unavailable")
 	}
 	clean := r.schema.FilterColumns("producer_submissions", updates)
+	r.keys.SealMap("producer_submissions", clean)
 	if len(clean) == 0 {
 		return nil
 	}
-	return r.db.WithContext(ctx).Table("producer_submissions").Where("kyc_token = ?", token).Updates(clean).Error
+	result := r.collectSubmission(ctx, token).
+		Where("UPPER(status) IN ('PENDING', 'KYC_PENDING')").
+		Updates(clean)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }

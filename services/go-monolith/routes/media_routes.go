@@ -13,6 +13,8 @@ func registerMediaRoutes(r *http.ServeMux, c *wire.Container) {
 	mc := c.MediaController
 
 	// Storage Upload & Bunny Serve
+	r.HandleFunc("POST /api/v1/admin/producers/documents", sth.UploadProducerDocument)
+	r.HandleFunc("/api/v1/admin/producers/documents/{path...}", sth.ServeProducerDocument)
 	for _, pfx := range []string{"/api/v1/admin/storage", "/api/admin/storage", "/admin/storage", "/api/v1/storage", "/api/storage", "/storage"} {
 		r.HandleFunc(pfx+"/upload", sth.Upload)
 		r.HandleFunc(pfx+"/upload-video", sth.Upload)

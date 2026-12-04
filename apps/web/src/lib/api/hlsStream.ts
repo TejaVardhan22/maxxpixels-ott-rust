@@ -1,6 +1,4 @@
-import { normalizeApiBaseUrl } from '@ott/shared';
-
-const BASE_URL = normalizeApiBaseUrl(process.env.NEXT_PUBLIC_API_BASE_URL || '/api/v1');
+const BASE_URL = '/api/v1';
 const API_TOKEN = process.env.NEXT_PUBLIC_API_TOKEN ?? '';
 const STITCHED_CACHE_TTL_MS = 10_000;
 
@@ -83,16 +81,16 @@ export class StreamError extends Error {
 export async function fetchStitchedStream(
   videoId: number,
   userToken: string,
-  options: { videoType?: number; quality?: number; sourceUrl?: string } = {},
+  options: { videoType?: number; quality?: number; episodeId?: number } = {},
 ): Promise<StitchedStreamResult> {
-  const { videoType = 1, quality = 0, sourceUrl } = options;
+  const { videoType = 1, quality = 0, episodeId } = options;
 
   const url = new URL(`${BASE_URL}/stream/${videoId}`, window.location.origin);
   url.searchParams.set('video_type', String(videoType));
   url.searchParams.set('quality', String(quality));
   url.searchParams.set('device', 'web');
-  if (sourceUrl) {
-    url.searchParams.set('source_url', sourceUrl);
+  if (episodeId) {
+    url.searchParams.set('episode_id', String(episodeId));
   }
 
   const key = requestKey(url, userToken);
@@ -157,9 +155,9 @@ export async function fetchSkipManifest(
   videoId: number,
   userToken: string,
   fromSeconds: number,
-  options: { videoType?: number; quality?: number; sourceUrl?: string } = {},
+  options: { videoType?: number; quality?: number; episodeId?: number } = {},
 ): Promise<string> {
-  const { videoType = 1, quality = 720, sourceUrl } = options;
+  const { videoType = 1, quality = 720, episodeId } = options;
 
   const url = new URL(
     `${BASE_URL}/stream/${videoId}/skip`,
@@ -169,8 +167,8 @@ export async function fetchSkipManifest(
   url.searchParams.set('video_type', String(videoType));
   url.searchParams.set('quality', String(quality));
   url.searchParams.set('device', 'web');
-  if (sourceUrl) {
-    url.searchParams.set('source_url', sourceUrl);
+  if (episodeId) {
+    url.searchParams.set('episode_id', String(episodeId));
   }
 
   const key = requestKey(url, userToken);

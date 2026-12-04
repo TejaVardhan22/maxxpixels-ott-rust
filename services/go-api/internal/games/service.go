@@ -9,14 +9,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/maxxpixels/go-api/pkg/auth"
+	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 )
 
@@ -84,21 +88,53 @@ type UserDetails struct {
 }
 
 type Service struct {
-	DB     *gorm.DB
-	HTTP   *http.Client
-	Config Config
-	Tokens *auth.TokenManager
+	DB            *gorm.DB
+	HTTP          *http.Client
+	Config        Config
+	Tokens        *auth.TokenManager
+	playerSlots   chan struct{}
+	callbackSlots chan struct{}
+	ottSlots      chan struct{}
+	ottBudget     requestBudget
+	healthSlots   chan struct{}
+	playerSync    singleflight.Group
 }
 
 func NewService(db *gorm.DB, cfg Config) *Service {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = 12
+	transport.MaxConnsPerHost = 24
+	ottSlots := slots(cfg.OTTConcurrency, 4, 16)
+	ottRate := cfg.OTTRequestsPerSecond
+	if ottRate <= 0 {
+		ottRate = 16
+	}
 	return &Service{
 		DB: db,
 		HTTP: &http.Client{
-			Timeout: 8 * time.Second,
+			Timeout:       5 * time.Second,
+			Transport:     transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		Config: cfg,
-		Tokens: auth.NewTokenManager(cfg.JWTSecret, 24*time.Hour, 30*24*time.Hour),
+		Config:        cfg,
+		Tokens:        auth.NewTokenManager(cfg.JWTSecret, 24*time.Hour, 30*24*time.Hour),
+		playerSlots:   slots(cfg.PlayerConcurrency, 24, 128),
+		callbackSlots: slots(cfg.CallbackConcurrency, 8, 16),
+		ottSlots:      ottSlots,
+		ottBudget:     requestBudget{perSecond: float64(min(ottRate, 200)), burst: float64(cap(ottSlots))},
+		healthSlots:   slots(1, 1, 1),
 	}
+}
+
+func (s *Service) accessSubject(raw string) (string, error) {
+	var claims auth.Claims
+	_, err := jwt.ParseWithClaims(raw, &claims, func(*jwt.Token) (any, error) {
+		return []byte(s.Config.JWTSecret), nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
+	if err != nil || s.Config.JWTSecret == "" || claims.TokenType != "access" || claims.Sub == "" {
+		return "", errUnauthorized("Invalid or expired access token")
+	}
+	return claims.Sub, nil
 }
 
 // ComputeHMACSHA256 computes a lowercase hex HMAC-SHA256 digest.
@@ -342,25 +378,6 @@ func queryRowJSON(ctx context.Context, db *gorm.DB, query string, args ...any) (
 	return out, nil
 }
 
-func queryRawJSON(ctx context.Context, db *gorm.DB, query string, args ...any) (any, error) {
-	var raw sql.NullString
-	err := db.WithContext(ctx).Raw(query, args...).Row().Scan(&raw)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
-		}
-		return nil, errDatabase(err.Error())
-	}
-	if !raw.Valid || raw.String == "" {
-		return nil, nil
-	}
-	var out any
-	if err := json.Unmarshal([]byte(raw.String), &out); err != nil {
-		return nil, errInternal("invalid json value: " + err.Error())
-	}
-	return out, nil
-}
-
 func queryJSONRows(ctx context.Context, db *gorm.DB, query string, args ...any) ([]map[string]any, error) {
 	rows, err := db.WithContext(ctx).Raw(query, args...).Rows()
 	if err != nil {
@@ -418,27 +435,9 @@ func firstID(obj map[string]any) string {
 // ---------------------------------------------------------------------------
 
 func (s *Service) fetchUserFromMainAPI(ctx context.Context, bearer string) (*UserDetails, error) {
-	reqURL := s.Config.MainAPIURL + "/api/v1/auth/me"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return nil, errInternal("failed building main API request: " + err.Error())
-	}
-	req.Header.Set("Authorization", "Bearer "+bearer)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := s.HTTP.Do(req)
-	if err != nil {
-		return nil, errInternal("Failed reaching main API for user details: " + err.Error())
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, errUnauthorized(fmt.Sprintf("Main API rejected the session for user details (HTTP %d)", resp.StatusCode))
-	}
-
 	var body map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return nil, errInternal("Invalid user details payload: " + err.Error())
+	if err := s.readMainAPI(ctx, bearer, "/api/v1/auth/me", &body); err != nil {
+		return nil, err
 	}
 
 	profile := body
@@ -459,6 +458,39 @@ func (s *Service) fetchUserFromMainAPI(ctx context.Context, bearer string) (*Use
 		FullName:    probeStrPtr(profile, "fullName", "full_name", "name", "userName"),
 		PhoneNumber: probeStrPtr(profile, "phoneNumber", "phone_number", "mobileNumber", "mobile_number", "phone", "mobile"),
 	}, nil
+}
+
+func (s *Service) readMainAPI(ctx context.Context, bearer, path string, dst any) error {
+	busy := &AppError{Status: http.StatusServiceUnavailable, Code: "GAMES_UPSTREAM_BUSY", Message: "Account service is temporarily unavailable"}
+	select {
+	case s.ottSlots <- struct{}{}:
+		defer func() { <-s.ottSlots }()
+	default:
+		return busy
+	}
+	if ctx.Err() != nil || !s.ottBudget.allow(time.Now()) {
+		return busy
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.Config.MainAPIURL+path, nil)
+	if err != nil {
+		return busy
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("Accept", "application/json")
+	resp, err := s.HTTP.Do(req)
+	if err != nil {
+		return busy
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return errUnauthorized("Account session is unavailable")
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(dst) != nil {
+		return busy
+	}
+	return nil
 }
 
 func newGamerUID() string {
@@ -524,12 +556,9 @@ func (s *Service) upsertPlayer(ctx context.Context, details *UserDetails) (*Play
 
 // ResolvePlayer checks games DB cache first, then refreshes from Main API when stale/missing.
 func (s *Service) ResolvePlayer(ctx context.Context, bearer string) (*Player, error) {
-	claims, err := s.Tokens.Parse(bearer)
+	userID, err := s.accessSubject(bearer)
 	if err != nil {
-		return nil, errUnauthorized("Invalid or expired token: " + err.Error())
-	}
-	if strings.TrimSpace(claims.Sub) == "" {
-		return nil, errUnauthorized("Authenticated login user is required")
+		return nil, err
 	}
 
 	const q = `
@@ -537,7 +566,7 @@ func (s *Service) ResolvePlayer(ctx context.Context, bearer string) (*Player, er
 		WHERE p.user_id = ?
 		  AND p.last_synced_at > now() - make_interval(secs => ?::double precision)
 	`
-	row, err := queryRowJSON(ctx, s.DB, q, claims.Sub, float64(s.Config.PlayerTTLSeconds))
+	row, err := queryRowJSON(ctx, s.DB, q, userID, float64(s.Config.PlayerTTLSeconds))
 	if err != nil {
 		return nil, err
 	}
@@ -547,16 +576,22 @@ func (s *Service) ResolvePlayer(ctx context.Context, bearer string) (*Player, er
 		}
 	}
 
-	details, err := s.fetchUserFromMainAPI(ctx, bearer)
+	// Share refreshes for the same credential without sharing identity checks across sessions.
+	key := sha256.Sum256([]byte(bearer))
+	player, err, _ := s.playerSync.Do(string(key[:]), func() (any, error) {
+		details, err := s.fetchUserFromMainAPI(ctx, bearer)
+		if err != nil {
+			return nil, err
+		}
+		if details.UserID != userID {
+			return nil, errUnauthorized("Account session does not match")
+		}
+		return s.upsertPlayer(ctx, details)
+	})
 	if err != nil {
 		return nil, err
 	}
-	player, err := s.upsertPlayer(ctx, details)
-	if err != nil {
-		return nil, err
-	}
-	player.UserID = claims.Sub
-	return player, nil
+	return player.(*Player), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -652,20 +687,20 @@ func findPlayerAny(ctx context.Context, db *gorm.DB, identifier string) (map[str
 		return nil, nil
 	}
 	uidCandidate := strings.TrimPrefix(identifier, "maxpx_")
-	uidExtra := ""
-	if uidCandidate != identifier {
-		uidExtra = uidCandidate
-	}
-	const q = `
+	const indexed = `
 		SELECT row_to_json(p) AS row FROM players p
 		WHERE p.external_id = ? OR p.user_id = ? OR p.gamer_uid = ?
-		   OR p.display_name = ?
-		   OR (? <> '' AND p.name = ?)
-		   OR (? <> '' AND p.gamer_uid = ?)
+		   OR p.display_name = ? OR p.gamer_uid = ?
+		ORDER BY CASE WHEN p.gamer_uid = ? THEN 0 WHEN p.external_id = ? THEN 1 WHEN p.user_id = ? THEN 2 ELSE 3 END, p.id
 		LIMIT 1
 	`
 	trimmed := strings.TrimSpace(identifier)
-	return queryRowJSON(ctx, db, q, identifier, identifier, identifier, identifier, trimmed, trimmed, uidExtra, uidExtra)
+	row, err := queryRowJSON(ctx, db, indexed, trimmed, trimmed, trimmed, trimmed, uidCandidate, trimmed, trimmed, trimmed)
+	if err != nil || row != nil {
+		return row, err
+	}
+	// Older provider payloads sometimes send a player name instead of a stable ID.
+	return queryRowJSON(ctx, db, "SELECT row_to_json(p) AS row FROM players p WHERE p.name = ? ORDER BY p.id LIMIT 1", trimmed)
 }
 
 func playerIDFrom(row map[string]any) string {
@@ -698,27 +733,32 @@ func adjustCoins(
 		return nil, nil
 	}
 
-	if reference != nil && *reference != "" {
-		var existingID int64
-		err := tx.WithContext(ctx).Raw("SELECT id FROM coin_transactions WHERE reference = ? LIMIT 1", *reference).Row().Scan(&existingID)
-		if err == nil && existingID > 0 {
-			slog.Info("Skipped coin txn: reference already in ledger", "txnType", txnType, "reference", *reference)
-			return nil, nil
-		}
+	var current int64
+	if err := tx.WithContext(ctx).Raw("SELECT coins FROM players WHERE id = ?::uuid FOR UPDATE", playerID).Row().Scan(&current); err != nil {
+		return nil, errDatabase(err.Error())
 	}
-
-	row, err := queryRowJSON(ctx, tx, "SELECT row_to_json(p) AS row FROM players p WHERE p.id = ?::uuid FOR UPDATE", playerID)
-	if err != nil {
-		return nil, err
-	}
-	current, _ := probeInt64(row, "coins")
-
-	if amount < 0 && current < -amount {
+	if amount < 0 && (current < 0 || amount < -current) {
 		slog.Warn("Skipped coin debit: insufficient balance", "txnType", txnType, "amount", amount, "playerId", playerID, "current", current)
 		return nil, nil
 	}
+	if amount > 0 && current > math.MaxInt64-amount {
+		return nil, errDatabase("Coin balance exceeds supported range")
+	}
+	balanceAfter := current + amount
+	const insertQ = `
+		INSERT INTO coin_transactions (player_id, txn_type, amount, balance_after,
+		                               game, match_id, reference, payload)
+		VALUES (?::uuid, ?, ?::bigint, ?::bigint, ?, ?, ?, ?::jsonb)
+		ON CONFLICT (reference) DO NOTHING
+	`
+	inserted := tx.WithContext(ctx).Exec(insertQ, playerID, txnType, amount, balanceAfter, game, matchID, reference, mustJSON(payload))
+	if inserted.Error != nil {
+		return nil, errDatabase(inserted.Error.Error())
+	}
+	if inserted.RowsAffected == 0 {
+		return nil, nil
+	}
 
-	var balanceAfter int64
 	const updateQ = `
 		UPDATE players SET
 			coins                 = coins + ?::bigint,
@@ -733,17 +773,6 @@ func adjustCoins(
 		return nil, errDatabase("Coin update returned no row: " + err.Error())
 	}
 
-	const insertQ = `
-		INSERT INTO coin_transactions (player_id, txn_type, amount, balance_after,
-		                               game, match_id, reference, payload)
-		VALUES (?::uuid, ?, ?::bigint, ?::bigint, ?, ?, ?, ?::jsonb)
-		ON CONFLICT (reference) DO NOTHING
-	`
-	if err := tx.WithContext(ctx).Exec(insertQ, playerID, txnType, amount, balanceAfter, game, matchID, reference, mustJSON(payload)).Error; err != nil {
-		return nil, errDatabase(err.Error())
-	}
-
-	slog.Info("Coins adjusted", "txnType", txnType, "amount", amount, "playerId", playerID, "balanceAfter", balanceAfter)
 	return &balanceAfter, nil
 }
 
@@ -1254,48 +1283,26 @@ func (s *Service) archiveMatch(ctx context.Context, event string, payload map[st
 // ---------------------------------------------------------------------------
 
 func (s *Service) PlayerSnapshot(ctx context.Context, player *Player) (map[string]any, error) {
-	row, err := queryRowJSON(ctx, s.DB, "SELECT row_to_json(p) AS row FROM players p WHERE p.user_id = ?", player.UserID)
+	const query = `
+		SELECT jsonb_build_object(
+			'player', to_jsonb(p),
+			'gameStats', COALESCE((SELECT jsonb_agg(to_jsonb(gs))
+				FROM game_stats gs WHERE gs.player_id = p.id), '[]'::jsonb),
+			'recentSessions', COALESCE((SELECT jsonb_agg(to_jsonb(s) - 'payload' ORDER BY s.played_at DESC, s.id DESC)
+				FROM (SELECT * FROM game_sessions WHERE player_id = p.id ORDER BY played_at DESC, id DESC LIMIT 20) s), '[]'::jsonb),
+			'recentTransactions', COALESCE((SELECT jsonb_agg(to_jsonb(t) - 'payload' ORDER BY t.created_at DESC, t.id DESC)
+				FROM (SELECT * FROM coin_transactions WHERE player_id = p.id ORDER BY created_at DESC, id DESC LIMIT 15) t), '[]'::jsonb),
+			'recentRecharges', COALESCE((SELECT jsonb_agg(to_jsonb(r) - 'payload' ORDER BY r.created_at DESC, r.id DESC)
+				FROM (SELECT * FROM recharges WHERE player_id = p.id ORDER BY created_at DESC, id DESC LIMIT 15) r), '[]'::jsonb)
+		) AS row
+		FROM players p WHERE p.id = ?::uuid`
+	snapshot, err := queryRowJSON(ctx, s.DB, query, player.ID)
 	if err != nil {
 		return nil, err
 	}
-	if row == nil {
+	row, ok := snapshot["player"].(map[string]any)
+	if !ok {
 		return nil, errNotFound("Gamer record not found")
-	}
-	playerID := playerIDFrom(row)
-	if playerID == "" {
-		return nil, errInternal("Gamer record missing id")
-	}
-
-	stats, err := queryRawJSON(ctx, s.DB, `SELECT COALESCE(json_agg(row_to_json(gs)), '[]'::json) AS row FROM game_stats gs WHERE gs.player_id = ?::uuid`, playerID)
-	if err != nil {
-		return nil, err
-	}
-	if stats == nil {
-		stats = []any{}
-	}
-
-	sessions, err := queryRawJSON(ctx, s.DB, `SELECT COALESCE(json_agg(row_to_json(s)), '[]'::json) AS row FROM (SELECT * FROM game_sessions WHERE player_id = ?::uuid ORDER BY played_at DESC LIMIT 20) s`, playerID)
-	if err != nil {
-		return nil, err
-	}
-	if sessions == nil {
-		sessions = []any{}
-	}
-
-	txns, err := queryRawJSON(ctx, s.DB, `SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json) AS row FROM (SELECT * FROM coin_transactions WHERE player_id = ?::uuid ORDER BY created_at DESC LIMIT 15) t`, playerID)
-	if err != nil {
-		return nil, err
-	}
-	if txns == nil {
-		txns = []any{}
-	}
-
-	recharges, err := queryRawJSON(ctx, s.DB, `SELECT COALESCE(json_agg(row_to_json(r)), '[]'::json) AS row FROM (SELECT * FROM recharges WHERE player_id = ?::uuid ORDER BY created_at DESC LIMIT 15) r`, playerID)
-	if err != nil {
-		return nil, err
-	}
-	if recharges == nil {
-		recharges = []any{}
 	}
 
 	return map[string]any{
@@ -1318,9 +1325,9 @@ func (s *Service) PlayerSnapshot(ctx context.Context, player *Player) (map[strin
 			"lastGame":            row["last_game"],
 			"lastPlayedAt":        row["last_played_at"],
 		},
-		"gameStats":          stats,
-		"recentSessions":     sessions,
-		"recentTransactions": txns,
-		"recentRecharges":    recharges,
+		"gameStats":          snapshot["gameStats"],
+		"recentSessions":     snapshot["recentSessions"],
+		"recentTransactions": snapshot["recentTransactions"],
+		"recentRecharges":    snapshot["recentRecharges"],
 	}, nil
 }

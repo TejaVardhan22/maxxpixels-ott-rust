@@ -1,19 +1,33 @@
 import { captureAdminException } from "./sentry";
 
-export const API_BASE = import.meta.env.VITE_API_URL || "/api/v1";
-export const TOKEN_KEY = "admin_token";
+export const API_BASE = (import.meta.env.VITE_API_URL || "/api/v1").replace(/^https?:\/\/[^/]+/i, "") || "/api/v1";
 export const USER_KEY = "admin_user";
 
-export function getToken(): string {
-  return localStorage.getItem(TOKEN_KEY) || "";
+if (typeof window !== "undefined" && localStorage.getItem("admin_token")) {
+  localStorage.removeItem("admin_token");
+  localStorage.removeItem(USER_KEY);
+}
+
+export function hasPortalSession(): boolean {
+  return Boolean(localStorage.getItem(USER_KEY));
 }
 
 export function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  const token = getToken();
-  return {
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...extra,
-  };
+  return extra;
+}
+
+export async function clearPortalSession(): Promise<void> {
+  localStorage.removeItem(USER_KEY);
+  await fetch(`${API_BASE}/auth/portal/logout`, { method: "POST" }).catch(() => {});
+}
+
+let portalRefresh: Promise<boolean> | undefined;
+
+function refreshPortalSession(): Promise<boolean> {
+  const request = () => fetch(`${API_BASE}/auth/portal/refresh`, { method: "POST" }).then((res) => res.ok);
+  return portalRefresh ??= Promise.resolve(navigator.locks
+    ? navigator.locks.request("maxxpixels-portal-refresh", request)
+    : request()).catch(() => false).finally(() => { portalRefresh = undefined; });
 }
 
 function resolveUrl(path: string): string {
@@ -112,7 +126,8 @@ function sanitizePortalError(raw: string, status?: number, referenceId?: string)
 
 export async function apiRequest<T = any>(
   path: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  allowRefresh = true,
 ): Promise<T> {
   const isForm = options.body instanceof FormData;
   const headers: Record<string, string> = {
@@ -128,9 +143,12 @@ export async function apiRequest<T = any>(
     const rawNetMsg = err instanceof Error ? err.message : "Network error";
     throw new Error(sanitizePortalError(rawNetMsg));
   }
-  if (res.status === 401) {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
+  if (res.status === 401 && path !== "/auth/portal-login") {
+    const sameOrigin = new URL(resolveUrl(path), window.location.origin).origin === window.location.origin;
+    if (allowRefresh && sameOrigin && hasPortalSession() && await refreshPortalSession()) {
+      return apiRequest<T>(path, options, false);
+    }
+    void clearPortalSession();
     const isProducerRoute =
       window.location.pathname.startsWith("/producer") &&
       !window.location.hostname.toLowerCase().startsWith("producer.");

@@ -2,9 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 
-export const DEFAULT_RECAPTCHA_SITE_KEY =
-  process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY ||
-  '6Le3Di8uAAAAACkUTTU7cl19KOTyzt2zDzq0-VRS';
+const DEFAULT_RECAPTCHA_SITE_KEY = process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY;
 
 declare global {
   interface Window {
@@ -87,7 +85,7 @@ export default function RecaptchaBox({
   const widgetIdRef = useRef<number | null>(null);
   const onVerifyRef = useRef(onVerify);
   const reactId = useId();
-  const [fallbackMode, setFallbackMode] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
 
   useEffect(() => {
     onVerifyRef.current = onVerify;
@@ -95,7 +93,7 @@ export default function RecaptchaBox({
 
   useEffect(() => {
     if (!siteKey) {
-      onVerifyRef.current('unconfigured');
+      onVerifyRef.current(null);
       return;
     }
 
@@ -103,7 +101,8 @@ export default function RecaptchaBox({
 
     loadRecaptchaScript()
       .then(() => {
-        if (cancelled || !containerRef.current || !window.grecaptcha) return;
+        if (cancelled || !containerRef.current) return;
+        if (!window.grecaptcha) throw new Error('Verification unavailable');
         window.grecaptcha.ready(() => {
           if (cancelled || !containerRef.current || !window.grecaptcha) return;
           if (widgetIdRef.current !== null) return;
@@ -120,22 +119,21 @@ export default function RecaptchaBox({
                 onVerifyRef.current(null);
               },
               'error-callback': () => {
-                // If site key is v3/invisible or domain not yet whitelisted in localhost dev
-                setFallbackMode(true);
-                onVerifyRef.current('recaptcha-fallback');
+                setUnavailable(true);
+                onVerifyRef.current(null);
               },
             });
             widgetIdRef.current = id;
           } catch {
-            setFallbackMode(true);
-            onVerifyRef.current('recaptcha-fallback');
+            setUnavailable(true);
+            onVerifyRef.current(null);
           }
         });
       })
       .catch(() => {
         if (!cancelled) {
-          setFallbackMode(true);
-          onVerifyRef.current('recaptcha-fallback');
+          setUnavailable(true);
+          onVerifyRef.current(null);
         }
       });
 
@@ -155,7 +153,9 @@ export default function RecaptchaBox({
     }
   }, [resetSignal]);
 
-  if (!siteKey || fallbackMode) return null;
+  if (!siteKey || unavailable) {
+    return <p role="alert" className="text-center text-sm text-zinc-300">Verification is unavailable. Reload the page to try again.</p>;
+  }
 
   return (
     <div className="flex flex-col items-center justify-center pt-1">

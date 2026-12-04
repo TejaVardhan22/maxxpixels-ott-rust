@@ -86,8 +86,9 @@ export const SystemHealthPage: React.FC = () => {
   const triggerBackup = async () => {
     setExporting(true);
     try {
-      await apiPost("/admin/backup/export");
-      message.success("Database backup exported");
+      const backup = await apiPost<{ status?: string }>("/admin/backup/export");
+      if (backup.status === "local_only") message.warning("Encrypted backup saved locally. Bunny upload failed.");
+      else message.success("Encrypted database backup exported");
       loadAll();
     } catch (e: any) {
       message.error(e.message || "Backup export failed");
@@ -95,6 +96,8 @@ export const SystemHealthPage: React.FC = () => {
       setExporting(false);
     }
   };
+
+  const backupDownloadURL = (filename: string) => `${API_BASE}/admin/backup/download/${encodeURIComponent(filename)}`;
 
   const deleteBackup = async (filename: string) => {
     try {
@@ -350,7 +353,10 @@ export const SystemHealthPage: React.FC = () => {
                       title: "Size",
                       dataIndex: "size",
                       width: 120,
-                      render: (v) => (v ? `${(v / 1024).toFixed(1)} KB` : "-"),
+                      render: (v, row) => {
+                        const size = v || row.sizeBytes || row.size_bytes;
+                        return size ? `${(size / 1024).toFixed(1)} KB` : "-";
+                      },
                     },
                     {
                       title: "Created",
@@ -366,19 +372,24 @@ export const SystemHealthPage: React.FC = () => {
                       width: 160,
                       render: (_: any, r: any) => {
                         const fn = r.filename || r.name;
+                        const encrypted = fn?.endsWith(".dump.age");
+                        if (!fn) return null;
                         return (
                           <Space>
                             <Button
                               size="small"
                               icon={<CloudDownloadOutlined />}
-                              href={`${API_BASE}/admin/backup/download/${encodeURIComponent(fn)}`}
-                              target="_blank"
+                              href={backupDownloadURL(fn)}
                             >
                               Download
                             </Button>
-                            <Popconfirm title="Delete backup?" onConfirm={() => deleteBackup(fn)}>
-                              <Button size="small" danger icon={<DeleteOutlined />} />
-                            </Popconfirm>
+                            {encrypted ? (
+                              <Button size="small" href={backupDownloadURL(`${fn}.json`)}>Manifest</Button>
+                            ) : (
+                              <Popconfirm title="Delete backup?" onConfirm={() => deleteBackup(fn)}>
+                                <Button size="small" danger icon={<DeleteOutlined />} />
+                              </Popconfirm>
+                            )}
                           </Space>
                         );
                       },

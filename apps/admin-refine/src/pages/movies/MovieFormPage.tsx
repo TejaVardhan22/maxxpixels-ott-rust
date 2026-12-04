@@ -34,7 +34,7 @@ import {
   CheckCircleOutlined,
   UserAddOutlined,
 } from "@ant-design/icons";
-import { apiGet, apiPost, apiPut, apiUpload, extractArray } from "../../providers/api";
+import { apiGet, apiPost, apiPut, apiUpload, authHeaders, extractArray } from "../../providers/api";
 import { MediaUpload } from "../../components/MediaUpload";
 import { CalendarDatePicker, CalendarDateTimePicker, TimerPicker } from "../../components/DateTimePickers";
 
@@ -539,7 +539,7 @@ export const MovieFormPage: React.FC = () => {
 
   const connectGoogleDrive = async () => {
     try {
-      const res = await fetch("/api/gdrive/auth-url");
+      const res = await fetch("/api/gdrive/auth-url", { headers: authHeaders() });
       const json = await res.json();
       const authUrl = json?.authUrl || json?.url;
       if (authUrl) {
@@ -560,7 +560,7 @@ export const MovieFormPage: React.FC = () => {
     try {
       const qs = new URLSearchParams({ scope, media: "video" });
       if (gdriveSearch.trim()) qs.set("q", gdriveSearch.trim());
-      const res = await fetch(`/api/gdrive/files?${qs.toString()}`);
+      const res = await fetch(`/api/gdrive/files?${qs.toString()}`, { headers: authHeaders() });
       const json = await res.json();
       setGdriveConnected(Boolean(json?.connected ?? true));
       setGdriveFiles(Array.isArray(json?.files) ? json.files : []);
@@ -582,7 +582,7 @@ export const MovieFormPage: React.FC = () => {
     try {
       const res = await fetch("/api/stream-gdrive", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           gdrive_url: urlOrId.trim(),
           title: overrideTitle || form.getFieldValue("title") || "MaxxPixels Video",
@@ -601,7 +601,7 @@ export const MovieFormPage: React.FC = () => {
       if (jobId) {
         const poll = setInterval(async () => {
           try {
-            const jRes = await fetch(`/api/jobs/${jobId}`);
+            const jRes = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { headers: authHeaders() });
             const jData = await jRes.json();
             if (typeof jData?.progress === "number") setGdriveProgress(jData.progress);
             if (jData?.status) setGdriveStatus(jData.message || jData.status);

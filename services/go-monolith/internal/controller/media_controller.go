@@ -67,19 +67,16 @@ func (c *MediaController) StreamGDrive(w http.ResponseWriter, r *http.Request) {
 	}
 	jobID := fmt.Sprintf("job_%d", time.Now().UnixNano())
 	sp := c.streamPipeline
-	if c.async != nil {
-		c.async.GoWithTimeout("media.stream_gdrive", 2*time.Hour, func(ctx context.Context) {
-			_, _ = sp.StreamGDriveToBunny(ctx, jobID, gdriveURL, req.Title, bearerToken, nil)
-		})
-	} else {
-		go func() {
-			_, _ = sp.StreamGDriveToBunny(context.Background(), jobID, gdriveURL, req.Title, bearerToken, nil)
-		}()
+	if !c.async.GoWithTimeout("media.stream_gdrive", 2*time.Hour, func(ctx context.Context) {
+		_, _ = sp.StreamGDriveToBunny(ctx, jobID, gdriveURL, req.Title, bearerToken, nil)
+	}) {
+		WriteErrorJSON(w, http.StatusServiceUnavailable, "Media queue is busy. Try again shortly.")
+		return
 	}
 	WriteStatusJSON(w, http.StatusAccepted, map[string]interface{}{
 		"jobId":   jobID,
 		"status":  "ACCEPTED",
-		"message": "Goroutine pipeline spawned. Stream running asynchronously.",
+		"message": "Stream job queued.",
 	})
 }
 
@@ -184,12 +181,30 @@ func NewGamesProxyHandler() http.Handler {
 		gamesBase = "http://games:8090"
 	}
 	gamesTarget, err := url.Parse(gamesBase)
-	if err != nil {
+	if err != nil || gamesTarget.Host == "" || (gamesTarget.Scheme != "http" && gamesTarget.Scheme != "https") {
 		return nil
 	}
 	gamesProxy := httputil.NewSingleHostReverseProxy(gamesTarget)
-	gamesProxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, e error) {
-		WriteStatusJSON(w, http.StatusBadGateway, map[string]interface{}{"error": "games service unavailable", "detail": e.Error()})
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = 8
+	transport.MaxConnsPerHost = 8
+	transport.ResponseHeaderTimeout = 12 * time.Second
+	gamesProxy.Transport = transport
+	gamesProxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
+		WriteStatusJSON(w, http.StatusBadGateway, map[string]interface{}{"error": "games service unavailable"})
 	}
-	return gamesProxy
+	capacity := make(chan struct{}, 8)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case capacity <- struct{}{}:
+			defer func() { <-capacity }()
+		default:
+			w.Header().Set("Retry-After", "2")
+			WriteStatusJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"error": "games service is busy"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 14*time.Second)
+		defer cancel()
+		gamesProxy.ServeHTTP(w, r.WithContext(ctx))
+	})
 }

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Button, Input, Space, Modal, Segmented, List, Tag, message, Spin, Image } from "antd";
 import { UploadOutlined, CloudOutlined, LinkOutlined, SearchOutlined } from "@ant-design/icons";
-import { apiUpload, getToken } from "../providers/api";
+import { apiUpload, authHeaders } from "../providers/api";
 
 interface MediaUploadProps {
   value?: string;
@@ -33,7 +33,8 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
     setDriveLoading(true);
     try {
       const res = await fetch(
-        `/api/gdrive/files?scope=${encodeURIComponent(nextScope)}&type=${type}&q=${encodeURIComponent(nextQ)}`
+        `/api/gdrive/files?scope=${encodeURIComponent(nextScope)}&type=${type}&q=${encodeURIComponent(nextQ)}`,
+        { headers: authHeaders() }
       );
       const data = await res.json();
       setDriveConnected(Boolean(data?.connected !== false && !data?.error));
@@ -51,7 +52,7 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
 
   const handleConnectDrive = async () => {
     try {
-      const res = await fetch("/api/gdrive/auth-url");
+      const res = await fetch("/api/gdrive/auth-url", { headers: authHeaders() });
       const data = await res.json();
       if (data?.authUrl) {
         window.open(data.authUrl, "_blank", "width=600,height=700");
@@ -89,10 +90,7 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
       if (type === "image") {
         const res = await fetch("/api/gdrive/import-image", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${getToken()}`,
-          },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ fileId: file.id, fileName: file.name, folder }),
         });
         const data = await res.json();
@@ -107,10 +105,7 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
       } else {
         const res = await fetch("/api/stream-gdrive", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${getToken()}`,
-          },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ fileId: file.id, title: file.name }),
         });
         const data = await res.json();
@@ -126,7 +121,7 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
           for (let i = 0; i < 120; i++) {
             await new Promise((r) => setTimeout(r, 3000));
             try {
-              const jRes = await fetch(`/api/jobs/${jobId}`);
+              const jRes = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { headers: authHeaders() });
               const jData = await jRes.json();
               const hls = jData?.hlsUrl || jData?.hls_url || jData?.videoMetadata?.hlsUrl || jData?.videoMetadata?.HLSURL;
               const status = String(jData?.status || "").toLowerCase();

@@ -24,6 +24,24 @@ func NewSettingsDomainService(repo repositories.SettingsAdminRepository, redis *
 	return &SettingsDomainService{repo: repo, redis: redis, async: asyncDispatcher}
 }
 
+var publicSettingKeys = map[string]bool{
+	"appname": true, "app_name": true, "appshortname": true, "app_short_name": true,
+	"platformname": true, "platform_name": true, "companyname": true, "company_name": true,
+	"logourl": true, "logo_url": true, "darklogourl": true, "dark_logo_url": true,
+	"app_logo_url": true, "app_logo": true, "faviconurl": true, "favicon_url": true,
+	"seotitle": true, "seo_title": true, "seodescription": true, "seo_description": true,
+	"appdescription": true, "app_description": true, "app_desripation": true,
+	"supportemail": true, "support_email": true, "supportphone": true, "support_phone": true,
+	"websiteurl": true, "website_url": true, "androidappurl": true, "android_app_url": true,
+	"playstoreurl": true, "play_store_url": true, "iosappurl": true, "ios_app_url": true,
+	"maintenancemode": true, "maintenance_mode": true, "maintenance_mode_enabled": true,
+	"maintenancemessage": true, "maintenance_message": true,
+	"admob_enabled": true, "admob_test_mode": true, "admob_banner_id": true,
+	"admob_interstitial_id": true, "admob_rewarded_id": true, "meta_enabled": true,
+	"inmobi_enabled": true, "ad_mediation_mode": true, "ad_network_priority": true,
+	"mobile_sentry_dsn": true, "sentry_mobile_dsn": true,
+}
+
 // GetPublicSettings returns non-secret system settings with admob_enabled defaulted safely.
 func (s *SettingsDomainService) GetPublicSettings(ctx context.Context) map[string]interface{} {
 	rows, _ := s.repo.ListPublicSettingsRaw(ctx)
@@ -31,18 +49,10 @@ func (s *SettingsDomainService) GetPublicSettings(ctx context.Context) map[strin
 	for _, row := range rows {
 		k, _ := repository.FirstNonNil(row["k"], row["setting_key"], row["key"]).(string)
 		k = strings.TrimSpace(k)
-		if k == "" {
+		if !publicSettingKeys[strings.ToLower(k)] {
 			continue
 		}
-		kl := strings.ToLower(k)
-		if isSecret, _ := row["is_secret"].(bool); isSecret {
-			if isPublic, _ := row["is_public"].(bool); !isPublic {
-				continue
-			}
-		}
-		if strings.Contains(kl, "secret") || strings.Contains(kl, "password") || strings.Contains(kl, "api_key") ||
-			strings.Contains(kl, "apikey") || strings.Contains(kl, "auth_key") || strings.Contains(kl, "authkey") ||
-			strings.Contains(kl, "private_key") || strings.Contains(kl, "smtp_pass") || strings.Contains(kl, "access_key") {
+		if secret, _ := row["is_secret"].(bool); secret {
 			continue
 		}
 		v := repository.FirstNonNil(row["v"], row["setting_value"], row["value"])

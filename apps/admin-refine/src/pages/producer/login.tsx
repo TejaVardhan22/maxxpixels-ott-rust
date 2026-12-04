@@ -1,10 +1,11 @@
 'use client';
+import { usePortalAuthenticator } from "../../components/PortalAuthenticator";
 
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { Button, Card, Input, Typography, message } from "antd"
-import { apiGet, apiPost, TOKEN_KEY, USER_KEY } from "../../providers/api";
-import { registerPortalDevice } from "../../utils/deviceInfo";
+import { apiGet, apiPost, clearPortalSession, USER_KEY } from "../../providers/api";
+import { getPortalDeviceId, registerPortalDevice } from "../../utils/deviceInfo";
 
 const { Title, Text } = Typography;
 
@@ -16,6 +17,7 @@ export const ProducerLoginPage: React.FC = () => {
   const [brandLogo, setBrandLogo] = useState<string>("");
   const [brandName, setBrandName] = useState<string>("Producer Studio");
   const [logoFailed, setLogoFailed] = useState(false);
+  const authenticator = usePortalAuthenticator();
 
   useEffect(() => {
     apiGet<any>("/settings/public")
@@ -37,9 +39,9 @@ export const ProducerLoginPage: React.FC = () => {
     }
     setLoading(true);
     try {
-      const data = await apiPost<any>("/auth/login", { email, password });
-      const token = data?.accessToken || data?.token;
-      if (!token) {
+      const data = await apiPost<any>("/auth/portal-login", { email, password, deviceId: getPortalDeviceId(), platform: "WEB", portal: "producer", ...authenticator.challenge });
+      if (authenticator.advance(data)) return;
+      if (data?.portalSession !== true) {
         throw new Error("Invalid login response from server");
       }
       const rawRoles = Array.isArray(data?.user?.roles)
@@ -50,11 +52,9 @@ export const ProducerLoginPage: React.FC = () => {
       const roles = rawRoles.map((r: any) => String(r).toUpperCase());
       const allowedRoles = ["PRODUCER", "ROLE_PRODUCER", "ADMIN", "ROLE_ADMIN", "SUPER_ADMIN", "ROLE_SUPER_ADMIN"];
       if (roles.length > 0 && !roles.some((r: string) => allowedRoles.includes(r))) {
-        localStorage.removeItem(TOKEN_KEY);
-        localStorage.removeItem(USER_KEY);
+        await clearPortalSession();
         throw new Error("This account does not have Producer Portal access");
       }
-      localStorage.setItem(TOKEN_KEY, token);
       if (data?.user) {
         localStorage.setItem(USER_KEY, JSON.stringify(data.user));
       } else {
@@ -142,6 +142,7 @@ export const ProducerLoginPage: React.FC = () => {
               onChange={(e) => setEmail(e.target.value)}
               size="large"
               autoComplete="email"
+              disabled={authenticator.active}
             />
           </div>
 
@@ -151,15 +152,18 @@ export const ProducerLoginPage: React.FC = () => {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               size="large"
+              disabled={authenticator.active}
             />
           </div>
 
+          {authenticator.field}
           <Button
             type="primary"
             htmlType="submit"
             block
             size="large"
             loading={loading}
+            disabled={!authenticator.ready}
             style={{
               height: 44,
               fontWeight: 700,
@@ -167,7 +171,7 @@ export const ProducerLoginPage: React.FC = () => {
               border: "none",
             }}
           >
-            Sign in
+            {authenticator.active ? "Verify and sign in" : "Sign in"}
           </Button>
         </form>
       </Card>

@@ -112,7 +112,14 @@ export class GamesService {
   /** Full gamer record for the signed-in user (mirrored in the games DB). */
   static async getGamer(): Promise<GamerRecord> {
     const res = await ApiClient.getApi('games/playforfun/me');
-    return unwrap(res) ?? {};
+    const snapshot = unwrap(res) as (GamerRecord & {
+      player?: GamerRecord;
+      gameStats?: GamerRecord['stats'];
+    }) | null | undefined;
+    if (!snapshot?.player) return snapshot ?? {};
+
+    const { player, gameStats, ...record } = snapshot;
+    return { ...record, ...player, stats: gameStats ?? record.stats };
   }
 
   /** Coin recharge catalog. Response: { success, data: { currency, keyId, packs: [...] } } */

@@ -671,8 +671,8 @@ type Profile struct {
 	IsKidsProfile       *bool     `gorm:"column:is_kids_profile" json:"isKidsProfile,omitempty"`
 	KidsProfile         *bool     `gorm:"column:kids_profile" json:"kidsProfile,omitempty"`
 	IsDefault           *bool     `gorm:"column:is_default" json:"isDefault,omitempty"`
-	PinHash             *string   `gorm:"column:pin_hash" json:"pinHash,omitempty"`
-	PinCodeHash         *string   `gorm:"column:pin_code_hash" json:"pinCodeHash,omitempty"`
+	PinHash             *string   `gorm:"column:pin_hash" json:"-"`
+	PinCodeHash         *string   `gorm:"column:pin_code_hash" json:"-"`
 	PreferredLanguage   *string   `gorm:"column:preferred_language" json:"preferredLanguage,omitempty"`
 	PreferredLanguages  *string   `gorm:"column:preferred_languages" json:"preferredLanguages,omitempty"`
 	MaturityLevel       *string   `gorm:"column:maturity_level" json:"maturityLevel,omitempty"`
@@ -688,6 +688,7 @@ type RefreshToken struct {
 	UserId    int64     `gorm:"column:user_id" json:"userId,omitempty"`
 	Token     string    `gorm:"column:token" json:"token,omitempty"`
 	TokenHash *string   `gorm:"column:token_hash" json:"tokenHash,omitempty"`
+	SessionID *string   `gorm:"column:session_id;uniqueIndex" json:"-"`
 	DeviceId  *string   `gorm:"column:device_id" json:"deviceId,omitempty"`
 	Revoked   *bool     `gorm:"column:revoked" json:"revoked,omitempty"`
 	ExpiresAt time.Time `gorm:"column:expires_at" json:"expiresAt,omitempty"`

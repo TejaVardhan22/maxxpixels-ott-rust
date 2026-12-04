@@ -3,7 +3,6 @@ package repository
 import (
 	"context"
 	"fmt"
-	"log"
 	"math"
 	"strconv"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type commerceGormRepo struct {
@@ -110,7 +110,7 @@ func (r *commerceGormRepo) GetActiveTVODProductByContent(ctx context.Context, co
 func (r *commerceGormRepo) CreateContentPurchase(ctx context.Context, row map[string]interface{}) (int64, error) {
 	clean := r.schema.FilterColumns("content_purchases", row)
 	if len(clean) == 0 {
-		clean = row
+		return 0, fmt.Errorf("table columns unavailable")
 	}
 	if err := r.db.WithContext(ctx).Table("content_purchases").Create(clean).Error; err != nil {
 		return 0, err
@@ -186,11 +186,24 @@ func (r *commerceGormRepo) GetPaymentOrderByID(ctx context.Context, dbOrderID in
 	return NormalizeRow(ord), nil
 }
 
-func (r *commerceGormRepo) FulfillPaymentOrder(ctx context.Context, dbOrderID, userID int64, providerPaymentID, signature string, body map[string]interface{}) (map[string]interface{}, error) {
-	n, err := r.GetPaymentOrderByID(ctx, dbOrderID)
-	if err != nil {
+func (r *commerceGormRepo) FulfillPaymentOrder(ctx context.Context, dbOrderID, userID int64, providerPaymentID, signature string, _ map[string]interface{}) (map[string]interface{}, error) {
+	var result map[string]interface{}
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		txn := commerceGormRepo{db: tx, schema: r.schema}
+		result, err = txn.fulfillPaymentOrder(ctx, dbOrderID, userID, providerPaymentID, signature)
+		return err
+	})
+	return result, err
+}
+
+func (r *commerceGormRepo) fulfillPaymentOrder(ctx context.Context, dbOrderID, userID int64, providerPaymentID, signature string) (map[string]interface{}, error) {
+	var order map[string]interface{}
+	if err := r.db.WithContext(ctx).Table("payment_orders").Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ? AND user_id = ?", dbOrderID, userID).Take(&order).Error; err != nil {
 		return nil, err
 	}
+	n := NormalizeRow(order)
 	if strings.ToUpper(fmt.Sprintf("%v", n["status"])) == "PAID" {
 		return map[string]interface{}{"verified": true, "idempotent": true, "status": "SUCCESS", "orderId": dbOrderID}, nil
 	}
@@ -221,10 +234,21 @@ func (r *commerceGormRepo) FulfillPaymentOrder(ctx context.Context, dbOrderID, u
 	planID := ToInt64(n["planId"])
 	contentID := ToInt64(n["contentId"])
 
-	r.db.WithContext(ctx).Table("payment_orders").Where("id=?", dbOrderID).Updates(map[string]interface{}{"status": "PAID", "provider_order_id": providerOrderID, "updated_at": now})
-	couponCode := strings.ToUpper(strings.TrimSpace(fmt.Sprintf("%v", FirstNonNil(n["couponCode"], n["coupon_code"]))))
-	if couponCode != "" && couponCode != "<NIL>" {
-		r.db.WithContext(ctx).Exec("UPDATE coupons SET used_count = COALESCE(used_count,0)+1 WHERE UPPER(code)=?", couponCode)
+	isSub := orderType == "SUBSCRIPTION" && planID > 0
+	isRental := orderType == "TVOD" && contentID > 0
+	if !isSub && !isRental {
+		return nil, fmt.Errorf("payment order has no valid purchase target")
+	}
+	if err := r.db.WithContext(ctx).Table("users").Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("id").Where("id = ?", userID).Take(&map[string]interface{}{}).Error; err != nil {
+		return nil, err
+	}
+
+	couponCode, _ := n["couponCode"].(string)
+	if couponCode != "" {
+		if err := r.redeemPaymentCoupon(ctx, couponCode, userID, planID, ToFloat64Any(n["originalAmount"]), now); err != nil {
+			return nil, err
+		}
 	}
 
 	taxVal := math.Round((finalAmount*18.0/118.0)*100) / 100
@@ -234,51 +258,55 @@ func (r *commerceGormRepo) FulfillPaymentOrder(ctx context.Context, dbOrderID, u
 		"provider_signature": NilIfEmpty(signature), "payment_method": "ONLINE", "amount": finalAmount, "tax_amount": taxVal,
 		"currency": currency, "status": "SUCCESS", "created_at": now, "paid_at": now,
 	}
-	r.db.WithContext(ctx).Table("payments").Create(&payRow)
 	var paymentID int64
-	r.db.WithContext(ctx).Table("payments").Select("id").Where("provider_payment_id=?", providerPaymentID).Order("id DESC").Limit(1).Scan(&paymentID)
+	if err := r.db.WithContext(ctx).Table("payments").Select("id").Where("provider_payment_id = ?", providerPaymentID).Limit(1).Scan(&paymentID).Error; err != nil {
+		return nil, err
+	}
+	if paymentID > 0 {
+		if err := r.db.WithContext(ctx).Table("payments").Where("id = ? AND (payment_order_id IS NULL OR payment_order_id = ?)", paymentID, dbOrderID).
+			Updates(payRow); err.Error != nil || err.RowsAffected != 1 {
+			return nil, fmt.Errorf("could not reconcile payment with its local order")
+		}
+	} else {
+		if err := r.db.WithContext(ctx).Table("payments").Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}}}).Create(&payRow).Error; err != nil {
+			return nil, err
+		}
+		paymentID = ToInt64(payRow["id"])
+		if paymentID <= 0 {
+			return nil, fmt.Errorf("payment could not be recorded")
+		}
+	}
 
 	var subResult map[string]interface{}
 	var purchaseResult map[string]interface{}
-	isSub := orderType == "SUBSCRIPTION" || (contentID == 0 && planID > 0)
 	if isSub {
-		if planID <= 0 {
-			planID = ToInt64(body["planId"])
-			if planID == 0 {
-				planID = ToInt64(body["plan_id"])
-			}
-			if planID == 0 {
-				planID = ToInt64(body["package_id"])
-			}
+		var plan struct {
+			DurationDays      int
+			IsAutopayEligible bool
 		}
-		if planID > 0 {
-			var plan struct {
-				DurationDays      int
-				IsAutopayEligible bool
-			}
-			r.db.WithContext(ctx).Table("plans").Select("COALESCE(duration_days,30) as duration_days, COALESCE(is_autopay_eligible,false) as is_autopay_eligible").Where("id=?", planID).Scan(&plan)
-			if plan.DurationDays <= 0 {
-				plan.DurationDays = 30
-			}
-			endDate := now.Add(time.Duration(plan.DurationDays) * 24 * time.Hour)
-			r.db.WithContext(ctx).Table("subscriptions").Where("user_id=? AND UPPER(status)='ACTIVE'", userID).Updates(map[string]interface{}{"status": "SUPERSEDED", "updated_at": now})
-			subID := fmt.Sprintf("%v", FirstNonNil(body["subscription_id"], body["subscriptionId"], body["razorpay_subscription_id"]))
-			if subID == "<nil>" {
-				subID = ""
-			}
-			isAutopay := subID != "" || plan.IsAutopayEligible
-			subRow := map[string]interface{}{
-				"user_id": userID, "plan_id": planID, "status": "ACTIVE",
-				"auto_renew": isAutopay, "created_at": now, "updated_at": now,
-			}
-			r.schema.SubWriteDates(subRow, now, endDate)
-			r.schema.SubWriteRzpID(subRow, subID)
-			if err := r.db.WithContext(ctx).Table("subscriptions").Create(&subRow).Error; err != nil {
-				log.Printf("[FULFILL] subscription create failed: %v", err)
-			}
-			subResult = subRow
+		if err := r.db.WithContext(ctx).Table("plans").Select("COALESCE(duration_days,30) as duration_days, COALESCE(is_autopay_eligible,false) as is_autopay_eligible").Where("id=?", planID).Take(&plan).Error; err != nil {
+			return nil, err
 		}
-	} else if orderType == "TVOD" && contentID > 0 {
+		if plan.DurationDays <= 0 {
+			plan.DurationDays = 30
+		}
+		endDate := now.Add(time.Duration(plan.DurationDays) * 24 * time.Hour)
+		if err := r.db.WithContext(ctx).Table("subscriptions").Where("user_id=? AND UPPER(status)='ACTIVE'", userID).Updates(map[string]interface{}{"status": "SUPERSEDED", "updated_at": now}).Error; err != nil {
+			return nil, err
+		}
+		subID, _ := n["subscriptionId"].(string)
+		isAutopay := subID != "" || plan.IsAutopayEligible
+		subRow := map[string]interface{}{
+			"user_id": userID, "plan_id": planID, "status": "ACTIVE",
+			"auto_renew": isAutopay, "created_at": now, "updated_at": now,
+		}
+		r.schema.SubWriteDates(subRow, now, endDate)
+		r.schema.SubWriteRzpID(subRow, subID)
+		if err := r.db.WithContext(ctx).Table("subscriptions").Create(&subRow).Error; err != nil {
+			return nil, err
+		}
+		subResult = subRow
+	} else {
 		tvodID, hours := r.GetActiveTVODProductByContent(ctx, contentID)
 		if hours <= 0 {
 			var cr struct{ ValidityHours int64 }
@@ -297,30 +325,47 @@ func (r *commerceGormRepo) FulfillPaymentOrder(ctx context.Context, dbOrderID, u
 		if tvodID > 0 {
 			purch["tvod_product_id"] = tvodID
 		}
-		r.db.WithContext(ctx).Table("content_purchases").Create(&purch)
+		if err := r.db.WithContext(ctx).Table("content_purchases").Create(&purch).Error; err != nil {
+			return nil, err
+		}
 		purchaseResult = purch
 	}
 
-	if userID > 0 {
-		var profCnt int64
-		r.db.WithContext(ctx).Table("profiles").Where("user_id = ?", userID).Count(&profCnt)
-		if profCnt == 0 {
-			var uName string
-			r.db.WithContext(ctx).Table("users").Select("COALESCE(NULLIF(full_name,''), email, 'Viewer')").Where("id = ?", userID).Scan(&uName)
-			if strings.TrimSpace(uName) == "" {
-				uName = "Viewer"
-			}
-			r.db.WithContext(ctx).Exec("INSERT INTO profiles(user_id,name,is_kids,is_default,created_at,updated_at) VALUES (?,?,false,true,?,?)", userID, uName, now, now)
+	var profCnt int64
+	if err := r.db.WithContext(ctx).Table("profiles").Where("user_id = ?", userID).Count(&profCnt).Error; err != nil {
+		return nil, err
+	}
+	if profCnt == 0 {
+		var uName string
+		if err := r.db.WithContext(ctx).Table("users").Select("COALESCE(NULLIF(full_name,''), email, 'Viewer')").Where("id = ?", userID).Scan(&uName).Error; err != nil {
+			return nil, err
 		}
-		var totalRoleCnt int64
-		r.db.WithContext(ctx).Raw("SELECT COUNT(*) FROM user_roles WHERE user_id = ?", userID).Scan(&totalRoleCnt)
-		if totalRoleCnt == 0 {
-			var roleID int64
-			r.db.WithContext(ctx).Raw("SELECT id FROM roles WHERE UPPER(name) IN ('ROLE_USER','USER') ORDER BY CASE WHEN UPPER(name)='ROLE_USER' THEN 0 ELSE 1 END LIMIT 1").Scan(&roleID)
-			if roleID > 0 {
-				r.db.WithContext(ctx).Exec("INSERT INTO user_roles(user_id,role_id) VALUES (?,?) ON CONFLICT DO NOTHING", userID, roleID)
+		if strings.TrimSpace(uName) == "" {
+			uName = "Viewer"
+		}
+		if err := r.db.WithContext(ctx).Exec("INSERT INTO profiles(user_id,name,is_kids,is_default,created_at,updated_at) VALUES (?,?,false,true,?,?)", userID, uName, now, now).Error; err != nil {
+			return nil, err
+		}
+	}
+	var totalRoleCnt int64
+	if err := r.db.WithContext(ctx).Raw("SELECT COUNT(*) FROM user_roles WHERE user_id = ?", userID).Scan(&totalRoleCnt).Error; err != nil {
+		return nil, err
+	}
+	if totalRoleCnt == 0 {
+		var roleID int64
+		if err := r.db.WithContext(ctx).Raw("SELECT id FROM roles WHERE UPPER(name) IN ('ROLE_USER','USER') ORDER BY CASE WHEN UPPER(name)='ROLE_USER' THEN 0 ELSE 1 END LIMIT 1").Scan(&roleID).Error; err != nil {
+			return nil, err
+		}
+		if roleID > 0 {
+			if err := r.db.WithContext(ctx).Exec("INSERT INTO user_roles(user_id,role_id) VALUES (?,?) ON CONFLICT DO NOTHING", userID, roleID).Error; err != nil {
+				return nil, err
 			}
 		}
+	}
+
+	if err := r.db.WithContext(ctx).Table("payment_orders").Where("id = ?", dbOrderID).
+		Updates(map[string]interface{}{"status": "PAID", "updated_at": now}).Error; err != nil {
+		return nil, err
 	}
 
 	return map[string]interface{}{
@@ -328,6 +373,34 @@ func (r *commerceGormRepo) FulfillPaymentOrder(ctx context.Context, dbOrderID, u
 		"subscription_active": subResult != nil, "subscription": subResult,
 		"purchase": purchaseResult, "paymentId": paymentID, "orderId": dbOrderID,
 	}, nil
+}
+
+func (r *commerceGormRepo) redeemPaymentCoupon(ctx context.Context, code string, userID, planID int64, baseAmount float64, now time.Time) error {
+	var row map[string]interface{}
+	if err := r.db.WithContext(ctx).Table("coupons").Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("UPPER(code) = ? AND COALESCE(is_active, TRUE)", strings.ToUpper(code)).Take(&row).Error; err != nil {
+		return err
+	}
+	limit, used := ToInt64(row["usage_limit"]), ToInt64(row["used_count"])
+	perUser := ToInt64(row["usage_per_user"])
+	if perUser <= 0 {
+		perUser = 1
+	}
+	var redemptions int64
+	if err := r.db.WithContext(ctx).Table("payment_orders").
+		Where("user_id = ? AND UPPER(coupon_code) = ? AND status = 'PAID'", userID, strings.ToUpper(code)).Count(&redemptions).Error; err != nil {
+		return err
+	}
+	applicablePlan := ToInt64(FirstNonNil(row["applicable_plan_id"], row["plan_id"]))
+	minimum := ToFloat64Any(FirstNonNil(row["min_order_amount"], row["minimum_amount"]))
+	validFrom, _ := row["valid_from"].(time.Time)
+	validUntil, _ := row["valid_until"].(time.Time)
+	if (limit > 0 && used >= limit) || redemptions >= perUser ||
+		(applicablePlan > 0 && applicablePlan != planID) || baseAmount < minimum ||
+		(!validFrom.IsZero() && now.Before(validFrom)) || (!validUntil.IsZero() && now.After(validUntil)) {
+		return fmt.Errorf("coupon is no longer eligible for redemption")
+	}
+	return r.db.WithContext(ctx).Table("coupons").Where("id = ?", row["id"]).Update("used_count", used+1).Error
 }
 
 func (r *commerceGormRepo) UserExists(ctx context.Context, userID int64) bool {
@@ -533,14 +606,18 @@ func (r *commerceGormRepo) EnsureWebhookEventsTable() {
 	_ = r.db.Exec(`UPDATE plans SET description = NULL WHERE LOWER(COALESCE(description, '')) LIKE '%updated from admin portal%'`).Error
 }
 
-func (r *commerceGormRepo) IsWebhookProcessedOrInsert(ctx context.Context, provider, eventID, eventType string) bool {
-	var exists int64
-	r.db.WithContext(ctx).Table("webhook_events").Where("provider=? AND event_id=?", provider, eventID).Count(&exists)
-	if exists > 0 {
-		return true
+func (r *commerceGormRepo) ClaimWebhookEvent(ctx context.Context, provider, eventID, eventType string) (bool, error) {
+	if r.db == nil {
+		return false, fmt.Errorf("database unavailable")
 	}
-	r.db.WithContext(ctx).Exec("INSERT INTO webhook_events(provider,event_id,event_type,payload,status,created_at) VALUES (?,?,?,?,?,NOW())", provider, eventID, eventType, "{}", "received")
-	return false
+	result := r.db.WithContext(ctx).Exec(`
+		INSERT INTO webhook_events(provider, event_id, event_type, payload, status, created_at)
+		VALUES (?, ?, ?, '{}', 'received', NOW())
+		ON CONFLICT (provider, event_id) WHERE event_id IS NOT NULL AND event_id <> ''
+		DO UPDATE SET status = 'received', error = NULL
+		WHERE webhook_events.status = 'failed'
+	`, provider, eventID, eventType)
+	return result.RowsAffected == 1, result.Error
 }
 
 func (r *commerceGormRepo) UpdateWebhookStatus(provider, eventID, status, errMsg string) {
@@ -549,28 +626,6 @@ func (r *commerceGormRepo) UpdateWebhookStatus(provider, eventID, status, errMsg
 	} else {
 		r.db.Exec("UPDATE webhook_events SET status=? WHERE provider=? AND event_id=?", status, provider, eventID)
 	}
-}
-
-func (r *commerceGormRepo) ensureActiveSubscription(ctx context.Context, userID, planID int64, rzpSubID string, now time.Time) error {
-	var plan struct{ DurationDays int }
-	r.db.WithContext(ctx).Table("plans").Select("COALESCE(duration_days,30) as duration_days").Where("id = ?", planID).Scan(&plan)
-	if plan.DurationDays <= 0 {
-		plan.DurationDays = 30
-	}
-	end := now.Add(time.Duration(plan.DurationDays) * 24 * time.Hour)
-	q := r.db.WithContext(ctx).Table("subscriptions").Where("user_id = ? AND plan_id = ? AND UPPER(COALESCE(status,'')) IN ('ACTIVE','AUTHENTICATED','PENDING')", userID, planID)
-	var sub struct{ ID int64 }
-	q.Select("id").Order("id DESC").Limit(1).Scan(&sub)
-	updates := map[string]interface{}{"status": "ACTIVE", "updated_at": now}
-	r.schema.SubWriteDates(updates, now, end)
-	r.schema.SubWriteRzpID(updates, rzpSubID)
-	if sub.ID > 0 {
-		return r.db.WithContext(ctx).Table("subscriptions").Where("id = ?", sub.ID).Updates(updates).Error
-	}
-	row := map[string]interface{}{"user_id": userID, "plan_id": planID, "status": "ACTIVE", "auto_renew": true, "created_at": now, "updated_at": now}
-	r.schema.SubWriteDates(row, now, end)
-	r.schema.SubWriteRzpID(row, rzpSubID)
-	return r.db.WithContext(ctx).Table("subscriptions").Create(&row).Error
 }
 
 func (r *commerceGormRepo) UpsertRazorpayPayment(ctx context.Context, payment, order map[string]interface{}, status string, now time.Time) (isNewCaptured bool, userID, planID int64, amount float64, currency, providerPaymentID string, err error) {
@@ -603,31 +658,38 @@ func (r *commerceGormRepo) UpsertRazorpayPayment(ctx context.Context, payment, o
 	if wallet, ok := payment["wallet"].(string); ok && wallet != "" && method == "WALLET" {
 		method = "WALLET " + strings.ToUpper(wallet)
 	}
-	notes, _ := payment["notes"].(map[string]interface{})
-	userID = Int64Val(notes, "user_id")
-	planID = Int64Val(notes, "plan_id")
-	subscriptionID := StrVal(notes, "subscription_id")
-
-	if providerOrderID != "" {
-		updates := map[string]interface{}{"status": status, "updated_at": now}
-		if providerPaymentID != "" {
-			updates["provider_order_id"] = providerOrderID
+	subscriptionID := StrVal(payment, "subscription_id")
+	if subscriptionID == "" && order != nil {
+		subscriptionID = StrVal(order, "subscription_id")
+	}
+	var localOrder map[string]interface{}
+	orderQuery := r.db.WithContext(ctx).Table("payment_orders").Where("UPPER(provider) = 'RAZORPAY'")
+	switch {
+	case providerOrderID != "" && subscriptionID != "":
+		orderQuery = orderQuery.Where("provider_order_id = ? OR order_id = ? OR subscription_id = ?", providerOrderID, providerOrderID, subscriptionID)
+	case providerOrderID != "":
+		orderQuery = orderQuery.Where("provider_order_id = ? OR order_id = ?", providerOrderID, providerOrderID)
+	case subscriptionID != "":
+		orderQuery = orderQuery.Where("subscription_id = ?", subscriptionID)
+	default:
+		return false, 0, 0, amount, currency, providerPaymentID, nil
+	}
+	if err := orderQuery.Take(&localOrder).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return false, 0, 0, amount, currency, providerPaymentID, nil
 		}
-		r.db.WithContext(ctx).Table("payment_orders").Where("provider_order_id = ? OR order_id = ?", providerOrderID, providerOrderID).Updates(updates)
-		var po struct {
-			UserID         int64
-			PlanID         int64
-			SubscriptionID string
+		return false, 0, 0, amount, currency, providerPaymentID, err
+	}
+	userID = ToInt64(localOrder["user_id"])
+	planID = ToInt64(localOrder["plan_id"])
+	if status == "CAPTURED" {
+		expected := max(100, int64(math.Round(ToFloat64Any(FirstNonNil(localOrder["final_amount"], localOrder["amount"]))*100)))
+		if providerPaymentID == "" || amountPaise != expected || !strings.EqualFold(currency, StrVal(localOrder, "currency")) {
+			return false, userID, planID, amount, currency, providerPaymentID, fmt.Errorf("captured payment does not match local order")
 		}
-		r.db.WithContext(ctx).Table("payment_orders").Select("COALESCE(user_id,0) as user_id, COALESCE(plan_id,0) as plan_id, COALESCE(subscription_id::text,'') as subscription_id").Where("provider_order_id = ? OR order_id = ?", providerOrderID, providerOrderID).Scan(&po)
-		if userID == 0 {
-			userID = po.UserID
-		}
-		if planID == 0 {
-			planID = po.PlanID
-		}
-		if subscriptionID == "" {
-			subscriptionID = po.SubscriptionID
+		if !strings.EqualFold(StrVal(localOrder, "status"), "PAID") {
+			fulfilled, err := r.FulfillPaymentOrder(ctx, ToInt64(localOrder["id"]), userID, providerPaymentID, "", nil)
+			return err == nil && fulfilled["idempotent"] != true, userID, planID, amount, currency, providerPaymentID, err
 		}
 	}
 
@@ -661,9 +723,6 @@ func (r *commerceGormRepo) UpsertRazorpayPayment(ctx context.Context, payment, o
 		}
 	}
 
-	if status == "CAPTURED" && userID > 0 && planID > 0 {
-		_ = r.ensureActiveSubscription(ctx, userID, planID, subscriptionID, now)
-	}
 	return status == "CAPTURED" && isNewPayment && userID > 0, userID, planID, amount, currency, providerPaymentID, nil
 }
 
@@ -697,15 +756,14 @@ func (r *commerceGormRepo) UpsertRazorpaySubscription(ctx context.Context, subEn
 	if rzpSubID == "" {
 		return nil
 	}
-	notes, _ := subEnt["notes"].(map[string]interface{})
-	userID := Int64Val(notes, "user_id")
-	localPlanID := Int64Val(notes, "plan_id")
-
-	rzpPlanID := StrVal(subEnt, "plan_id")
-	if localPlanID == 0 && rzpPlanID != "" {
-		var p struct{ ID int64 }
-		r.db.WithContext(ctx).Table("plans").Select("id").Where("razorpay_plan_id = ?", rzpPlanID).Scan(&p)
-		localPlanID = p.ID
+	var localPlanID int64
+	existingID := r.schema.SubFindByRzpID(ctx, rzpSubID)
+	if existingID == 0 {
+		return nil
+	}
+	if err := r.db.WithContext(ctx).Table("subscriptions").Select("plan_id").
+		Where("id = ?", existingID).Scan(&localPlanID).Error; err != nil {
+		return err
 	}
 
 	subSchema := r.schema.SubSchema()
@@ -761,22 +819,7 @@ func (r *commerceGormRepo) UpsertRazorpaySubscription(ctx context.Context, subEn
 		}
 	}
 
-	existingID := r.schema.SubFindByRzpID(ctx, rzpSubID)
-	if existingID > 0 {
-		return r.db.WithContext(ctx).Table("subscriptions").Where("id = ?", existingID).Updates(updates).Error
-	}
-	if userID > 0 && localPlanID > 0 {
-		row := map[string]interface{}{
-			"user_id": userID, "plan_id": localPlanID, "status": status,
-			"created_at": now, "updated_at": now, "auto_renew": true,
-		}
-		r.schema.SubWriteRzpID(row, rzpSubID)
-		for k, v := range updates {
-			row[k] = v
-		}
-		return r.db.WithContext(ctx).Table("subscriptions").Create(&row).Error
-	}
-	return nil
+	return r.db.WithContext(ctx).Table("subscriptions").Where("id = ?", existingID).Updates(updates).Error
 }
 
 func (r *commerceGormRepo) RecordNotificationHistory(ctx context.Context, channel, target, title, body, status, response string) {

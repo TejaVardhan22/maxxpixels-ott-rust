@@ -6,6 +6,7 @@ import (
 	h "github.com/maxxpixels/go-monolith/internal/handler"
 	"github.com/maxxpixels/go-monolith/internal/service"
 	"github.com/maxxpixels/go-monolith/internal/wire"
+	"github.com/maxxpixels/go-monolith/pkg/httpx"
 )
 
 func registerAdminRoutes(r *http.ServeMux, c *wire.Container) {
@@ -67,6 +68,9 @@ func registerAdminRoutes(r *http.ServeMux, c *wire.Container) {
 	}
 
 	// Admin Operations, Platform, Security, Analytics, Users
+	r.HandleFunc("GET /api/v1/admin/session", func(w http.ResponseWriter, _ *http.Request) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]bool{"allowed": true})
+	})
 	for _, pfx := range []string{"/admin", "/api/admin", "/api/v1/admin"} {
 		r.HandleFunc(pfx+"/platform/admins", ops.AdminPlatformAdmins)
 		r.HandleFunc(pfx+"/platform/admins/", ops.AdminPlatformAdmins)
@@ -84,6 +88,8 @@ func registerAdminRoutes(r *http.ServeMux, c *wire.Container) {
 		r.HandleFunc(pfx+"/security/roles/", ops.AdminSecurityRoles)
 		r.HandleFunc(pfx+"/security/matrix", ops.AdminSecurityMatrix)
 		r.HandleFunc(pfx+"/security/settings", ops.AdminSecuritySettings)
+		r.HandleFunc(pfx+"/producers/mfa-policy", ops.AdminProducerMFA)
+		r.HandleFunc(pfx+"/producers/accounts/{userID}/mfa-policy", ops.AdminProducerAccountMFA)
 		r.HandleFunc(pfx+"/analytics/dashboard", ana.AdminDashboard)
 		r.HandleFunc(pfx+"/analytics/live", ana.AdminAnalyticsLive)
 		r.HandleFunc(pfx+"/analytics/realtime", ana.AdminAnalyticsLive)

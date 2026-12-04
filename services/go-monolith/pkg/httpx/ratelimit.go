@@ -12,7 +12,7 @@ import (
 
 // RateLimitStore is satisfied by *cache.Store (Redis) or nil (uses built-in memory fallback).
 type RateLimitStore interface {
-	AllowRate(ctx context.Context, key string, limit int64, window time.Duration) (bool, int64)
+	AllowRate(ctx context.Context, key string, limit int64, window time.Duration) (bool, int64, error)
 }
 
 type RateLimitConfig struct {
@@ -41,7 +41,7 @@ func (m *memoryRateLimiter) allow(key string, limit int64, window time.Duration)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if len(m.buckets) > 10000 {
+	if len(m.buckets) >= 10000 {
 		for k, b := range m.buckets {
 			if now.After(b.resetAt) {
 				delete(m.buckets, k)
@@ -51,6 +51,9 @@ func (m *memoryRateLimiter) allow(key string, limit int64, window time.Duration)
 
 	b, ok := m.buckets[key]
 	if !ok || now.After(b.resetAt) {
+		if !ok && len(m.buckets) >= 10000 {
+			return false, 0
+		}
 		b = &memBucket{count: 0, resetAt: now.Add(window)}
 		m.buckets[key] = b
 	}
@@ -60,6 +63,20 @@ func (m *memoryRateLimiter) allow(key string, limit int64, window time.Duration)
 		rem = 0
 	}
 	return b.count <= limit, rem
+}
+
+// NewRateLimiter checks Redis first and keeps a bounded local fallback for outages.
+func NewRateLimiter(store RateLimitStore) func(context.Context, string, int64, time.Duration) (bool, int64) {
+	fallback := newMemoryRateLimiter()
+	return func(ctx context.Context, key string, limit int64, window time.Duration) (bool, int64) {
+		if store != nil {
+			allowed, remaining, err := store.AllowRate(ctx, key, limit, window)
+			if err == nil {
+				return allowed, remaining
+			}
+		}
+		return fallback.allow(key, limit, window)
+	}
 }
 
 // RateLimitMiddleware enforces per-IP, per-tier rate limits using Redis with in-memory fallback.
@@ -73,7 +90,7 @@ func RateLimitMiddleware(store RateLimitStore, cfg RateLimitConfig) func(http.Ha
 	if cfg.PaymentPerMinute <= 0 {
 		cfg.PaymentPerMinute = 30
 	}
-	fallback := newMemoryRateLimiter()
+	allow := NewRateLimiter(store)
 	window := time.Minute
 
 	return func(next http.Handler) http.Handler {
@@ -92,13 +109,23 @@ func RateLimitMiddleware(store RateLimitStore, cfg RateLimitConfig) func(http.Ha
 			tier := "general"
 			limit := cfg.GeneralPerMinute
 			switch {
-			case strings.Contains(p, "/auth/login") || strings.Contains(p, "/auth/register") ||
+			case strings.HasPrefix(p, "/api/v1/playback/media/"):
+				tier = "media"
+				limit = 10 * cfg.GeneralPerMinute
+			case strings.Contains(p, "/auth/login") || strings.Contains(p, "/auth/portal-login") || strings.Contains(p, "/auth/register") || strings.Contains(p, "/auth/signup") ||
 				strings.Contains(p, "/auth/send-otp") || strings.Contains(p, "/auth/verify-otp") ||
-				strings.Contains(p, "/auth/forgot-password"):
+				strings.Contains(p, "/auth/firebase-verify") || strings.Contains(p, "/auth/email-change") ||
+				strings.Contains(p, "/auth/forgot-password") || strings.Contains(p, "/auth/otp/") ||
+				strings.Contains(p, "/auth/resend-otp") || strings.Contains(p, "/producer/collect/") ||
+				strings.Contains(p, "/auth/verify-pin") || strings.Contains(p, "/auth/tv") ||
+				strings.Contains(p, "/refund/"):
 				tier = "auth"
 				limit = cfg.AuthPerMinute
+			case strings.Contains(p, "/storage/upload"), strings.Contains(p, "/storage/direct-upload-token"), strings.Contains(p, "/logs/client-error"):
+				tier = "upload-write"
+				limit = cfg.AuthPerMinute
 			case strings.Contains(p, "/payments/") || strings.Contains(p, "/orders") ||
-				strings.Contains(p, "/subscriptions/checkout") || strings.Contains(p, "/coins/order"):
+				strings.Contains(p, "/subscriptions/checkout") || strings.Contains(p, "/coins/order") || strings.Contains(p, "/coupons/validate"):
 				tier = "payment"
 				limit = cfg.PaymentPerMinute
 			}
@@ -106,13 +133,7 @@ func RateLimitMiddleware(store RateLimitStore, cfg RateLimitConfig) func(http.Ha
 			ip := clientIP(r)
 			key := tier + ":" + ip
 
-			var allowed bool
-			var remaining int64
-			if store != nil {
-				allowed, remaining = store.AllowRate(r.Context(), key, limit, window)
-			} else {
-				allowed, remaining = fallback.allow(key, limit, window)
-			}
+			allowed, remaining := allow(r.Context(), key, limit, window)
 
 			w.Header().Set("X-RateLimit-Limit", strconv.FormatInt(limit, 10))
 			w.Header().Set("X-RateLimit-Remaining", strconv.FormatInt(remaining, 10))
@@ -142,3 +163,6 @@ func clientIP(r *http.Request) string {
 	}
 	return strings.TrimSpace(r.RemoteAddr)
 }
+
+// ClientIP returns the client address after TrustedProxy has normalized forwarding headers.
+func ClientIP(r *http.Request) string { return clientIP(r) }

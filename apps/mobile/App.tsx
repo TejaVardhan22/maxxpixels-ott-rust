@@ -368,7 +368,7 @@ function App() {
   if (maintenance.active) {
     return (
       <SafeAreaProvider>
-        <StatusBar barStyle="light-content" backgroundColor="#08080c" />
+        <StatusBar barStyle="light-content" />
         <View style={styles.maintenanceContainer}>
           <View style={styles.maintenanceCard}>
             {maintenance.logoUrl ? (

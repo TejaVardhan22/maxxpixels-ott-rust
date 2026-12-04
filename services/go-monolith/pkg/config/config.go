@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/joho/godotenv"
+	"github.com/maxxpixels/go-monolith/pkg/fieldcrypto"
 )
 
 // AppConfig mirrors services/api/crates/core/src/config.rs 1:1 so existing .env files work unchanged.
@@ -29,11 +30,9 @@ type AppConfig struct {
 	// Redis
 	RedisURL string
 
-	// Kafka
-	KafkaBrokers       []string
-	KafkaClientID      string
-	KafkaConsumerGroup string
-	KafkaEnabled       bool
+	// Portal authentication
+	PortalTOTPEncryptionKey string
+	DataFieldKeys           *fieldcrypto.Ring
 
 	// JWT & Security
 	JWTSecret            string
@@ -71,10 +70,10 @@ type AppConfig struct {
 	MSG91TemplateID string
 
 	// Rate Limiting (from .env)
-	DisableRateLimit           bool
-	RateLimitGeneralPerMinute  int64
-	RateLimitAuthPerMinute     int64
-	RateLimitPaymentPerMinute  int64
+	DisableRateLimit          bool
+	RateLimitGeneralPerMinute int64
+	RateLimitAuthPerMinute    int64
+	RateLimitPaymentPerMinute int64
 
 	// Microservice upstream URLs (used by api-gateway)
 	IdentityServiceURL     string
@@ -100,6 +99,14 @@ func Load(defaultPort int) (*AppConfig, error) {
 	_ = godotenv.Load("../api/.env")
 	_ = godotenv.Load("../../.env")
 
+	var fieldKeys *fieldcrypto.Ring
+	if file := strings.TrimSpace(os.Getenv("DB_FIELD_KEYRING_FILE")); file != "" {
+		var err error
+		fieldKeys, err = fieldcrypto.Load(file)
+		if err != nil {
+			return nil, fmt.Errorf("load database field keyring: %w", err)
+		}
+	}
 	envMode := getEnv("GO_ENV", getEnv("RUST_ENV", "development"))
 	host := getEnv("HOST", "0.0.0.0")
 	port := getEnvInt("PORT", defaultPort)
@@ -115,16 +122,8 @@ func Load(defaultPort int) (*AppConfig, error) {
 	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 
 	jwtSecret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
-	if jwtSecret == "" && envMode != "test" {
-		return nil, fmt.Errorf("JWT_SECRET environment variable is required (set it in .env)")
-	}
-
-	brokersRaw := getEnv("KAFKA_BROKERS", "kafka:9092")
-	var brokers []string
-	for _, b := range strings.Split(brokersRaw, ",") {
-		if t := strings.TrimSpace(b); t != "" {
-			brokers = append(brokers, t)
-		}
+	if envMode != "test" && (len(jwtSecret) < 32 || strings.HasPrefix(jwtSecret, "CHANGE_ME_")) {
+		return nil, fmt.Errorf("JWT_SECRET must contain at least 32 bytes")
 	}
 
 	cfg := &AppConfig{
@@ -143,10 +142,8 @@ func Load(defaultPort int) (*AppConfig, error) {
 
 		RedisURL: getEnv("REDIS_URL", "redis://localhost:6379/0"),
 
-		KafkaBrokers:       brokers,
-		KafkaClientID:      getEnv("KAFKA_CLIENT_ID", "maxxott-go-backend"),
-		KafkaConsumerGroup: getEnv("KAFKA_CONSUMER_GROUP", "maxx-ott-group-go"),
-		KafkaEnabled:       strings.EqualFold(getEnv("KAFKA_ENABLED", "false"), "true"),
+		PortalTOTPEncryptionKey: os.Getenv("PORTAL_TOTP_ENCRYPTION_KEY"),
+		DataFieldKeys:           fieldKeys,
 
 		JWTSecret:            jwtSecret,
 		JWTExpiration:        time.Duration(getEnvInt("JWT_EXPIRATION_SECONDS", 86400)) * time.Second,
@@ -164,8 +161,10 @@ func Load(defaultPort int) (*AppConfig, error) {
 		RazorpayKeySecret:     os.Getenv("RAZORPAY_KEY_SECRET"),
 		RazorpayWebhookSecret: os.Getenv("RAZORPAY_WEBHOOK_SECRET"),
 		FirebaseCredentialsPath: func() string {
-			for _, k := range []string{"FIREBASE_CREDENTIALS_PATH","FCM_SERVICE_ACCOUNT_PATH","GOOGLE_APPLICATION_CREDENTIALS"} {
-				if v := os.Getenv(k); v != "" { return v }
+			for _, k := range []string{"FIREBASE_CREDENTIALS_PATH", "FCM_SERVICE_ACCOUNT_PATH", "GOOGLE_APPLICATION_CREDENTIALS"} {
+				if v := os.Getenv(k); v != "" {
+					return v
+				}
 			}
 			return ""
 		}(),
@@ -181,7 +180,7 @@ func Load(defaultPort int) (*AppConfig, error) {
 		MSG91AuthKey:    os.Getenv("MSG91_AUTH_KEY"),
 		MSG91TemplateID: os.Getenv("MSG91_TEMPLATE_ID"),
 
-		DisableRateLimit:          strings.EqualFold(getEnv("DISABLE_RATE_LIMIT", "false"), "true"),
+		DisableRateLimit:          (envMode == "development" || envMode == "test") && strings.EqualFold(getEnv("DISABLE_RATE_LIMIT", "false"), "true"),
 		RateLimitGeneralPerMinute: int64(getEnvInt("RATE_LIMIT_GENERAL_PER_MINUTE", 600)),
 		RateLimitAuthPerMinute:    int64(getEnvInt("RATE_LIMIT_AUTH_PER_MINUTE", 30)),
 		RateLimitPaymentPerMinute: int64(getEnvInt("RATE_LIMIT_PAYMENT_PER_MINUTE", 30)),

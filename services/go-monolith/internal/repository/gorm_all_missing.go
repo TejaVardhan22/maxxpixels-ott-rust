@@ -2,10 +2,13 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/maxxpixels/go-monolith/pkg/models"
+	"github.com/maxxpixels/go-monolith/pkg/fieldcrypto"
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"gorm.io/gorm"
 )
@@ -261,7 +264,7 @@ func (r *GormProfileRepository) Delete(ctx context.Context, id int64) error {
 // ============================================================
 type GormRefreshTokenRepository struct{ db *gorm.DB }
 
-func NewGormRefreshTokenRepository(db *gorm.DB) repositories.RefreshTokenRepository {
+func NewGormRefreshTokenRepository(db *gorm.DB) *GormRefreshTokenRepository {
 	return &GormRefreshTokenRepository{db: db}
 }
 func (r *GormRefreshTokenRepository) WithDB(db *gorm.DB) repositories.RefreshTokenRepository {
@@ -281,16 +284,52 @@ func (r *GormRefreshTokenRepository) GetByToken(ctx context.Context, token strin
 	}
 	return &rt, nil
 }
+func (r *GormRefreshTokenRepository) CreateRefreshSession(ctx context.Context, userID int64, sessionID, tokenHash string, expiresAt time.Time) error {
+	if r.db == nil {
+		return errors.New("database unavailable")
+	}
+	return r.dbFor(ctx).Table("refresh_tokens").Create(map[string]interface{}{
+		"user_id": userID, "session_id": sessionID, "token": tokenHash,
+		"expires_at": expiresAt, "revoked": false, "created_at": time.Now().UTC(),
+	}).Error
+}
+
+func (r *GormRefreshTokenRepository) RotateRefreshSession(ctx context.Context, userID int64, sessionID, previousHash, nextHash string) (bool, error) {
+	if r.db == nil {
+		return false, errors.New("database unavailable")
+	}
+	var revoked bool
+	err := r.dbFor(ctx).Raw(`
+		UPDATE refresh_tokens
+		SET revoked = token <> ?, token = CASE WHEN token = ? THEN ? ELSE token END
+		WHERE user_id = ? AND session_id = ? AND COALESCE(revoked, FALSE) = FALSE AND expires_at > NOW()
+		RETURNING revoked
+	`, previousHash, previousHash, nextHash, userID, sessionID).Row().Scan(&revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && !revoked, err
+}
+
+func (r *GormRefreshTokenRepository) RevokeRefreshSession(ctx context.Context, userID int64, sessionID string) error {
+	if r.db == nil {
+		return errors.New("database unavailable")
+	}
+	return r.dbFor(ctx).Table("refresh_tokens").
+		Where("user_id = ? AND session_id = ?", userID, sessionID).
+		Update("revoked", true).Error
+}
+
 func (r *GormRefreshTokenRepository) Revoke(ctx context.Context, id int64) error {
 	if err := r.dbFor(ctx).Model(&models.RefreshToken{}).Where("id = ?", id).
-		Updates(map[string]interface{}{"is_revoked": true}).Error; err != nil {
+		Updates(map[string]interface{}{"revoked": true}).Error; err != nil {
 		return fmt.Errorf("refresh token revoke: %w", err)
 	}
 	return nil
 }
 func (r *GormRefreshTokenRepository) RevokeAllForUser(ctx context.Context, userID int64) error {
 	if err := r.dbFor(ctx).Model(&models.RefreshToken{}).Where("user_id = ?", userID).
-		Updates(map[string]interface{}{"is_revoked": true}).Error; err != nil {
+		Updates(map[string]interface{}{"revoked": true}).Error; err != nil {
 		return fmt.Errorf("refresh token revoke all: %w", err)
 	}
 	return nil
@@ -985,19 +1024,35 @@ func (r *GormAdEventRepository) List(ctx context.Context, placementID *int64, li
 // ============================================================
 // ProducerProfile GORM Repository
 // ============================================================
-type GormProducerProfileRepository struct{ db *gorm.DB }
+type GormProducerProfileRepository struct {
+ db *gorm.DB
+ keys *fieldcrypto.Ring
+}
 
-func NewGormProducerProfileRepository(db *gorm.DB) repositories.ProducerProfileRepository {
-	return &GormProducerProfileRepository{db: db}
+func NewGormProducerProfileRepository(db *gorm.DB, keys *fieldcrypto.Ring) repositories.ProducerProfileRepository {
+	return &GormProducerProfileRepository{db: db, keys: keys}
 }
 func (r *GormProducerProfileRepository) WithDB(db *gorm.DB) repositories.ProducerProfileRepository {
-	return &GormProducerProfileRepository{db: db}
+	return &GormProducerProfileRepository{db: db, keys: r.keys}
 }
 func (r *GormProducerProfileRepository) dbFor(ctx context.Context) *gorm.DB { return r.db.WithContext(ctx) }
+func (r *GormProducerProfileRepository) seal(pp *models.ProducerProfile) models.ProducerProfile {
+ protected := *pp
+ protected.AadharNumber = r.keys.SealString("producer_profiles", "aadhar_number", pp.AadharNumber)
+ protected.PanNumber = r.keys.SealString("producer_profiles", "pan_number", pp.PanNumber)
+ protected.GstNumber = r.keys.SealString("producer_profiles", "gst_number", pp.GstNumber)
+ protected.BankAccountNumber = r.keys.SealString("producer_profiles", "bank_account_number", pp.BankAccountNumber)
+ protected.BankName = r.keys.SealString("producer_profiles", "bank_name", pp.BankName)
+ protected.IfscCode = r.keys.SealString("producer_profiles", "ifsc_code", pp.IfscCode)
+ protected.BankIfsc = r.keys.SealString("producer_profiles", "bank_ifsc", pp.BankIfsc)
+ return protected
+}
 func (r *GormProducerProfileRepository) Create(ctx context.Context, pp *models.ProducerProfile) (int64, error) {
-	if err := r.dbFor(ctx).Create(pp).Error; err != nil {
+	protected := r.seal(pp)
+	if err := r.dbFor(ctx).Create(&protected).Error; err != nil {
 		return 0, fmt.Errorf("producer profile create: %w", err)
 	}
+	pp.ID = protected.ID
 	return pp.ID, nil
 }
 func (r *GormProducerProfileRepository) GetByID(ctx context.Context, id int64) (*models.ProducerProfile, error) {
@@ -1026,7 +1081,8 @@ func (r *GormProducerProfileRepository) List(ctx context.Context, activeOnly boo
 	return items, nil
 }
 func (r *GormProducerProfileRepository) Update(ctx context.Context, pp *models.ProducerProfile) error {
-	if err := r.dbFor(ctx).Model(pp).Updates(pp).Error; err != nil {
+	protected := r.seal(pp)
+	if err := r.dbFor(ctx).Model(pp).Updates(&protected).Error; err != nil {
 		return fmt.Errorf("producer profile update: %w", err)
 	}
 	return nil
@@ -1049,19 +1105,30 @@ func (r *GormProducerProfileRepository) ToggleStatus(ctx context.Context, id int
 // ============================================================
 // MarketingAgent GORM Repository
 // ============================================================
-type GormMarketingAgentRepository struct{ db *gorm.DB }
+type GormMarketingAgentRepository struct {
+ db *gorm.DB
+ keys *fieldcrypto.Ring
+}
 
-func NewGormMarketingAgentRepository(db *gorm.DB) repositories.MarketingAgentRepository {
-	return &GormMarketingAgentRepository{db: db}
+func NewGormMarketingAgentRepository(db *gorm.DB, keys *fieldcrypto.Ring) repositories.MarketingAgentRepository {
+	return &GormMarketingAgentRepository{db: db, keys: keys}
 }
 func (r *GormMarketingAgentRepository) WithDB(db *gorm.DB) repositories.MarketingAgentRepository {
-	return &GormMarketingAgentRepository{db: db}
+	return &GormMarketingAgentRepository{db: db, keys: r.keys}
 }
 func (r *GormMarketingAgentRepository) dbFor(ctx context.Context) *gorm.DB { return r.db.WithContext(ctx) }
+func (r *GormMarketingAgentRepository) seal(ma *models.MarketingAgent) models.MarketingAgent {
+ protected := *ma
+ protected.AadhaarNumber = r.keys.SealString("marketing_agents", "aadhaar_number", ma.AadhaarNumber)
+ protected.PanNumber = r.keys.SealString("marketing_agents", "pan_number", ma.PanNumber)
+ return protected
+}
 func (r *GormMarketingAgentRepository) Create(ctx context.Context, ma *models.MarketingAgent) (int64, error) {
-	if err := r.dbFor(ctx).Create(ma).Error; err != nil {
+	protected := r.seal(ma)
+	if err := r.dbFor(ctx).Create(&protected).Error; err != nil {
 		return 0, fmt.Errorf("marketing agent create: %w", err)
 	}
+	ma.ID = protected.ID
 	return ma.ID, nil
 }
 func (r *GormMarketingAgentRepository) GetByID(ctx context.Context, id int64) (*models.MarketingAgent, error) {
@@ -1090,7 +1157,8 @@ func (r *GormMarketingAgentRepository) List(ctx context.Context, activeOnly bool
 	return items, nil
 }
 func (r *GormMarketingAgentRepository) Update(ctx context.Context, ma *models.MarketingAgent) error {
-	if err := r.dbFor(ctx).Model(ma).Updates(ma).Error; err != nil {
+	protected := r.seal(ma)
+	if err := r.dbFor(ctx).Model(ma).Updates(&protected).Error; err != nil {
 		return fmt.Errorf("marketing agent update: %w", err)
 	}
 	return nil

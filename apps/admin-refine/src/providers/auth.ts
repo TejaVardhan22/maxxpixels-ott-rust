@@ -1,14 +1,25 @@
+import { getPortalDeviceId } from "../utils/deviceInfo";
 import type { AuthProvider } from "@refinedev/core";
-import { API_BASE, TOKEN_KEY, USER_KEY } from "./api";
+import { API_BASE, apiGet, clearPortalSession, hasPortalSession, USER_KEY } from "./api";
 import { captureAdminException, syncAdminSentryUser } from "./sentry";
+
+export async function hasAdminSession(): Promise<boolean> {
+  if (!hasPortalSession()) return false;
+  try {
+    const session = await apiGet<{ allowed: boolean }>("/admin/session");
+    return session.allowed === true;
+  } catch {
+    return false;
+  }
+}
 
 export const authProvider: AuthProvider = {
   login: async ({ email, password }) => {
     try {
-      const res = await fetch(`${API_BASE}/auth/login`, {
+      const res = await fetch(`${API_BASE}/auth/portal-login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password, deviceId: getPortalDeviceId(), platform: "WEB", portal: "admin" }),
       });
 
       const body = await res.json().catch(() => ({}));
@@ -26,11 +37,10 @@ export const authProvider: AuthProvider = {
       }
 
       const payload = body?.data ?? body?.result ?? body;
-      const token = payload?.accessToken || payload?.token || payload?.access_token;
-      const user = payload?.user || { email, fullName: email, roles: ["ROLE_ADMIN"] };
+      const signedIn = payload?.portalSession === true;
+      const user = payload?.user || { email, fullName: email };
 
-      if (token) {
-        localStorage.setItem(TOKEN_KEY, token);
+      if (signedIn) {
         localStorage.setItem(USER_KEY, JSON.stringify(user));
         syncAdminSentryUser();
         return { success: true, redirectTo: "/dashboard" };
@@ -50,19 +60,16 @@ export const authProvider: AuthProvider = {
   },
 
   logout: async () => {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
+    await clearPortalSession();
     syncAdminSentryUser();
     return { success: true, redirectTo: "/login" };
   },
 
   check: async () => {
-    const token = localStorage.getItem(TOKEN_KEY);
-    if (token) return { authenticated: true };
+    if (await hasAdminSession()) return { authenticated: true };
     return {
       authenticated: false,
       error: { message: "Not authenticated", name: "NotAuthenticated" },
-      logout: true,
       redirectTo: "/login",
     };
   },
@@ -70,9 +77,9 @@ export const authProvider: AuthProvider = {
   getPermissions: async () => {
     try {
       const user = JSON.parse(localStorage.getItem(USER_KEY) || "{}");
-      return user?.roles ?? ["ROLE_ADMIN"];
+      return user?.roles ?? [];
     } catch {
-      return ["ROLE_ADMIN"];
+      return [];
     }
   },
 
@@ -89,8 +96,7 @@ export const authProvider: AuthProvider = {
 
   onError: async (error: any) => {
     if (error?.status === 401 || error?.status === 403) {
-      localStorage.removeItem(TOKEN_KEY);
-      localStorage.removeItem(USER_KEY);
+      await clearPortalSession();
       syncAdminSentryUser();
       return { error, logout: true, redirectTo: "/login" };
     }

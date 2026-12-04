@@ -50,12 +50,9 @@ const ADMIN_ROLE_OPTIONS = [
 ];
 
 function generateStrongPassword(): string {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%";
-  let pw = "Maxx#";
-  for (let i = 0; i < 10; i++) {
-    pw += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return pw;
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  return Array.from(bytes, (byte) => chars[byte & 63]).join("");
 }
 
 export const PlatformAdminPage: React.FC = () => {
@@ -760,7 +757,7 @@ export const PlatformAdminPage: React.FC = () => {
               <Form.Item
                 name="password"
                 label="Initial Password"
-                rules={[{ required: true, min: 6, message: "Password must be at least 6 characters" }]}
+                rules={[{ required: true, min: 15, message: "Password must be at least 15 characters" }]}
               >
                 <Input
                   prefix={<LockOutlined />}
@@ -802,7 +799,7 @@ export const PlatformAdminPage: React.FC = () => {
         <Input
           value={newPassword}
           onChange={(e) => setNewPassword(e.target.value)}
-          placeholder="New strong password"
+          placeholder="At least 15 characters"
           addonAfter={
             <a
               onClick={() => {

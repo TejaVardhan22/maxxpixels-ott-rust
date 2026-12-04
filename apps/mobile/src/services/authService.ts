@@ -1,3 +1,4 @@
+import * as Keychain from 'react-native-keychain';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { User, parseUser } from '../types';
@@ -10,22 +11,10 @@ const SESSION_KEY = 'ott-mobile-session';
 const REFRESH_TOKEN_KEY = 'ott-mobile-refresh-token';
 const LAST_ACTIVE_KEY = 'ott-mobile-last-active';
 
-// Production token obfuscation helper to protect tokens at rest on device
-const encryptData = (plain: string): string => {
-  try {
-    const encoded = encodeURIComponent(plain);
-    let out = 'enc_';
-    for (let i = 0; i < encoded.length; i++) {
-      const code = encoded.charCodeAt(i) ^ (0x5A + (i % 7));
-      out += code.toString(16).padStart(4, '0');
-    }
-    return out;
-  } catch {
-    return plain;
-  }
-};
+const KEYCHAIN_OPTIONS = { service: 'com.maxxpixels.mobile.session', accessible: Keychain.ACCESSIBLE.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 
-const decryptData = (payload: string): string => {
+// Decode the previous session format only during the one-time migration.
+const decodeLegacySession = (payload: string): string => {
   try {
     if (!payload.startsWith('enc_')) return payload;
     const hex = payload.slice(4);
@@ -52,6 +41,20 @@ class AuthServiceClass {
   private initPromise: Promise<void> | null = null;
   private refreshPromise: Promise<boolean> | null = null;
   private sessionVersion = 0;
+  private storageQueue = Promise.resolve();
+
+  private queueStorage(operation: () => Promise<void>): Promise<void> {
+    const pending = this.storageQueue.then(operation);
+    this.storageQueue = pending.catch(() => {});
+    return pending;
+  }
+
+  private async writeCredentials(session: string): Promise<void> {
+    if (!await Keychain.setGenericPassword('session', session, KEYCHAIN_OPTIONS)) {
+      throw new Error('Unable to save credentials');
+    }
+    await Promise.all([SESSION_KEY, REFRESH_TOKEN_KEY].map(key => AsyncStorage.removeItem(key)));
+  }
 
   constructor() {
     ApiClient.setAuthTokenGetter(() => this._authToken || undefined);
@@ -119,43 +122,40 @@ class AuthServiceClass {
   private async restoreSession(): Promise<void> {
     const version = this.sessionVersion;
     try {
-      const stored = await AsyncStorage.getItem(SESSION_KEY);
-      const storedRefreshToken = await AsyncStorage.getItem(REFRESH_TOKEN_KEY);
-      const lastActiveStr = await AsyncStorage.getItem(LAST_ACTIVE_KEY);
-
+      const credentials = await Keychain.getGenericPassword(KEYCHAIN_OPTIONS);
+      const lastActive = await AsyncStorage.getItem(LAST_ACTIVE_KEY);
       if (version !== this.sessionVersion) return;
-      let sessionValid = true;
-      if (stored) {
-        if (lastActiveStr) {
-          const lastActive = new Date(lastActiveStr);
-          const diffDays = (Date.now() - lastActive.getTime()) / (1000 * 3600 * 24);
-          if (diffDays >= 30) {
-            sessionValid = false;
-            await AsyncStorage.removeItem(SESSION_KEY);
-            await AsyncStorage.removeItem(REFRESH_TOKEN_KEY);
-            await AsyncStorage.removeItem(LAST_ACTIVE_KEY);
-          }
-        }
 
-        if (sessionValid) {
-          try {
-            const rawDecrypted = decryptData(stored);
-            const session = JSON.parse(rawDecrypted);
-            if (session.user && session.authToken) {
-              this._user = parseUser(session.user);
-              this._authToken = session.authToken;
-              this._refreshToken = storedRefreshToken ? decryptData(storedRefreshToken) : session.refreshToken || null;
-              await AsyncStorage.setItem(LAST_ACTIVE_KEY, new Date().toISOString());
-              // Silently sync latest subscription entitlements, register device, and register push token in background
-              this.syncSubscription().catch(() => {});
-              registerCurrentDevice(this._authToken || undefined).catch(() => {});
-              setupPushNotifications(this._authToken || undefined).catch(() => {});
-            }
-          } catch {
-            await AsyncStorage.removeItem(SESSION_KEY);
-          }
-        }
+      if (lastActive && Date.now() - Date.parse(lastActive) >= 30 * 86400 * 1000) {
+        await this.queueStorage(async () => {
+          await Keychain.resetGenericPassword(KEYCHAIN_OPTIONS);
+          await Promise.all([SESSION_KEY, REFRESH_TOKEN_KEY, LAST_ACTIVE_KEY].map(key => AsyncStorage.removeItem(key)));
+        });
+        return;
       }
+
+      const legacy = credentials ? null : await AsyncStorage.getItem(SESSION_KEY);
+      const raw = credentials ? credentials.password : legacy && decodeLegacySession(legacy);
+      if (!raw || version !== this.sessionVersion) return;
+      const session = JSON.parse(raw);
+      if (!session.user || typeof session.authToken !== 'string' || !session.authToken) return;
+      if (legacy) {
+        const legacyRefresh = await AsyncStorage.getItem(REFRESH_TOKEN_KEY);
+        if (legacyRefresh) session.refreshToken = decodeLegacySession(legacyRefresh);
+      }
+      if (version !== this.sessionVersion) return;
+      await this.queueStorage(async () => {
+        if (legacy) await this.writeCredentials(JSON.stringify(session));
+        else await Promise.all([SESSION_KEY, REFRESH_TOKEN_KEY].map(key => AsyncStorage.removeItem(key)));
+        await AsyncStorage.setItem(LAST_ACTIVE_KEY, new Date().toISOString());
+      });
+      if (version !== this.sessionVersion) return;
+      this._user = parseUser(session.user);
+      this._authToken = session.authToken;
+      this._refreshToken = session.refreshToken || null;
+      this.syncSubscription().catch(() => {});
+      registerCurrentDevice(session.authToken).catch(() => {});
+      setupPushNotifications(session.authToken).catch(() => {});
     } catch (e) {
       console.warn('AuthService.init error:', e);
     } finally {
@@ -185,29 +185,20 @@ class AuthServiceClass {
   }
 
   private async saveSession(user: User, accessToken?: string, refreshToken?: string): Promise<void> {
-    this.sessionVersion++;
-    this._user = user;
-    if (accessToken) {
-      this._authToken = accessToken;
-    }
-    if (refreshToken) {
-      this._refreshToken = refreshToken;
-      await AsyncStorage.setItem(REFRESH_TOKEN_KEY, encryptData(refreshToken));
-    }
-
-    try {
-      const sessionJson = JSON.stringify({
-        user: this._user,
-        authToken: this._authToken,
-        refreshToken: this._refreshToken,
-      });
-      await AsyncStorage.setItem(SESSION_KEY, encryptData(sessionJson));
+    const version = ++this.sessionVersion;
+    const sameAccount = this._user?.id === user.id;
+    const nextAccess = accessToken ?? (sameAccount ? this._authToken : null);
+    const nextRefresh = refreshToken ?? (sameAccount ? this._refreshToken : null);
+    await this.queueStorage(async () => {
+      await this.writeCredentials(JSON.stringify({ user, authToken: nextAccess, refreshToken: nextRefresh }));
       await AsyncStorage.setItem(LAST_ACTIVE_KEY, new Date().toISOString());
-      registerCurrentDevice(this._authToken || undefined).catch(() => {});
-      setupPushNotifications(this._authToken || undefined).catch(() => {});
-    } catch (e) {
-      console.warn('saveSession error:', e);
-    }
+    });
+    if (version !== this.sessionVersion) return;
+    this._user = user;
+    this._authToken = nextAccess;
+    this._refreshToken = nextRefresh;
+    registerCurrentDevice(nextAccess || undefined).catch(() => {});
+    setupPushNotifications(nextAccess || undefined).catch(() => {});
     this.notify();
   }
 
@@ -260,7 +251,8 @@ class AuthServiceClass {
     mobile: string,
     isResend: boolean = false,
     isRegister: boolean = false,
-    referral?: { referenceCode?: string; agentCode?: string }
+    referral?: { referenceCode?: string; agentCode?: string },
+    recaptchaToken?: string,
   ): Promise<{ success: boolean; message: string }> {
     const cleanMobile = mobile.trim();
     const e164 = cleanMobile.startsWith('+') ? cleanMobile : `+91${cleanMobile.replace(/\D/g, '')}`;
@@ -275,6 +267,7 @@ class AuthServiceClass {
         phone: e164,
         mode: isRegister ? 'register' : 'login',
         isRegister,
+        recaptchaToken,
         ...(agentCode ? { agentCode } : {}),
       },
       { timeoutMs: 60000 },
@@ -333,19 +326,18 @@ class AuthServiceClass {
 
   public async loginWithEmail(email: string, pass: string): Promise<User> {
     const identifier = email.trim();
+    const deviceId = await this.getDeviceId();
     const result = await ApiClient.postApi('auth/login', {
       identifier,
       email: identifier,
       username: identifier,
       password: pass.trim(),
+      deviceId,
+      platform: Platform.OS.toUpperCase(),
     });
     const { user, accessToken, refreshToken } = this.parseAuthResponse(result);
     await this.saveSession(user, accessToken, refreshToken);
     return user;
-  }
-
-  public async loginWithDemoUser(): Promise<User> {
-    return this.loginWithEmail('subscriber@maxxpixels.com', 'SubscriberPass#2026');
   }
 
   public async register(params: {
@@ -400,11 +392,22 @@ class AuthServiceClass {
     return user;
   }
 
+  public async changeProfileEmail(email: string, challenge: string, code: string): Promise<{ challenge?: string; email?: string }> {
+    if (!this._user) throw new Error('Sign in to update your email address.');
+    const version = this.sessionVersion;
+    const response = await ApiClient.postApi('auth/email-change', { email, challenge, code });
+    if (version !== this.sessionVersion || !this._user) throw new Error('Sign in to update your email address.');
+    const result = response?.data ?? response;
+    if (typeof result?.email === 'string') {
+      await this.saveSession({ ...this._user, email: result.email }, this._authToken || undefined, this._refreshToken || undefined);
+    }
+    return result;
+  }
+
   public async updateProfile(params: {
     fullName?: string;
     firstName?: string;
     lastName?: string;
-    email?: string;
     dateOfBirth?: string;
     dob?: string;
     profession?: string;
@@ -421,7 +424,6 @@ class AuthServiceClass {
     if (!this._user) throw new Error('You must be signed in to update your profile.');
     
     const name = params.fullName || [params.firstName, params.lastName].filter(Boolean).join(' ') || this._user.fullName;
-    const email = params.email !== undefined ? params.email.trim() : this._user.email;
     const dob = params.dateOfBirth || params.dob || this._user.dateOfBirth || this._user.dob;
     const profession = params.profession || this._user.profession;
     const pincode = params.pincode || this._user.pincode;
@@ -432,7 +434,6 @@ class AuthServiceClass {
       const payload: any = {
         userId: this._user.id,
         fullName: name,
-        email: email,
         dateOfBirth: dob,
         profession: profession,
         pincode: pincode,
@@ -464,7 +465,6 @@ class AuthServiceClass {
     const updatedUser: User = {
       ...this._user,
       fullName: name,
-      email: email,
       dateOfBirth: dob,
       dob: dob,
       profession: profession,
@@ -593,20 +593,21 @@ class AuthServiceClass {
   }
 
   public async logout(): Promise<void> {
-    try {
-      if (this._refreshToken) {
-        await ApiClient.postApi('auth/logout', { refreshToken: this._refreshToken }).catch(() => {});
-      }
-    } catch {}
-
+    const refreshToken = this._refreshToken;
+    const accessToken = this._authToken;
     this.sessionVersion++;
     this._user = null;
     this._authToken = null;
     this._refreshToken = null;
-    await AsyncStorage.removeItem(SESSION_KEY);
-    await AsyncStorage.removeItem(REFRESH_TOKEN_KEY);
-    await AsyncStorage.removeItem(LAST_ACTIVE_KEY);
     this.notify();
+    const remote = refreshToken || accessToken
+      ? ApiClient.postApi('auth/logout', { refreshToken }, { userToken: accessToken || undefined }).catch(() => {})
+      : Promise.resolve();
+    await this.queueStorage(async () => {
+      await Keychain.resetGenericPassword(KEYCHAIN_OPTIONS);
+      await Promise.all([SESSION_KEY, REFRESH_TOKEN_KEY, LAST_ACTIVE_KEY].map(key => AsyncStorage.removeItem(key)));
+    });
+    await remote;
   }
 }
 

@@ -1,3 +1,4 @@
+import DOMPurify from "dompurify";
 import React, { useEffect, useState } from "react";
 import {
   Card,
@@ -201,7 +202,7 @@ export const LegalPagesPage: React.FC = () => {
                   style={{ minHeight: 300, marginBottom: 16 }}
                   title="Viewer Preview"
                 >
-                  <div dangerouslySetInnerHTML={{ __html: contentValue || "<p>No content yet.</p>" }} />
+                  <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(contentValue || "<p>No content yet.</p>", { USE_PROFILES: { html: true }, FORBID_TAGS: ["style", "form"], FORBID_ATTR: ["style"] }) }} />
                 </Card>
               )}
 

@@ -62,12 +62,12 @@ func (r *catalogAdminGormRepo) ListPublicSectionsWithItems(ctx context.Context) 
 		r.db.WithContext(ctx).Raw(`
 			SELECT c.* FROM section_items si
 			JOIN contents c ON c.id = si.content_id
-			WHERE si.section_id = ?
+			WHERE si.section_id = ? AND UPPER(c.status) = 'PUBLISHED'
 			ORDER BY si.display_order ASC, si.id ASC
 			LIMIT 30
 		`, secID).Scan(&items)
 		for i := range items {
-			items[i] = NormalizeRow(items[i])
+			items[i] = publicContentRow(items[i])
 		}
 		sn["items"] = items
 		sn["data"] = items
@@ -85,7 +85,7 @@ func (r *catalogAdminGormRepo) ListPublishedByLanguage(ctx context.Context, wher
 	err := q.Order("created_at DESC").Limit(200).Find(&rows).Error
 	out := make([]map[string]interface{}, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, NormalizeRow(row))
+		out = append(out, publicContentRow(row))
 	}
 	return out, err
 }
@@ -163,6 +163,20 @@ func (r *catalogAdminGormRepo) ListPublicBanners(ctx context.Context, activeOnly
 	return rows, nil
 }
 
+func publicContentRow(row map[string]interface{}) map[string]interface{} {
+	out := NormalizeRow(row)
+	for key := range out {
+		switch CamelToSnake(key) {
+		case "hls_url", "hls_stream_url", "stream_url", "video_url", "video_asset_id",
+			"bunny_video_guid", "master_playlist_url", "playback_manifest_url", "manifest_url",
+			"source_url", "file_url", "drm_license_url", "google_drive_link",
+			"producer_email", "producer_contact_phone", "agreement_url":
+			delete(out, key)
+		}
+	}
+	return out
+}
+
 func (r *catalogAdminGormRepo) GetPublicCatalogDetail(ctx context.Context, idOrSlug string, bunnyCDNHost string) (map[string]interface{}, error) {
 	id, err := strconv.ParseInt(strings.TrimSpace(idOrSlug), 10, 64)
 	if err != nil || id <= 0 {
@@ -174,6 +188,9 @@ func (r *catalogAdminGormRepo) GetPublicCatalogDetail(ctx context.Context, idOrS
 	out, err := r.GetAdminMovie(ctx, id, bunnyCDNHost)
 	if err != nil {
 		return nil, err
+	}
+	if status, _ := out["status"].(string); !strings.EqualFold(status, "PUBLISHED") {
+		return nil, gorm.ErrRecordNotFound
 	}
 	if cj, ok := out["castJson"].(string); ok && strings.TrimSpace(cj) != "" {
 		var castArr []interface{}
@@ -192,13 +209,13 @@ func (r *catalogAdminGormRepo) GetPublicCatalogDetail(ctx context.Context, idOrS
 		for si := range seasons {
 			sid := ToInt64(seasons[si]["id"])
 			if sid > 0 {
-				eps, _ := r.ListEpisodes(ctx, sid)
+				eps, _ := r.ListPublicEpisodes(ctx, sid)
 				seasons[si]["episodes"] = eps
 			}
 		}
 		out["seasons"] = seasons
 	}
-	return out, nil
+	return publicContentRow(out), nil
 }
 
 func (r *catalogAdminGormRepo) ListPublicCategoryContent(ctx context.Context, categoryIDOrSlug string) ([]map[string]interface{}, error) {
@@ -221,32 +238,36 @@ func (r *catalogAdminGormRepo) ListPublicCategoryContent(ctx context.Context, ca
 		return rows, err
 	}
 	for i := range rows {
-		rows[i] = NormalizeRow(rows[i])
+		rows[i] = publicContentRow(rows[i])
 	}
 	return rows, nil
 }
 
-func (r *catalogAdminGormRepo) ListAdminMovies(ctx context.Context, contentType string, size, offset int) ([]map[string]interface{}, int64, error) {
+func (r *catalogAdminGormRepo) ListMovies(ctx context.Context, contentType string, size, offset int, publishedOnly bool) ([]map[string]interface{}, int64, error) {
 	q := r.db.WithContext(ctx).Table("contents")
+	if publishedOnly {
+		q = q.Where("UPPER(status) = 'PUBLISHED'")
+	}
 	if contentType != "" && contentType != "ALL" {
 		q = q.Where("UPPER(COALESCE(content_type,'')) = ? OR UPPER(COALESCE(type,'')) = ?", contentType, contentType)
 	}
 	var total int64
-	q.Count(&total)
-
-	var rows []map[string]interface{}
-	q2 := r.db.WithContext(ctx).Table("contents")
-	if contentType != "" && contentType != "ALL" {
-		q2 = q2.Where("UPPER(COALESCE(content_type,'')) = ? OR UPPER(COALESCE(type,'')) = ?", contentType, contentType)
+	if err := q.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+		return nil, 0, err
 	}
-	if err := q2.Order("created_at DESC NULLS LAST, id DESC").Limit(size).Offset(offset).Find(&rows).Error; err != nil {
+	var rows []map[string]interface{}
+	if err := q.Order("created_at DESC NULLS LAST, id DESC").Limit(size).Offset(offset).Find(&rows).Error; err != nil {
 		return nil, 0, err
 	}
 	if rows == nil {
 		rows = make([]map[string]interface{}, 0)
 	}
 	for i, row := range rows {
-		rows[i] = NormalizeRow(row)
+		if publishedOnly {
+			rows[i] = publicContentRow(row)
+		} else {
+			rows[i] = NormalizeRow(row)
+		}
 	}
 	return rows, total, nil
 }
@@ -258,7 +279,7 @@ func (r *catalogAdminGormRepo) GetAdminMovie(ctx context.Context, id int64, bunn
 	}
 	out := NormalizeRow(row)
 	var mvRow map[string]interface{}
-	if err := r.db.WithContext(ctx).Table("movies").Where("id = ? OR content_id = ?", id, id).Take(&mvRow).Error; err == nil && mvRow != nil {
+	if err := r.db.WithContext(ctx).Table("movies").Where("content_id = ? OR (content_id IS NULL AND id = ?)", id, id).Take(&mvRow).Error; err == nil && mvRow != nil {
 		mv := NormalizeRow(mvRow)
 		pickStr := func(m map[string]interface{}, keys ...string) string {
 			for _, k := range keys {
@@ -760,6 +781,21 @@ func (r *catalogAdminGormRepo) DeleteSeasonCascade(ctx context.Context, seriesID
 	return r.db.WithContext(ctx).Table("seasons").Where("id = ? AND series_id = ?", seasonID, seriesID).Delete(nil).Error
 }
 
+func (r *catalogAdminGormRepo) ListPublicEpisodes(ctx context.Context, seasonID int64) ([]map[string]interface{}, error) {
+	rows := make([]map[string]interface{}, 0)
+	err := r.db.WithContext(ctx).Table("episodes e").Select("e.*").
+		Joins("JOIN seasons s ON s.id = e.season_id").
+		Joins("LEFT JOIN series sr ON sr.id = s.series_id").
+		Joins("JOIN contents c ON c.id = COALESCE(sr.content_id, s.series_id)").
+		Where("e.season_id = ? AND UPPER(c.status) = 'PUBLISHED'", seasonID).
+		Where("UPPER(COALESCE(NULLIF(to_jsonb(e)->>'status', ''), 'PUBLISHED')) = 'PUBLISHED'").
+		Order("e.episode_number, e.id").Find(&rows).Error
+	for i, row := range rows {
+		rows[i] = publicContentRow(row)
+	}
+	return rows, err
+}
+
 func (r *catalogAdminGormRepo) ListEpisodes(ctx context.Context, seasonID int64) ([]map[string]interface{}, error) {
 	rows := make([]map[string]interface{}, 0)
 	if err := r.db.WithContext(ctx).Table("episodes").Where("season_id = ?", seasonID).Order("episode_number ASC, id ASC").Find(&rows).Error; err != nil {
@@ -935,8 +971,8 @@ func (r *catalogAdminGormRepo) ListTableRows(ctx context.Context, table, orderBy
 		return nil, err
 	}
 	for i := range rows {
-		rows[i] = NormalizeRow(rows[i])
 		if table == "sections" {
+			rows[i] = normalizeSectionRow(rows[i])
 			sid := ToInt64(rows[i]["id"])
 			if sid > 0 {
 				var cnt int64
@@ -946,6 +982,8 @@ func (r *catalogAdminGormRepo) ListTableRows(ctx context.Context, table, orderBy
 			if v, ok := rows[i]["isActive"]; ok && rows[i]["active"] == nil {
 				rows[i]["active"] = v
 			}
+		} else {
+			rows[i] = NormalizeRow(rows[i])
 		}
 	}
 	return rows, nil
@@ -962,7 +1000,21 @@ func (r *catalogAdminGormRepo) CreateTableRow(ctx context.Context, table string,
 	if err := r.db.WithContext(ctx).Table(table).Create(clean).Error; err != nil {
 		return nil, err
 	}
+	if table == "sections" {
+		return normalizeSectionRow(clean), nil
+	}
 	return NormalizeRow(clean), nil
+}
+
+func normalizeSectionRow(row map[string]interface{}) map[string]interface{} {
+	normalized := NormalizeRow(row)
+	if value, _ := normalized["sectionType"].(string); strings.TrimSpace(value) == "" {
+		if legacyType, _ := normalized["type"].(string); strings.TrimSpace(legacyType) != "" {
+			normalized["sectionType"] = legacyType
+			normalized["section_type"] = legacyType
+		}
+	}
+	return normalized
 }
 
 func (r *catalogAdminGormRepo) UpdateTableRow(ctx context.Context, table string, id int64, body map[string]interface{}) error {

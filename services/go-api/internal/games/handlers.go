@@ -1,10 +1,13 @@
 package games
 
 import (
+	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -18,6 +21,9 @@ func (s *Service) Router() http.Handler {
 	r.Use(httpx.RequestID)
 	r.Use(httpx.CORSMiddleware(s.Config.CORSAllowedOrigins))
 	r.Use(httpx.AccessLogger("games-service"))
+	player := r.With(s.limitRequests(s.playerSlots, 10*time.Second))
+	callback := r.With(s.limitRequests(s.callbackSlots, 10*time.Second))
+	health := r.With(s.limitRequests(s.healthSlots, time.Second))
 
 	// Launch (auth required)
 	for _, p := range []string{
@@ -27,7 +33,7 @@ func (s *Service) Router() http.Handler {
 		"/api/v1/games/play-for-fun/launch",
 		"/api/v1/games/launch",
 	} {
-		r.Get(p, s.handleLaunch)
+		player.Get(p, s.handleLaunch)
 	}
 
 	// Gamer record (auth required)
@@ -36,7 +42,7 @@ func (s *Service) Router() http.Handler {
 		"/api/games/playforfun/me",
 		"/games/playforfun/me",
 	} {
-		r.Get(p, s.handleMe)
+		player.Get(p, s.handleMe)
 	}
 
 	// PlayforFun Webhook (HMAC-verified)
@@ -46,72 +52,85 @@ func (s *Service) Router() http.Handler {
 		"/games/playforfun/webhook",
 		"/api/v1/games/play-for-fun/webhook",
 	} {
-		r.Post(p, s.handleWebhook)
+		callback.Post(p, s.handleWebhook)
 	}
 
 	// Razorpay coin recharges
 	for _, p := range []string{"/api/v1/games/coins/packs", "/api/games/coins/packs", "/games/coins/packs"} {
-		r.Get(p, s.handleCoinPacks)
+		player.Get(p, s.handleCoinPacks)
 	}
 	for _, p := range []string{"/api/v1/games/coins/order", "/api/games/coins/order", "/games/coins/order"} {
-		r.Post(p, s.handleCoinOrder)
+		player.Post(p, s.handleCoinOrder)
 	}
 	for _, p := range []string{"/api/v1/games/coins/verify", "/api/games/coins/verify", "/games/coins/verify"} {
-		r.Post(p, s.handleCoinVerify)
+		player.Post(p, s.handleCoinVerify)
 	}
 	for _, p := range []string{"/api/v1/games/coins/webhook", "/api/games/coins/webhook", "/games/coins/webhook"} {
-		r.Post(p, s.handleCoinWebhook)
+		callback.Post(p, s.handleCoinWebhook)
 	}
 	for _, p := range []string{"/api/v1/games/coins/subscription-grant", "/api/games/coins/subscription-grant", "/games/coins/subscription-grant"} {
-		r.Post(p, s.handleSubscriptionGrant)
+		player.Post(p, s.handleSubscriptionGrant)
 	}
 
 	// Provider wallet API (server-to-server: x-pff-tenant / x-pff-secret)
 	for _, p := range []string{"/api/v1/games/wallet", "/api/games/wallet", "/games/wallet"} {
-		r.Get(p, s.handleWallet)
+		player.Get(p, s.handleWallet)
 	}
 	for _, p := range []string{"/api/v1/games/wallet/order", "/api/games/wallet/order", "/games/wallet/order"} {
-		r.Post(p, s.handleWalletOrder)
+		player.Post(p, s.handleWalletOrder)
 	}
 	for _, p := range []string{"/api/v1/games/wallet/verify", "/api/games/wallet/verify", "/games/wallet/verify"} {
-		r.Post(p, s.handleWalletVerify)
+		player.Post(p, s.handleWalletVerify)
 	}
 
 	// Health
-	r.Get("/healthz", s.handleHealth)
-	r.Get("/health", s.handleHealth)
-	r.Get("/api/v1/games/health", s.handleHealth)
+	health.Get("/healthz", s.handleHealth)
+	health.Get("/health", s.handleHealth)
+	health.Get("/api/v1/games/health", s.handleHealth)
 
 	return r
 }
 
 func writeErr(w http.ResponseWriter, err error) {
+	var maxBytes *http.MaxBytesError
+	if errors.As(err, &maxBytes) {
+		httpx.Error(w, http.StatusRequestEntityTooLarge, "Request body is too large", "BODY_TOO_LARGE")
+		return
+	}
 	var appErr *AppError
-	if errors.As(err, &appErr) {
+	if errors.As(err, &appErr) && appErr.Status < 500 {
 		httpx.Error(w, appErr.Status, appErr.Message, appErr.Code)
 		return
 	}
-	httpx.Error(w, http.StatusInternalServerError, err.Error(), "INTERNAL_ERROR")
+	if errors.Is(err, context.DeadlineExceeded) || (appErr != nil && appErr.Status == http.StatusServiceUnavailable) {
+		w.Header().Set("Retry-After", "2")
+		httpx.Error(w, http.StatusServiceUnavailable, "Games service is temporarily unavailable", "GAMES_BUSY")
+		return
+	}
+	code := "INTERNAL_ERROR"
+	if appErr != nil {
+		code = appErr.Code
+	}
+	slog.Error("games request failed", "code", code)
+	httpx.Error(w, http.StatusInternalServerError, "Games request failed", "INTERNAL_ERROR")
+}
+
+func writeBodyError(w http.ResponseWriter, err error) {
+	var maxBytes *http.MaxBytesError
+	if errors.As(err, &maxBytes) {
+		writeErr(w, err)
+		return
+	}
+	writeErr(w, errBadRequest("Invalid request body"))
 }
 
 func (s *Service) requireBearer(r *http.Request) (string, error) {
-	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-	if authHeader == "" {
-		return "", errUnauthorized("Missing Authorization header")
+	token := strings.TrimSpace(r.Header.Get("Authorization"))
+	if strings.HasPrefix(strings.ToLower(token), "bearer ") {
+		token = strings.TrimSpace(token[7:])
 	}
-	token := authHeader
-	if strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
-		token = strings.TrimSpace(authHeader[7:])
-	}
-	if token == "" {
-		return "", errUnauthorized("Empty bearer token")
-	}
-	claims, err := s.Tokens.Parse(token)
-	if err != nil {
-		return "", errUnauthorized("Invalid or expired token: " + err.Error())
-	}
-	if strings.TrimSpace(claims.Sub) == "" {
-		return "", errUnauthorized("Authenticated login user is required")
+	if _, err := s.accessSubject(token); err != nil {
+		return "", err
 	}
 	return token, nil
 }
@@ -155,9 +174,9 @@ func (s *Service) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleWebhook(w http.ResponseWriter, r *http.Request) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		writeErr(w, errBadRequest("Failed reading request body"))
+		writeBodyError(w, err)
 		return
 	}
 	res, err := s.HandleWebhook(r.Context(), string(raw), r.Header.Get("x-playforfun-signature"))
@@ -184,7 +203,7 @@ func (s *Service) handleCoinOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	var req CoinsOrderRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
-		writeErr(w, errBadRequest("Invalid JSON body"))
+		writeBodyError(w, err)
 		return
 	}
 	res, err := s.CreateOrder(r.Context(), bearer, req.ResolvedPackID())
@@ -203,7 +222,7 @@ func (s *Service) handleCoinVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	var req CoinsVerifyRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
-		writeErr(w, errBadRequest("Invalid JSON body"))
+		writeBodyError(w, err)
 		return
 	}
 	res, err := s.VerifyPayment(r.Context(), bearer, req)
@@ -215,9 +234,9 @@ func (s *Service) handleCoinVerify(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleCoinWebhook(w http.ResponseWriter, r *http.Request) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		writeErr(w, errBadRequest("Failed reading request body"))
+		writeBodyError(w, err)
 		return
 	}
 	res, err := s.HandleCoinWebhook(r.Context(), string(raw), r.Header.Get("x-razorpay-signature"))
@@ -236,8 +255,10 @@ func (s *Service) handleSubscriptionGrant(w http.ResponseWriter, r *http.Request
 	}
 	var req SubscriptionGrantRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
-		// Allow empty body for monthly claim
-		req = SubscriptionGrantRequest{}
+		if !errors.Is(err, io.EOF) {
+			writeBodyError(w, err)
+			return
+		}
 	}
 	res, err := s.GrantSubscription(r.Context(), bearer, req)
 	if err != nil {
@@ -275,7 +296,7 @@ func (s *Service) handleWalletOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	var req WalletOrderRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
-		writeErr(w, errBadRequest("Invalid JSON body"))
+		writeBodyError(w, err)
 		return
 	}
 	res, err := s.WalletOrder(r.Context(), req.ResolvedUserID(), req.ResolvedPackID())
@@ -293,7 +314,7 @@ func (s *Service) handleWalletVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	var req WalletVerifyRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
-		writeErr(w, errBadRequest("Invalid JSON body"))
+		writeBodyError(w, err)
 		return
 	}
 	res, err := s.WalletVerify(r.Context(), req.ResolvedUserID(), req.OrderID(), req.PaymentID(), req.Signature())
@@ -307,8 +328,7 @@ func (s *Service) handleWalletVerify(w http.ResponseWriter, r *http.Request) {
 func (s *Service) handleHealth(w http.ResponseWriter, r *http.Request) {
 	dbOK := false
 	if s.DB != nil {
-		var one int
-		if err := s.DB.WithContext(r.Context()).Raw("SELECT 1").Scan(&one).Error; err == nil && one == 1 {
+		if db, err := s.DB.DB(); err == nil && db.PingContext(r.Context()) == nil {
 			dbOK = true
 		}
 	}

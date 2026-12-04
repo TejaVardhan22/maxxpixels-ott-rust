@@ -33,7 +33,7 @@ export default function LoginPage() {
   const getRedirectTo = () => {
     if (typeof window === 'undefined') return '/';
     const redirect = new URLSearchParams(window.location.search).get('redirect');
-    return redirect?.startsWith('/') ? redirect : '/';
+    return redirect?.startsWith('/') && !redirect.startsWith('//') && !/[\\\x00-\x20\x7f]/.test(redirect) ? redirect : '/';
   };
 
   const handleSendPhoneOtp = async (e: React.FormEvent) => {
@@ -66,6 +66,9 @@ export default function LoginPage() {
       if (/not registered|user_not_registered|404/i.test(msg)) {
         setNotRegistered(true);
         setError('This mobile number is not registered yet. Sign up to create an account.');
+      } else if (/producer account|register as a viewer/i.test(msg)) {
+        setNotRegistered(true);
+        setError(msg);
       } else {
         setError(msg);
       }
@@ -206,20 +209,15 @@ export default function LoginPage() {
             </button>
           </form>
 
-          <div className="mt-8 space-y-3">
-            <p className="text-sm text-zinc-400">
-              New to {brand.shortName || brand.name}?{' '}
-              <Link
-                href="/register"
-                className="font-bold text-white transition hover:text-[#FF8A54] hover:underline"
-              >
-                Sign up now.
-              </Link>
-            </p>
-            <p className="text-[11px] leading-relaxed text-zinc-500">
-              This page is protected by Google reCAPTCHA to ensure you&apos;re not a bot.
-            </p>
-          </div>
+          <p className="mt-8 text-sm text-zinc-400">
+            New to {brand.shortName || brand.name}?{' '}
+            <Link
+              href="/register"
+              className="font-bold text-white transition hover:text-[#FF8A54] hover:underline"
+            >
+              Sign up now.
+            </Link>
+          </p>
         </div>
       </main>
     </div>

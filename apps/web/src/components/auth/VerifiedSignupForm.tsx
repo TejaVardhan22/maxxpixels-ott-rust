@@ -30,6 +30,7 @@ export default function VerifiedSignupForm({
   const [accepted, setAccepted] = useState(false);
   const [recaptchaToken, setRecaptchaToken] = useState<string | null>(null);
   const [recaptchaReset, setRecaptchaReset] = useState(0);
+  const [showResendCaptcha, setShowResendCaptcha] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [form, setForm] = useState({
     firstName: '',
@@ -95,15 +96,17 @@ export default function VerifiedSignupForm({
     if (!accepted) {
       return 'Please accept the Terms of Use & Privacy Policy to continue.';
     }
-    if (step === 'details' && !recaptchaToken) {
-      return 'Please complete the reCAPTCHA verification.';
-    }
     return '';
   };
 
   const sendOtp = async () => {
     const validationError = validateDetails();
     if (validationError) return setError(validationError);
+    if (!recaptchaToken) {
+      if (step === 'otp') setShowResendCaptcha(true);
+      setError('Complete the verification challenge before sending a code.');
+      return;
+    }
     setError('');
     try {
       await requestOtp.mutateAsync({
@@ -111,6 +114,8 @@ export default function VerifiedSignupForm({
         agentCode: form.agentCode,
         recaptchaToken,
       });
+      setRecaptchaToken(null);
+      setShowResendCaptcha(false);
       setStep('otp');
     } catch (err: any) {
       const msg = err?.message || 'Unable to send OTP. Please try again.';
@@ -332,6 +337,8 @@ export default function VerifiedSignupForm({
               type="button"
               onClick={() => {
                 setStep('details');
+                setRecaptchaToken(null);
+                setShowResendCaptcha(false);
                 setOtpCode('');
                 setError('');
               }}
@@ -348,6 +355,7 @@ export default function VerifiedSignupForm({
               <RotateCcw size={13} /> Resend code
             </button>
           </div>
+          {showResendCaptcha && <RecaptchaBox onVerify={setRecaptchaToken} resetSignal={recaptchaReset} />}
         </div>
       )}
 

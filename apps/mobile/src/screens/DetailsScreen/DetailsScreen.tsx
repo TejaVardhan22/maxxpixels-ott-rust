@@ -171,7 +171,6 @@ export const DetailsScreen: React.FC = () => {
           const order = await PaymentService.createRentOrder(movie);
 
           if (order.isFree) {
-            await PaymentService.addRentTransaction(movie, order.orderId);
             setRentalUnlocked(true);
             setMovie((prev) => ({
               ...prev,
@@ -244,22 +243,12 @@ export const DetailsScreen: React.FC = () => {
 
           if (data && data.razorpay_payment_id) {
             Toast.info('Confirming rental access...', 'Almost there');
-            try {
-              await PaymentService.verifyPayment({
-                orderId: order.gatewayOrderId || order.orderId,
-                paymentId: data.razorpay_payment_id,
-                signature: data.razorpay_signature,
-                transactionType: 'rent',
-              });
-            } catch (vErr) {
-              console.warn('Verify payment notice:', vErr);
-            }
-
-            try {
-              await PaymentService.addRentTransaction(movie, data.razorpay_payment_id);
-            } catch (aErr) {
-              console.warn('Add rent transaction notice:', aErr);
-            }
+            await PaymentService.verifyPayment({
+              orderId: order.gatewayOrderId || order.orderId,
+              paymentId: data.razorpay_payment_id,
+              signature: data.razorpay_signature,
+              transactionType: 'rent',
+            });
 
             setRentalUnlocked(true);
             setMovie((prev) => ({

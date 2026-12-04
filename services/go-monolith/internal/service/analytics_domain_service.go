@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"net"
-	"os"
 	"runtime"
 	"strings"
 	"syscall"
@@ -13,6 +11,7 @@ import (
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/pkg/async"
+	"github.com/maxxpixels/go-monolith/pkg/cache"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -20,52 +19,27 @@ import (
 type AnalyticsDomainService struct {
 	repo  repositories.AnalyticsAdminRepository
 	async *async.Dispatcher
+	redis *cache.Store
 }
 
 // NewAnalyticsDomainService creates an AnalyticsDomainService.
-func NewAnalyticsDomainService(repo repositories.AnalyticsAdminRepository, asyncDispatcher *async.Dispatcher) *AnalyticsDomainService {
-	return &AnalyticsDomainService{repo: repo, async: asyncDispatcher}
+func NewAnalyticsDomainService(repo repositories.AnalyticsAdminRepository, asyncDispatcher *async.Dispatcher, redis *cache.Store) *AnalyticsDomainService {
+	return &AnalyticsDomainService{repo: repo, async: asyncDispatcher, redis: redis}
 }
 
-// ProbeRedis performs a lightweight TCP+PING check against Redis.
-func ProbeRedis(redisURL string) (status string, latencyMs int64, meta string) {
-	status = "DOWN"
-	meta = "not configured"
-	if strings.TrimSpace(redisURL) == "" {
-		return
+func probeRedis(ctx context.Context, store *cache.Store) (status string, latencyMs int64, meta string) {
+	if store == nil {
+		return "DOWN", 0, "Redis client unavailable"
 	}
-	addr := redisURL
-	addr = strings.TrimPrefix(addr, "redis://")
-	addr = strings.TrimPrefix(addr, "rediss://")
-	if i := strings.Index(addr, "/"); i >= 0 {
-		addr = addr[:i]
-	}
-	if i := strings.Index(addr, "@"); i >= 0 {
-		addr = addr[i+1:]
-	}
-	if addr == "" {
-		addr = "redis:6379"
-	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	start := time.Now()
-	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	err := store.Ping(ctx)
 	latencyMs = time.Since(start).Milliseconds()
 	if err != nil {
-		meta = err.Error()
-		return
+		return "DOWN", latencyMs, "PING failed"
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
-	_, _ = conn.Write([]byte("*1\r\n$4\r\nPING\r\n"))
-	buf := make([]byte, 32)
-	n, _ := conn.Read(buf)
-	if n > 0 && strings.Contains(strings.ToUpper(string(buf[:n])), "PONG") {
-		status = "UP"
-		meta = fmt.Sprintf("latency=%dms addr=%s", latencyMs, addr)
-	} else {
-		status = "UP"
-		meta = fmt.Sprintf("tcp ok latency=%dms addr=%s", latencyMs, addr)
-	}
-	return
+	return "UP", latencyMs, "PING succeeded"
 }
 
 func (s *AnalyticsDomainService) buildTrendsParallel(ctx context.Context, paidStatuses []string, days, stepDays int, labelFmt string) []repositories.TrendPoint {
@@ -113,25 +87,25 @@ func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]in
 
 	var (
 		totalUsers, totalContent, activeSubs, totalBanners, totalGenres, totalCategories int64
-		monthlyRevenue                                                                    float64
-		dailyActiveUsers, weeklyActiveUsers, monthlyActiveUsers                           int64
-		contentViewsSum, totalWatchHistory                                                int64
-		trends7d, trends30d, trends90d, trends12m                                         []repositories.TrendPoint
-		devRows                                                                           []repositories.DeviceBreakdownItem
-		topContent                                                                        []repositories.TopContentItem
-		totalPayments, successPayments, failedPayments                                    int64
-		totalCollected                                                                    float64
-		cancelledSubs, expiredSubs, returningUsers30d, pendingApprovals                   int64
-		concurrentStreams, uniqueViews24h                                                 int64
-		totalWatchHoursToday, avgCompletion, tvodRev, adsRev                              float64
-		weeklyWatchHours                                                                  []map[string]interface{}
-		liveStreams                                                                       []map[string]interface{}
-		geoRows                                                                           []repositories.GeoStatItem
-		dbSizeBytes, payingUsers, dbLatency                                               int64
-		dbHealthy                                                                         bool
-		redisStatus                                                                       string
-		redisLatency                                                                      int64
-		redisMeta                                                                         string
+		monthlyRevenue                                                                   float64
+		dailyActiveUsers, weeklyActiveUsers, monthlyActiveUsers                          int64
+		contentViewsSum, totalWatchHistory                                               int64
+		trends7d, trends30d, trends90d, trends12m                                        []repositories.TrendPoint
+		devRows                                                                          []repositories.DeviceBreakdownItem
+		topContent                                                                       []repositories.TopContentItem
+		totalPayments, successPayments, failedPayments                                   int64
+		totalCollected                                                                   float64
+		cancelledSubs, expiredSubs, returningUsers30d, pendingApprovals                  int64
+		concurrentStreams, uniqueViews24h                                                int64
+		totalWatchHoursToday, avgCompletion, tvodRev, adsRev                             float64
+		weeklyWatchHours                                                                 []map[string]interface{}
+		liveStreams                                                                      []map[string]interface{}
+		geoRows                                                                          []repositories.GeoStatItem
+		dbSizeBytes, payingUsers, dbLatency                                              int64
+		dbHealthy                                                                        bool
+		redisStatus                                                                      string
+		redisLatency                                                                     int64
+		redisMeta                                                                        string
 	)
 
 	g, gctx := errgroup.WithContext(ctx)
@@ -182,7 +156,7 @@ func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]in
 		return nil
 	})
 	g.Go(func() error {
-		redisStatus, redisLatency, redisMeta = ProbeRedis(os.Getenv("REDIS_URL"))
+		redisStatus, redisLatency, redisMeta = probeRedis(gctx, s.redis)
 		return nil
 	})
 	g.Go(func() error {
@@ -277,37 +251,37 @@ func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]in
 	}
 
 	return map[string]interface{}{
-		"totalUsers":           totalUsers,
-		"activeSubscribers":    activeSubs,
-		"monthlyRevenue":       monthlyRevenue,
-		"totalContent":         totalContent,
-		"pendingApprovals":     pendingApprovals,
-		"concurrentStreams":    concurrentStreams,
-		"storageUsedGb":        storageUsedGb,
-		"storageTotalGb":       storageTotalGb,
-		"avgCompletionRate":    avgCompletion,
-		"dailyActiveUsers":     dailyActiveUsers,
-		"weeklyActiveUsers":    weeklyActiveUsers,
-		"monthlyActiveUsers":   monthlyActiveUsers,
-		"totalWatchHoursToday": totalWatchHoursToday,
-		"totalViews":           totalViews,
-		"uniqueViews24h":       uniqueViews24h,
-		"totalBanners":         totalBanners,
-		"totalGenres":          totalGenres,
-		"totalCategories":      totalCategories,
-		"arpu":                 arpu,
-		"arppu":                arppu,
-		"revenueAttribution":   revAttr,
-		"paymentMetrics":       map[string]interface{}{"successRate": successRate, "totalCollected": totalCollected, "successful": successPayments, "failed": failedPayments, "total": totalPayments},
-		"subscriptionMetrics":  map[string]interface{}{"churnRate": churnRate, "cancelled": cancelledSubs, "expired": expiredSubs, "active": activeSubs},
-		"engagementMetrics":    map[string]interface{}{"retentionRate30d": retention30d, "returningUsers30d": returningUsers30d},
-		"funnelMetrics":        map[string]interface{}{"visitors": totalUsers, "registered": totalUsers, "subscribed": activeSubs, "activeViewers": returningUsers30d, "payingUsers": payingUsers, "signupToPaidRate": signupToPaid},
-		"geoMetrics":           map[string]interface{}{"topCountries": geoRows, "topMarkets": topMarkets},
-		"liveStreams":          liveStreams,
-		"timeSeriesTrends":     map[string]interface{}{"7d": trends7d, "30d": trends30d, "90d": trends90d, "12m": trends12m},
-		"weeklyWatchHours":     weeklyWatchHours,
-		"deviceBreakdown":      devRows,
-		"topContent":           topContent,
+		"totalUsers":              totalUsers,
+		"activeSubscribers":       activeSubs,
+		"monthlyRevenue":          monthlyRevenue,
+		"totalContent":            totalContent,
+		"pendingApprovals":        pendingApprovals,
+		"concurrentStreams":       concurrentStreams,
+		"storageUsedGb":           storageUsedGb,
+		"storageTotalGb":          storageTotalGb,
+		"avgCompletionRate":       avgCompletion,
+		"dailyActiveUsers":        dailyActiveUsers,
+		"weeklyActiveUsers":       weeklyActiveUsers,
+		"monthlyActiveUsers":      monthlyActiveUsers,
+		"totalWatchHoursToday":    totalWatchHoursToday,
+		"totalViews":              totalViews,
+		"uniqueViews24h":          uniqueViews24h,
+		"totalBanners":            totalBanners,
+		"totalGenres":             totalGenres,
+		"totalCategories":         totalCategories,
+		"arpu":                    arpu,
+		"arppu":                   arppu,
+		"revenueAttribution":      revAttr,
+		"paymentMetrics":          map[string]interface{}{"successRate": successRate, "totalCollected": totalCollected, "successful": successPayments, "failed": failedPayments, "total": totalPayments},
+		"subscriptionMetrics":     map[string]interface{}{"churnRate": churnRate, "cancelled": cancelledSubs, "expired": expiredSubs, "active": activeSubs},
+		"engagementMetrics":       map[string]interface{}{"retentionRate30d": retention30d, "returningUsers30d": returningUsers30d},
+		"funnelMetrics":           map[string]interface{}{"visitors": totalUsers, "registered": totalUsers, "subscribed": activeSubs, "activeViewers": returningUsers30d, "payingUsers": payingUsers, "signupToPaidRate": signupToPaid},
+		"geoMetrics":              map[string]interface{}{"topCountries": geoRows, "topMarkets": topMarkets},
+		"liveStreams":             liveStreams,
+		"timeSeriesTrends":        map[string]interface{}{"7d": trends7d, "30d": trends30d, "90d": trends90d, "12m": trends12m},
+		"weeklyWatchHours":        weeklyWatchHours,
+		"deviceBreakdown":         devRows,
+		"topContent":              topContent,
 		"infrastructureTelemetry": infraTelemetry,
 	}
 }
@@ -345,23 +319,23 @@ func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) ma
 	paidStatuses := []string{"SUCCESS", "CAPTURED", "PAID", "COMPLETED"}
 
 	var (
-		totalUsers, activeSubs, totalContent                                  int64
-		monthlyRevenue                                                        float64
-		dailyActiveUsers, weeklyActiveUsers, monthlyActiveUsers               int64
-		contentViewsSum, totalWatchHistory                                    int64
-		uniqueViews24h, concurrentStreams                                     int64
-		totalWatchHoursToday, avgCompletion                                   float64
-		trends7d, trends30d, trends90d, trends12m                             []repositories.TrendPoint
-		devRows                                                               []repositories.DeviceBreakdownItem
-		topContent                                                            []repositories.TopContentItem
-		totalPayments, successPayments, failedPayments                        int64
-		totalCollected                                                        float64
-		cancelledSubs, expiredSubs, payingUsers, returningUsers30d            int64
-		tvodRev, adsRev                                                       float64
-		geoRows                                                               []repositories.GeoStatItem
-		refundedPayments, pendingPayments                                     int64
-		refundAmount, avgSessionMinutes                                       float64
-		failureReasons, byContentType                                         []map[string]interface{}
+		totalUsers, activeSubs, totalContent                       int64
+		monthlyRevenue                                             float64
+		dailyActiveUsers, weeklyActiveUsers, monthlyActiveUsers    int64
+		contentViewsSum, totalWatchHistory                         int64
+		uniqueViews24h, concurrentStreams                          int64
+		totalWatchHoursToday, avgCompletion                        float64
+		trends7d, trends30d, trends90d, trends12m                  []repositories.TrendPoint
+		devRows                                                    []repositories.DeviceBreakdownItem
+		topContent                                                 []repositories.TopContentItem
+		totalPayments, successPayments, failedPayments             int64
+		totalCollected                                             float64
+		cancelledSubs, expiredSubs, payingUsers, returningUsers30d int64
+		tvodRev, adsRev                                            float64
+		geoRows                                                    []repositories.GeoStatItem
+		refundedPayments, pendingPayments                          int64
+		refundAmount, avgSessionMinutes                            float64
+		failureReasons, byContentType                              []map[string]interface{}
 	)
 
 	g, gctx := errgroup.WithContext(ctx)
@@ -443,15 +417,15 @@ func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) ma
 	}
 
 	return map[string]interface{}{
-		"timeframe": tf,
+		"timeframe":  tf,
 		"totalUsers": totalUsers, "activeSubscribers": activeSubs, "totalContent": totalContent,
 		"monthlyRevenue": monthlyRevenue, "arpu": arpu, "arppu": arppu,
 		"dailyActiveUsers": dailyActiveUsers, "weeklyActiveUsers": weeklyActiveUsers, "monthlyActiveUsers": monthlyActiveUsers,
 		"totalViews": totalViews, "uniqueViews24h": uniqueViews24h, "totalWatchHoursToday": totalWatchHoursToday,
 		"avgCompletionRate": avgCompletion, "concurrentStreams": concurrentStreams,
 		"timeSeriesTrends": map[string]interface{}{"7d": trends7d, "30d": trends30d, "90d": trends90d, "12m": trends12m},
-		"deviceBreakdown": devRows, "topContent": topContent,
-		"revenueAttribution": map[string]interface{}{"monthly": map[string]interface{}{"svod": math.Round(svodRev*100) / 100, "tvod": math.Round(tvodRev*100) / 100, "ads": math.Round(adsRev*100) / 100, "total": math.Round((svodRev+tvodRev+adsRev)*100) / 100}},
+		"deviceBreakdown":  devRows, "topContent": topContent,
+		"revenueAttribution":  map[string]interface{}{"monthly": map[string]interface{}{"svod": math.Round(svodRev*100) / 100, "tvod": math.Round(tvodRev*100) / 100, "ads": math.Round(adsRev*100) / 100, "total": math.Round((svodRev+tvodRev+adsRev)*100) / 100}},
 		"subscriptionMetrics": map[string]interface{}{"churnRate": churnRate, "cancelled": cancelledSubs, "expired": expiredSubs, "active": activeSubs},
 		"paymentMetrics":      map[string]interface{}{"successRate": successRate, "totalCollected": math.Round(totalCollected*100) / 100, "successful": successPayments, "success": successPayments, "failed": failedPayments, "pending": pendingPayments, "refunded": refundedPayments, "refundAmount": refundAmount, "failureReasons": failureReasons, "total": totalPayments},
 		"funnelMetrics":       map[string]interface{}{"visitors": totalUsers, "registered": totalUsers, "subscribed": activeSubs, "activeViewers": returningUsers30d, "payingUsers": payingUsers, "signupToPaidRate": signupToPaid, "signupToActiveRate": signupToActiveRate},

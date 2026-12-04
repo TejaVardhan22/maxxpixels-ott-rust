@@ -29,12 +29,14 @@ import {
   UploadOutlined,
 } from "@ant-design/icons";
 import { apiGet, apiPost, apiPut, apiUpload, extractArray } from "../../providers/api";
+import { producerDocumentUrl } from "../../utils/externalUrl";
+import { ProducerMFASetting } from "../../components/ProducerMFASetting";
 
 const { Text } = Typography;
 const PRODUCER_PORTAL_URL = "https://producer.maxxpixels.com/login";
 
 const uploadDoc = async (file: File, folder: string) => {
-  const res = await apiUpload(`/storage/upload?folder=${encodeURIComponent(folder)}`, file);
+  const res = await apiUpload(`/admin/producers/documents?folder=${encodeURIComponent(folder)}`, file);
   return res?.url || res?.fileUrl || res?.publicUrl || res?.path || res?.key || "";
 };
 
@@ -45,6 +47,7 @@ const DocUpload: React.FC<{ value?: string; onChange?: (v: string) => void; fold
   label,
 }) => {
   const [uploading, setUploading] = useState(false);
+  const href = producerDocumentUrl(value);
   return (
     <Space direction="vertical" style={{ width: "100%" }} size={4}>
       <Upload
@@ -69,8 +72,8 @@ const DocUpload: React.FC<{ value?: string; onChange?: (v: string) => void; fold
           {value ? `Replace ${label}` : `Upload ${label}`}
         </Button>
       </Upload>
-      {value ? (
-        <a href={value} target="_blank" rel="noreferrer">
+      {href ? (
+        <a href={href} target="_blank" rel="noreferrer">
           View uploaded file
         </a>
       ) : (
@@ -121,12 +124,12 @@ export const ProducerDetailPage: React.FC = () => {
       status: p.status || "APPROVED",
       kycStatus: p.kycStatus || "PENDING",
       defaultRevenueSharePercentage: Number(p.revenueSharePercent ?? p.revenueShare ?? 70),
-      aadharNumber: p.aadharNumber || p.aadhaarNumber || "",
-      panNumber: p.panNumber || "",
-      gstNumber: p.gstNumber || "",
-      bankName: p.bankName || "",
-      bankAccountNumber: p.bankAccountNumber || p.accountNumber || "",
-      ifscCode: p.ifscCode || p.bankIfsc || "",
+      aadharNumber: "",
+      panNumber: "",
+      gstNumber: "",
+      bankName: "",
+      bankAccountNumber: "",
+      ifscCode: "",
       aadharDocUrl: p.aadharDocUrl || p.aadhaarDocUrl || "",
       panDocUrl: p.panDocUrl || "",
       bankDocUrl: p.bankDocUrl || "",
@@ -165,6 +168,9 @@ export const ProducerDetailPage: React.FC = () => {
     if (!id) return;
     try {
       const values = await form.validateFields();
+      for (const key of ["aadharNumber", "panNumber", "gstNumber", "bankName", "bankAccountNumber", "ifscCode"]) {
+        if (!values[key]?.trim()) delete values[key];
+      }
       setSaving(true);
       const updated = await apiPut<any>(`/admin/producers/${id}`, values);
       message.success("Producer onboarding details updated");
@@ -289,42 +295,22 @@ export const ProducerDetailPage: React.FC = () => {
               <Descriptions.Item label="Revenue Share">
                 {producer.revenueSharePercent ?? producer.revenueShare ?? "—"}%
               </Descriptions.Item>
-              <Descriptions.Item label="Aadhaar">{producer.aadharNumber || producer.aadhaarNumber || "—"}</Descriptions.Item>
-              <Descriptions.Item label="PAN">{producer.panNumber || "—"}</Descriptions.Item>
-              <Descriptions.Item label="GSTIN">{producer.gstNumber || "—"}</Descriptions.Item>
-              <Descriptions.Item label="Bank Name">{producer.bankName || "—"}</Descriptions.Item>
+              <Descriptions.Item label="Aadhaar">{producer.hasAadhaar ? "On file" : "—"}</Descriptions.Item>
+              <Descriptions.Item label="PAN">{producer.hasPan ? "On file" : "—"}</Descriptions.Item>
+              <Descriptions.Item label="GSTIN">{producer.hasGst ? "On file" : "—"}</Descriptions.Item>
               <Descriptions.Item label="Bank Account">
-                {producer.bankAccountNumber || producer.accountNumber || "—"}
+                {producer.hasBankAccount ? "On file" : "—"}
               </Descriptions.Item>
-              <Descriptions.Item label="IFSC Code">{producer.ifscCode || producer.bankIfsc || "—"}</Descriptions.Item>
               <Descriptions.Item label="Documents" span={2}>
                 <Space wrap>
-                  {(producer.aadharDocUrl || producer.aadhaarDocUrl) && (
-                    <a href={producer.aadharDocUrl || producer.aadhaarDocUrl} target="_blank" rel="noreferrer">
-                      Aadhaar Doc
-                    </a>
-                  )}
-                  {producer.panDocUrl && (
-                    <a href={producer.panDocUrl} target="_blank" rel="noreferrer">
-                      PAN Doc
-                    </a>
-                  )}
-                  {producer.bankDocUrl && (
-                    <a href={producer.bankDocUrl} target="_blank" rel="noreferrer">
-                      Bank Proof
-                    </a>
-                  )}
-                  {(producer.agreementUrl || producer.signedAgreementUrl) && (
-                    <a href={producer.agreementUrl || producer.signedAgreementUrl} target="_blank" rel="noreferrer">
-                      Agreement
-                    </a>
-                  )}
-                  {!producer.aadharDocUrl &&
-                    !producer.aadhaarDocUrl &&
-                    !producer.panDocUrl &&
-                    !producer.bankDocUrl &&
-                    !producer.agreementUrl &&
-                    !producer.signedAgreementUrl && "—"}
+                  {[
+                    ["Aadhaar Doc", producerDocumentUrl(producer.aadharDocUrl) || producerDocumentUrl(producer.aadhaarDocUrl)],
+                    ["PAN Doc", producerDocumentUrl(producer.panDocUrl)],
+                    ["Bank Proof", producerDocumentUrl(producer.bankDocUrl)],
+                    ["Agreement", producerDocumentUrl(producer.agreementUrl) || producerDocumentUrl(producer.signedAgreementUrl)],
+                  ].filter(([, href]) => href).map(([label, href]) => (
+                    <a key={label} href={href} target="_blank" rel="noreferrer">{label}</a>
+                  ))}
                 </Space>
               </Descriptions.Item>
               <Descriptions.Item label="User ID">{producer.userId || "—"}</Descriptions.Item>
@@ -336,6 +322,12 @@ export const ProducerDetailPage: React.FC = () => {
             </Descriptions>
           )}
         </Card>
+
+        {producer?.userId && (
+          <Card size="small" title="Producer MFA" style={{ marginBottom: 16 }}>
+            <ProducerMFASetting key={producer.userId} userId={producer.userId} />
+          </Card>
+        )}
 
         <Card title={`Producer Content (${content.length})`}>
           <Table

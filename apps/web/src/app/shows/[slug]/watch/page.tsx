@@ -4,11 +4,12 @@ import type { Metadata } from 'next';
 
 export const revalidate = 60;
 
-export async function generateMetadata({
-  params,
-}: {
-  params: { slug: string };
-}): Promise<Metadata> {
+export async function generateMetadata(
+  props: {
+    params: Promise<{ slug: string }>;
+  }
+): Promise<Metadata> {
+  const params = await props.params;
   const content = (await fetchContentDetailServer(params.slug)) as any;
   const title = String(content?.title || content?.name || params.slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()));
   const description = String(content?.shortDescription || content?.description || `Stream episodes of ${title} online on MaxxPixels.`);
@@ -21,6 +22,7 @@ export async function generateMetadata({
   };
 }
 
-export default function ShowWatchSlugPage({ params }: { params: { slug: string } }) {
+export default async function ShowWatchSlugPage(props: { params: Promise<{ slug: string }> }) {
+  const params = await props.params;
   return <UniversalWatchExperience slug={params.slug} contentType="series" />;
 }

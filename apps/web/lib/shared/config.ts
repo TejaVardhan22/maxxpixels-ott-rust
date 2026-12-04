@@ -33,7 +33,7 @@ export function normalizeApiBaseUrl(baseUrl: string): string {
 export function setApiConfig(config: OttApiConfig): void {
   runtimeConfig = {
     ...config,
-    baseUrl: normalizeApiBaseUrl(config.baseUrl),
+    baseUrl: typeof window === "undefined" ? normalizeApiBaseUrl(config.baseUrl) : "/api/v1",
     investorBaseUrl: config.investorBaseUrl
       ? normalizeApiBaseUrl(config.investorBaseUrl)
       : config.investorBaseUrl,

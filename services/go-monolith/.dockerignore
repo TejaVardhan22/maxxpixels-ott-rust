@@ -1,0 +1,13 @@
+.env
+.env.*
+credentials.json
+data/
+tmp/
+main
+*.sql
+*.sql.gz
+*.dump.age
+*.dump.age.json
+*.identity
+*.signing
+*keyring*.json

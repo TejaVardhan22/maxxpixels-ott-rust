@@ -130,7 +130,7 @@ func (h *ContentHandler) GetContent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err != nil || c == nil {
+	if err != nil || c == nil || !strings.EqualFold(c.Status, "PUBLISHED") {
 		http.Error(w, "content not found", 404)
 		return
 	}

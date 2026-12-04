@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	cryptorand "crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -18,17 +20,19 @@ import (
 	"time"
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
+	"github.com/maxxpixels/go-monolith/internal/notification"
 	"github.com/maxxpixels/go-monolith/internal/repository"
 	"github.com/maxxpixels/go-monolith/pkg/async"
 	"github.com/maxxpixels/go-monolith/pkg/auth"
 	"github.com/maxxpixels/go-monolith/pkg/cache"
+	"github.com/maxxpixels/go-monolith/pkg/httpx"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/sync/errgroup"
 )
 
-type storedOTP struct {
-	OTP      string `json:"otp"`
-	Attempts int    `json:"attempts"`
+type loginOTPStore interface {
+	StoreLoginOTP(ctx context.Context, key, code string, ttl time.Duration) error
+	ConsumeLoginOTP(ctx context.Context, key, code string) (string, error)
 }
 
 type tvPairSession struct {
@@ -45,14 +49,27 @@ type tvPairSession struct {
 
 // AuthDomainService orchestrates OTP auth, user profiles, devices, TV pairing, and referrals.
 type AuthDomainService struct {
-	repo         repositories.AuthAccountRepository
-	tokenManager *auth.TokenManager
-	redis        *cache.Store
-	uploader     StorageUploader
-	async        *async.Dispatcher
-	httpClient   *http.Client
-	tvCodesMu    sync.RWMutex
-	tvCodes      map[string]*tvPairSession
+	repo                repositories.AuthAccountRepository
+	tokenManager        *auth.TokenManager
+	redis               *cache.Store
+	otpStore            loginOTPStore
+	portalEmail         *notification.EmailSender
+	portalAuthenticator *portalAuthenticator
+	portalPolicy        func(context.Context, int64) SecurityPolicy
+	allowRate           func(context.Context, string, int64, time.Duration) (bool, int64)
+	uploader            StorageUploader
+	async               *async.Dispatcher
+	httpClient          *http.Client
+	tvCodesMu           sync.RWMutex
+	tvCodes             map[string]*tvPairSession
+}
+
+func (s *AuthDomainService) SetPortalEmail(sender *notification.EmailSender) {
+	s.portalEmail = sender
+}
+
+func (s *AuthDomainService) SetPortalPolicy(policy func(context.Context, int64) SecurityPolicy) {
+	s.portalPolicy = policy
 }
 
 // NewAuthDomainService creates an AuthDomainService.
@@ -70,6 +87,8 @@ func NewAuthDomainService(
 		repo:         repo,
 		tokenManager: tokenManager,
 		redis:        redis,
+		otpStore:     redis,
+		allowRate:    httpx.NewRateLimiter(redis),
 		uploader:     uploader,
 		async:        asyncDispatcher,
 		httpClient:   &http.Client{Timeout: 20 * time.Second},
@@ -96,39 +115,59 @@ func NormalizeIndianPhone(raw string) (plus91 string, last10 string, ok bool) {
 	return "+91" + s, s, true
 }
 
-func (s *AuthDomainService) verifyRecaptchaIfPresent(ctx context.Context, token string) {
+func (s *AuthDomainService) verifyOTPCaptcha(ctx context.Context, token string, required bool) error {
 	token = strings.TrimSpace(token)
-	if token == "" || token == "unconfigured" || token == "recaptcha-fallback" {
-		return
+	if token == "" && !required {
+		return nil
 	}
 	secret := strings.TrimSpace(os.Getenv("RECAPTCHA_SECRET_KEY"))
 	if secret == "" {
 		secret = strings.TrimSpace(os.Getenv("RECAPTCHA_SECRET"))
 	}
 	if secret == "" {
-		return
+		return NewServiceError(http.StatusServiceUnavailable, "Verification is temporarily unavailable")
 	}
+	invalid := NewServiceJSONError(http.StatusBadRequest, map[string]interface{}{
+		"code": "OTP_CAPTCHA_REQUIRED", "message": "Complete the verification challenge and try again.",
+	})
+	if token == "" || token == "unconfigured" || token == "recaptcha-fallback" || len(token) > 8192 {
+		return invalid
+	}
+	unavailable := NewServiceError(http.StatusServiceUnavailable, "Verification is temporarily unavailable")
 	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	form := url.Values{"secret": {secret}, "response": {token}}
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "https://www.google.com/recaptcha/api/siteverify", strings.NewReader(form.Encode()))
 	if err != nil {
-		return
+		return unavailable
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		log.Printf("[RECAPTCHA] error: %v", err)
-		return
+		return unavailable
 	}
 	defer resp.Body.Close()
-	var body map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return
+	var verification struct {
+		Success  bool     `json:"success"`
+		Hostname string   `json:"hostname"`
+		Errors   []string `json:"error-codes"`
 	}
-	if ok, _ := body["success"].(bool); !ok {
-		log.Printf("[RECAPTCHA] failed: %v", body["error-codes"])
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&verification) != nil {
+		return unavailable
 	}
+	if !verification.Success || verification.Hostname == "" || len(verification.Errors) > 0 {
+		return invalid
+	}
+	hosts := strings.TrimSpace(os.Getenv("RECAPTCHA_ALLOWED_HOSTS"))
+	if hosts == "" {
+		hosts = "maxxpixels.com,www.maxxpixels.com"
+	}
+	for _, host := range strings.Split(hosts, ",") {
+		if strings.EqualFold(strings.TrimSpace(host), verification.Hostname) {
+			return nil
+		}
+	}
+	return invalid
 }
 
 func (s *AuthDomainService) sendSmsOTPMsg91(ctx context.Context, phoneLast10, otp string) string {
@@ -139,9 +178,8 @@ func (s *AuthDomainService) sendSmsOTPMsg91(ctx context.Context, phoneLast10, ot
 		senderID = "MAXXPX"
 	}
 	formattedMobile := "91" + phoneLast10
-	log.Printf("[OTP DISPATCH] mobile=%s otp=%s", formattedMobile, otp)
 	if authKey == "" || templateID == "" {
-		log.Printf("[OTP DISPATCH] MSG91 not configured, fallback logger for %s", formattedMobile)
+		log.Print("[OTP DISPATCH] MSG91 not configured")
 		return "FALLBACK_LOGGER"
 	}
 	payload := map[string]interface{}{
@@ -167,7 +205,7 @@ func (s *AuthDomainService) sendSmsOTPMsg91(ctx context.Context, phoneLast10, ot
 				hasErr = true
 			}
 		}
-		log.Printf("[MSG91 FLOW] status=%d body=%s", res.StatusCode, string(body))
+		log.Printf("[MSG91 FLOW] status=%d", res.StatusCode)
 		if !hasErr {
 			return "MSG91"
 		}
@@ -175,8 +213,9 @@ func (s *AuthDomainService) sendSmsOTPMsg91(ctx context.Context, phoneLast10, ot
 		log.Printf("[MSG91 FLOW] error: %v", err)
 	}
 
-	u := fmt.Sprintf("https://control.msg91.com/api/v5/otp?template_id=%s&mobile=%s&otp=%s&authkey=%s", templateID, formattedMobile, otp, authKey)
-	req2, _ := http.NewRequestWithContext(ctx, "POST", u, nil)
+	params := url.Values{"template_id": {templateID}, "mobile": {formattedMobile}, "otp": {otp}}
+	req2, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://control.msg91.com/api/v5/otp?"+params.Encode(), nil)
+	req2.Header.Set("authkey", authKey)
 	req2.Header.Set("accept", "application/json")
 	if res, err := s.httpClient.Do(req2); err == nil {
 		defer res.Body.Close()
@@ -191,44 +230,14 @@ func (s *AuthDomainService) sendSmsOTPMsg91(ctx context.Context, phoneLast10, ot
 				hasErr = true
 			}
 		}
-		log.Printf("[MSG91 OTP] status=%d body=%s", res.StatusCode, string(body))
+		log.Printf("[MSG91 OTP] status=%d", res.StatusCode)
 		if !hasErr {
 			return "MSG91"
 		}
 	} else {
-		log.Printf("[MSG91 OTP] error: %v", err)
+		log.Print("[MSG91 OTP] request failed")
 	}
 	return "FALLBACK_AFTER_ERROR"
-}
-
-func (s *AuthDomainService) otpRedisGet(ctx context.Context, key string) (*storedOTP, bool) {
-	if s.redis == nil {
-		return nil, false
-	}
-	val, ok := s.redis.Get(ctx, key)
-	if !ok || val == "" {
-		return nil, false
-	}
-	var st storedOTP
-	if err := json.Unmarshal([]byte(val), &st); err != nil {
-		return nil, false
-	}
-	return &st, true
-}
-
-func (s *AuthDomainService) otpRedisSet(ctx context.Context, key string, st storedOTP, ttl time.Duration) {
-	if s.redis == nil {
-		return
-	}
-	b, _ := json.Marshal(st)
-	_ = s.redis.Set(ctx, key, string(b), ttl)
-}
-
-func (s *AuthDomainService) otpRedisDel(ctx context.Context, key string) {
-	if s.redis == nil {
-		return
-	}
-	_ = s.redis.Del(ctx, key)
 }
 
 func bodyStr(body map[string]interface{}, keys ...string) string {
@@ -254,13 +263,15 @@ func (s *AuthDomainService) findUserByPhone(ctx context.Context, raw string) (ma
 }
 
 // SendOTP validates the request, enforces account status, generates OTP, stores it in Redis, and dispatches SMS.
-func (s *AuthDomainService) SendOTP(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
+func (s *AuthDomainService) SendOTP(ctx context.Context, body map[string]interface{}, browser bool) (map[string]interface{}, error) {
 	rawPhone := bodyStr(body, "mobileNumber", "mobile_number", "phone", "mobile", "phoneNumber", "phone_number", "identifier")
-	s.verifyRecaptchaIfPresent(ctx, bodyStr(body, "recaptchaToken", "recaptcha_token", "captchaToken", "captcha_token", "g-recaptcha-response"))
-
 	plus, last10, ok := NormalizeIndianPhone(rawPhone)
 	if !ok {
 		return nil, BadRequestErr("Valid mobile number is required")
+	}
+	required := browser || strings.EqualFold(strings.TrimSpace(os.Getenv("REQUIRE_VIEWER_OTP_CAPTCHA")), "true")
+	if err := s.verifyOTPCaptcha(ctx, bodyStr(body, "recaptchaToken", "recaptcha_token", "captchaToken", "captcha_token", "g-recaptcha-response"), required); err != nil {
+		return nil, err
 	}
 	mode := strings.ToLower(bodyStr(body, "mode"))
 	isReg := mode == "register"
@@ -273,25 +284,39 @@ func (s *AuthDomainService) SendOTP(ctx context.Context, body map[string]interfa
 	}
 
 	existing, _ := s.findUserByPhone(ctx, plus)
-	if isReg {
-		if existing != nil {
-			return nil, ConflictErr("User already exists")
-		}
-	} else {
-		if existing == nil {
-			return nil, NotFoundErr("This mobile number is not registered. Please sign up to create an account.")
-		}
-		if st := strings.ToUpper(fmt.Sprintf("%v", existing["status"])); st == "BLOCKED" || st == "SUSPENDED" {
+	if existing != nil {
+		if !AccountAllowsLogin(bodyStr(existing, "status")) {
 			return nil, ForbiddenErr("Your account is blocked or suspended. Please contact support.")
 		}
+		existingID := repository.ToInt64(existing["id"])
+		producerOnly := s.repo.IsProducerOnlyUser(ctx, existingID)
+		if isReg {
+			if !producerOnly {
+				return nil, ConflictErr("User already exists")
+			}
+			// Producer-only accounts are allowed to register for a Viewer (ROLE_USER) role via OTP.
+		} else if producerOnly {
+			return nil, ForbiddenErr("This mobile number belongs to a Producer account. Please register as a Viewer (User) first to watch or take a subscription.")
+		}
+	} else if !isReg {
+		return nil, NotFoundErr("This mobile number is not registered. Please sign up to create an account.")
+	}
+	if allowed, _ := s.allowRate(ctx, "otp-dispatch:"+plus, 3, time.Minute); !allowed {
+		return nil, NewServiceError(http.StatusTooManyRequests, "Too many OTP requests. Try again shortly.")
 	}
 
-	otpCode := fmt.Sprintf("%06d", time.Now().UnixNano()%1000000)
-	if s.redis == nil {
-		log.Printf("[OTP] Redis unavailable, OTP for %s: %s", plus, otpCode)
+	random, err := cryptorand.Int(cryptorand.Reader, big.NewInt(1000000))
+	if err != nil {
+		return nil, NewServiceError(503, "OTP service unavailable")
 	}
-	s.otpRedisSet(ctx, "otp:"+plus, storedOTP{OTP: otpCode, Attempts: 0}, 5*time.Minute)
+	otpCode := fmt.Sprintf("%06d", random.Int64())
+	if err := s.otpStore.StoreLoginOTP(ctx, "otp:"+plus, otpCode, 5*time.Minute); err != nil {
+		return nil, NewServiceError(503, "OTP service unavailable")
+	}
 	provider := s.sendSmsOTPMsg91(ctx, last10, otpCode)
+	if provider != "MSG91" {
+		return nil, NewServiceError(503, "Unable to send OTP")
+	}
 
 	return map[string]interface{}{
 		"accepted": true, "success": true, "phone": plus, "mobile": plus, "identifier": plus,
@@ -308,25 +333,18 @@ func (s *AuthDomainService) VerifyOTP(ctx context.Context, body map[string]inter
 		return nil, BadRequestErr("Phone number and OTP are required")
 	}
 
-	key := "otp:" + plus
-	stored, found := s.otpRedisGet(ctx, key)
-	allowTest := submitted == "123456" ||
-		(os.Getenv("ALLOW_FIXED_TEST_OTP") == "true" && submitted == os.Getenv("FIXED_TEST_OTP")) ||
-		(os.Getenv("GO_ENV") != "production" && submitted == "123456")
-	if !found && !allowTest {
-		return nil, BadRequestErr("OTP has expired or was not requested")
+	result, err := s.otpStore.ConsumeLoginOTP(ctx, "otp:"+plus, submitted)
+	if err != nil {
+		return nil, NewServiceError(503, "OTP service unavailable")
 	}
-	if found {
-		if stored.Attempts >= 5 {
-			s.otpRedisDel(ctx, key)
-			return nil, BadRequestErr("Maximum OTP verification attempts exceeded. Please request a new OTP.")
-		}
-		if stored.OTP != submitted && !allowTest {
-			stored.Attempts++
-			s.otpRedisSet(ctx, key, *stored, 5*time.Minute)
-			return nil, BadRequestErr("Invalid OTP entered")
-		}
-		s.otpRedisDel(ctx, key)
+	switch result {
+	case "verified":
+	case "invalid":
+		return nil, BadRequestErr("Invalid OTP entered")
+	case "locked":
+		return nil, BadRequestErr("Maximum OTP verification attempts exceeded. Please request a new OTP.")
+	default:
+		return nil, BadRequestErr("OTP has expired or was not requested")
 	}
 
 	mode := strings.ToLower(bodyStr(body, "mode"))
@@ -350,17 +368,19 @@ func (s *AuthDomainService) VerifyOTP(ctx context.Context, body map[string]inter
 	email := strings.ToLower(bodyStr(body, "email"))
 
 	userRow, _ := s.findUserByPhone(ctx, plus)
-	if isReg && userRow != nil {
-		return nil, ConflictErr("User already exists")
-	}
-	if userRow == nil && !isReg {
-		return nil, NotFoundErr("This mobile number is not registered. Please register first.")
-	}
-
 	now := time.Now().UTC()
 	var userID int64
 	isNew := false
+	userRoleActivated := false
 	if userRow == nil {
+		if !isReg {
+			return nil, NotFoundErr("This mobile number is not registered. Please register first.")
+		}
+		if email != "" {
+			if existingByEmail, errEmail := s.repo.FindUserByEmail(ctx, email); errEmail == nil && existingByEmail != nil {
+				return nil, ConflictErr("This email is already linked to an existing account. Please register with the mobile number on your Producer account or use a different email address.")
+			}
+		}
 		isNew = true
 		uuid := fmt.Sprintf("%d-%d", now.UnixNano(), time.Now().UnixNano()%100000)
 		var err error
@@ -370,16 +390,29 @@ func (s *AuthDomainService) VerifyOTP(ctx context.Context, body map[string]inter
 		}
 	} else {
 		userID = repository.ToInt64(userRow["id"])
-		st := strings.ToUpper(fmt.Sprintf("%v", userRow["status"]))
-		if st == "BLOCKED" || st == "SUSPENDED" {
+		if !AccountAllowsLogin(bodyStr(userRow, "status")) {
 			return nil, UnauthorizedErr("Your account has been suspended. Please contact support.")
 		}
-		_ = s.repo.UpdateUserLogin(ctx, userID, email, now)
+		producerOnly := s.repo.IsProducerOnlyUser(ctx, userID)
+		if isReg {
+			if !producerOnly {
+				return nil, ConflictErr("User already exists")
+			}
+			if err := s.repo.GrantUserRoleAndProfile(ctx, userID, fullName, "", plus, now); err != nil {
+				return nil, err
+			}
+			userRoleActivated = true
+		} else {
+			if producerOnly {
+				return nil, ForbiddenErr("This mobile number belongs to a Producer account. Please register as a Viewer (User) first to watch or take a subscription.")
+			}
+			_ = s.repo.UpdateUserLogin(ctx, userID, "", now)
+		}
 	}
 
 	devIn := extractDeviceUpsertInput(body, "ANDROID")
 	if devIn.DeviceID != "" {
-		if devErr := s.checkAndUpsertDevice(ctx, userID, devIn, now); devErr != nil {
+		if devErr := s.checkAndUpsertDevice(ctx, userID, devIn, now, true); devErr != nil {
 			return nil, devErr
 		}
 	}
@@ -407,11 +440,14 @@ func (s *AuthDomainService) VerifyOTP(ctx context.Context, body map[string]inter
 		}
 	}
 
-	access, _ := s.tokenManager.SignAccessToken(userID, uEmail, uPhone, roleNames)
-	refresh, _, _ := s.tokenManager.SignRefreshToken(userID)
+	access, _ := s.tokenManager.SignDeviceAccessToken(userID, uEmail, uPhone, ViewerLoginRoles(roleNames), devIn.DeviceID, 0)
+	refresh, err := s.tokenManager.IssueDeviceRefreshToken(ctx, userID, devIn.DeviceID, 0)
+	if err != nil {
+		return nil, fmt.Errorf("issue refresh session: %w", err)
+	}
 
 	return map[string]interface{}{
-		"accessToken": access, "refreshToken": refresh, "tokenType": "Bearer", "isNewUser": isNew,
+		"accessToken": access, "refreshToken": refresh, "tokenType": "Bearer", "isNewUser": isNew, "userRoleActivated": userRoleActivated,
 		"is_buy": isBuyInt, "isBuy": isBuyInt, "is_subscribed": isBuy, "isSubscribed": isBuy,
 		"package_name": packageName, "packageName": packageName, "subscription": activeSub,
 		"avatar_url": uAvatar, "avatarUrl": uAvatar, "image": uAvatar,
@@ -493,11 +529,23 @@ func (s *AuthDomainService) GetOrUpdateProfile(ctx context.Context, userID int64
 		if fn := getS("fullName", "full_name", "name"); fn != "" {
 			upd["full_name"] = fn
 		}
-		if em := strings.ToLower(getS("email")); em != "" {
-			upd["email"] = em
-		}
-		if ph := getS("phone", "mobile_number", "mobileNumber", "phoneNumber"); ph != "" {
-			upd["phone"] = ph
+		em := strings.ToLower(getS("email"))
+		ph := getS("phone", "mobile_number", "mobileNumber", "phoneNumber")
+		if em != "" || ph != "" {
+			current, err := s.repo.GetUserSummaryByID(ctx, userID)
+			if err != nil {
+				return nil, err
+			}
+			if em != "" && !strings.EqualFold(em, bodyStr(current, "email")) {
+				return nil, BadRequestErr("Verify the new email address before changing it")
+			}
+			if ph != "" && ph != bodyStr(current, "phone") {
+				submitted, _, valid := NormalizeIndianPhone(ph)
+				onFile, _, _ := NormalizeIndianPhone(bodyStr(current, "phone"))
+				if !valid || submitted != onFile {
+					return nil, BadRequestErr("The sign-in phone number cannot be changed from this form")
+				}
+			}
 		}
 		if dob := getS("dateOfBirth", "date_of_birth", "dob"); dob != "" {
 			upd["date_of_birth"] = dob
@@ -551,6 +599,9 @@ func (s *AuthDomainService) GetOrUpdateProfile(ctx context.Context, userID int64
 			avatarURL = uploadedURL
 			upd["avatar_url"] = avatarURL
 		} else if av := getS("avatarUrl", "avatar_url", "image"); av != "" && !strings.HasPrefix(av, "file:") && !strings.HasPrefix(av, "content:") {
+			if !validProfileAvatarURL(av) {
+				return nil, BadRequestErr("Choose a valid image URL")
+			}
 			avatarURL = av
 			upd["avatar_url"] = avatarURL
 		}
@@ -620,6 +671,20 @@ func (s *AuthDomainService) GetOrUpdateProfile(ctx context.Context, userID int64
 	}, nil
 }
 
+func validProfileAvatarURL(raw string) bool {
+	if strings.ContainsAny(raw, "\\\r\n\t") || strings.HasPrefix(raw, "//") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil {
+		return false
+	}
+	if u.IsAbs() {
+		return (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != ""
+	}
+	return u.Host == "" && u.Path != ""
+}
+
 // DeleteAvatar clears the authenticated user's profile avatar URL.
 func (s *AuthDomainService) DeleteAvatar(ctx context.Context, userID int64) (map[string]interface{}, error) {
 	if userID <= 0 {
@@ -636,6 +701,14 @@ func (s *AuthDomainService) DeleteAvatar(ctx context.Context, userID int64) (map
 
 // RefreshToken validates a refresh JWT and issues fresh access and refresh tokens.
 func (s *AuthDomainService) RefreshToken(ctx context.Context, refreshToken string) (map[string]interface{}, error) {
+	return s.refreshToken(ctx, refreshToken, false)
+}
+
+func (s *AuthDomainService) RefreshPortalToken(ctx context.Context, refreshToken string) (map[string]interface{}, error) {
+	return s.refreshToken(ctx, refreshToken, true)
+}
+
+func (s *AuthDomainService) refreshToken(ctx context.Context, refreshToken string, portal bool) (map[string]interface{}, error) {
 	refreshToken = strings.TrimSpace(refreshToken)
 	if refreshToken == "" {
 		return nil, BadRequestErr("refreshToken required")
@@ -647,8 +720,11 @@ func (s *AuthDomainService) RefreshToken(ctx context.Context, refreshToken strin
 	if err != nil {
 		return nil, UnauthorizedErr("invalid or expired refresh token")
 	}
-	if claims.TokenType != "" && !strings.EqualFold(claims.TokenType, "refresh") {
+	if claims.TokenType != "refresh" {
 		return nil, UnauthorizedErr("invalid token type")
+	}
+	if portal != auth.IsPortalLoginMethod(claims.LoginMethod) {
+		return nil, UnauthorizedErr("sign in again to continue")
 	}
 	uid, err := claims.ParsedUserID()
 	if err != nil || uid <= 0 {
@@ -658,29 +734,120 @@ func (s *AuthDomainService) RefreshToken(ctx context.Context, refreshToken strin
 	if err != nil || u == nil {
 		return nil, UnauthorizedErr("user not found")
 	}
-	roles, _ := s.repo.GetUserRoleNames(ctx, uid)
+	if !AccountAllowsLogin(bodyStr(u, "status")) {
+		return nil, UnauthorizedErr("account is unavailable")
+	}
+	roles, err := s.repo.GetUserRoleNames(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	var ttl time.Duration
+	if !portal {
+		roles = ViewerLoginRoles(roles)
+	} else {
+		if claims.LoginMethod == auth.PortalProducerPassword && (s.portalPolicy == nil || !s.portalPolicy(ctx, uid).AllowsProducerPassword(roles)) {
+			_ = s.tokenManager.RevokeRefreshToken(ctx, refreshToken)
+			return nil, UnauthorizedErr("Sign in again with Google Authenticator")
+		}
+		switch claims.LoginMethod {
+		case auth.PortalProducerTOTP, auth.PortalProducerPassword:
+			roles = httpx.ProducerSessionRoles(roles)
+		case auth.PortalTOTP:
+			roles = httpx.LegacyPortalRoles(roles)
+		}
+		if !hasPortalRole(roles) || claims.DeviceID == "" {
+			return nil, UnauthorizedErr("portal access is required")
+		}
+		ttl = min(auth.PortalAccessTTL, time.Until(claims.ExpiresAt.Time))
+		if ttl <= 0 {
+			return nil, UnauthorizedErr("sign in again to continue")
+		}
+	}
 	email, _ := u["email"].(string)
 	phone, _ := u["phone"].(string)
-	access, err := s.tokenManager.SignAccessToken(uid, email, phone, roles)
+	if claims.DeviceID != "" {
+		if err := s.CheckDeviceAccess(ctx, uid, claims.DeviceID, time.Unix(0, claims.DeviceAuthTime)); err != nil {
+			_ = s.tokenManager.RevokeRefreshToken(ctx, refreshToken)
+			return nil, err
+		}
+	}
+	access, err := s.tokenManager.SignDeviceAccessTokenAt(uid, email, phone, roles, claims.DeviceID, ttl, time.Unix(0, claims.DeviceAuthTime), claims.LoginMethod)
 	if err != nil {
 		return nil, NewServiceError(500, "failed to sign access token")
 	}
-	newRefresh, _, err := s.tokenManager.SignRefreshToken(uid)
+	newRefresh, err := s.tokenManager.RotateRefreshToken(ctx, refreshToken)
+	if errors.Is(err, auth.ErrInvalidRefresh) {
+		return nil, UnauthorizedErr("invalid or expired refresh session")
+	}
 	if err != nil {
-		return nil, NewServiceError(500, "failed to sign refresh token")
+		return nil, fmt.Errorf("rotate refresh session: %w", err)
 	}
 	return map[string]interface{}{
-		"success":      true,
-		"status":       200,
-		"accessToken":  access,
-		"refreshToken": newRefresh,
-		"tokenType":    "Bearer",
+		"success":          true,
+		"status":           200,
+		"accessToken":      access,
+		"refreshToken":     newRefresh,
+		"refreshExpiresIn": time.Until(claims.ExpiresAt.Time),
+		"tokenType":        "Bearer",
+		"user":             map[string]interface{}{"id": uid, "email": email, "phone": phone, "fullName": u["full_name"], "roles": roles},
 		"data": map[string]interface{}{
 			"accessToken":  access,
 			"refreshToken": newRefresh,
 			"tokenType":    "Bearer",
 		},
 	}, nil
+}
+
+func (s *AuthDomainService) Logout(ctx context.Context, refreshToken string) error {
+	refreshToken = strings.TrimSpace(refreshToken)
+	if s.tokenManager == nil || refreshToken == "" {
+		return nil
+	}
+	if err := s.tokenManager.RevokeRefreshToken(ctx, refreshToken); err != nil {
+		return err
+	}
+	claims, err := s.tokenManager.Parse(refreshToken)
+	if err != nil || claims.TokenType != "refresh" || claims.DeviceID == "" || claims.DeviceAuthTime <= 0 {
+		return nil
+	}
+	uid, err := claims.ParsedUserID()
+	if err != nil || uid <= 0 {
+		return nil
+	}
+	authenticatedAt := time.Unix(0, claims.DeviceAuthTime)
+	if err := s.CheckDeviceAccess(ctx, uid, claims.DeviceID, authenticatedAt); err == nil {
+		return s.repo.RevokeUserDevice(ctx, uid, claims.DeviceID)
+	}
+	return nil
+}
+
+func (s *AuthDomainService) LogoutAccess(r *http.Request, browserSession bool) error {
+	if s.tokenManager == nil {
+		return nil
+	}
+	var claims *auth.Claims
+	var err error
+	if browserSession {
+		claims, err = s.tokenManager.ParseAccess(httpx.BrowserAccessCredential(r))
+	} else {
+		claims, err = s.tokenManager.RequestAccessClaims(r)
+	}
+	if err != nil {
+		return nil
+	}
+	ctx := r.Context()
+	revokeErr := s.tokenManager.RevokeAccessToken(ctx, claims)
+	if uid, err := claims.ParsedUserID(); err == nil && uid > 0 && claims.DeviceID != "" && claims.DeviceAuthTime > 0 {
+		authenticatedAt := time.Unix(0, claims.DeviceAuthTime)
+		active, err := s.repo.DeviceAllowsCredential(ctx, uid, claims.DeviceID, authenticatedAt)
+		if err == nil && active {
+			return s.repo.RevokeUserDevice(ctx, uid, claims.DeviceID)
+		}
+		if err == nil {
+			return nil
+		}
+	}
+	return revokeErr
 }
 
 func normalizeDeviceTypeCode(raw interface{}) string {
@@ -790,11 +957,17 @@ func extractDeviceUpsertInput(body map[string]interface{}, fallbackPlatform stri
 	}
 }
 
-func (s *AuthDomainService) checkAndUpsertDevice(ctx context.Context, userID int64, input repositories.DeviceUpsertInput, now time.Time) error {
+func (s *AuthDomainService) checkAndUpsertDevice(ctx context.Context, userID int64, input repositories.DeviceUpsertInput, now time.Time, freshLogin bool) error {
 	if strings.TrimSpace(input.DeviceID) == "" || s.repo == nil {
 		return nil
 	}
-	exists, isActive, _ := s.repo.GetUserDeviceByDeviceID(ctx, userID, input.DeviceID)
+	exists, isActive, err := s.repo.GetUserDeviceByDeviceID(ctx, userID, input.DeviceID)
+	if err != nil {
+		return err
+	}
+	if exists && !isActive && !freshLogin {
+		return ForbiddenErr("This device has been signed out. Sign in again.")
+	}
 	if !(exists && isActive) && !s.repo.IsAdminOrProducerUser(ctx, userID) {
 		plan := s.repo.GetUserActivePlanLimits(ctx, userID)
 		maxDevices := plan.MaxDevices
@@ -837,7 +1010,24 @@ func (s *AuthDomainService) checkAndUpsertDevice(ctx context.Context, userID int
 			})
 		}
 	}
+	input.AllowReactivate = freshLogin
 	return s.repo.UpsertUserDevice(ctx, userID, input, now)
+}
+
+func (s *AuthDomainService) RegisterLoginDevice(ctx context.Context, userID int64, deviceID, platform string) error {
+	input := extractDeviceUpsertInput(map[string]interface{}{"deviceId": deviceID, "platform": platform}, "WEB")
+	return s.checkAndUpsertDevice(ctx, userID, input, time.Now().UTC(), true)
+}
+
+func (s *AuthDomainService) CheckDeviceAccess(ctx context.Context, userID int64, deviceID string, authenticatedAt time.Time) error {
+	active, err := s.repo.DeviceAllowsCredential(ctx, userID, deviceID, authenticatedAt)
+	if err != nil {
+		return err
+	}
+	if !active {
+		return UnauthorizedErr("This device has been signed out")
+	}
+	return nil
 }
 
 // RegisterDevice upserts a user device using verified JWT identity and camelCase/snake_case fields.
@@ -849,7 +1039,7 @@ func (s *AuthDomainService) RegisterDevice(ctx context.Context, userID int64, fa
 	if in.DeviceID == "" {
 		return nil, BadRequestErr("deviceId is required")
 	}
-	if err := s.checkAndUpsertDevice(ctx, userID, in, time.Now().UTC()); err != nil {
+	if err := s.checkAndUpsertDevice(ctx, userID, in, time.Now().UTC(), false); err != nil {
 		return nil, err
 	}
 	dev := map[string]interface{}{
@@ -898,7 +1088,7 @@ func (s *AuthDomainService) SaveDeviceToken(ctx context.Context, userID int64, f
 		}
 		in.DeviceID = "fcm-" + platSlug
 	}
-	if err := s.checkAndUpsertDevice(ctx, userID, in, time.Now().UTC()); err != nil {
+	if err := s.checkAndUpsertDevice(ctx, userID, in, time.Now().UTC(), false); err != nil {
 		return nil, err
 	}
 	return map[string]interface{}{"status": 200, "success": true, "deviceId": in.DeviceID}, nil
@@ -1221,6 +1411,7 @@ func (s *AuthDomainService) ActivateTVCode(ctx context.Context, userID int64, bo
 		return nil, NotFoundErr("Invalid or expired TV code")
 	}
 
+	deviceID := "tv-" + code
 	userSummary := map[string]interface{}{"id": userID}
 	uEmail, uPhone := "", ""
 	roleNames := []string{"ROLE_USER"}
@@ -1231,10 +1422,10 @@ func (s *AuthDomainService) ActivateTVCode(ctx context.Context, userID int64, bo
 			uPhone, _ = u["phone"].(string)
 		}
 		if roles, rErr := s.repo.GetUserRoleNames(ctx, userID); rErr == nil && len(roles) > 0 {
-			roleNames = roles
+			roleNames = ViewerLoginRoles(roles)
 		}
 		_ = s.repo.UpsertUserDevice(ctx, userID, repositories.DeviceUpsertInput{
-			DeviceID:   "tv-" + code,
+			DeviceID:   deviceID,
 			DeviceName: sess.DeviceName,
 			DeviceType: "TV",
 			Platform:   sess.Platform,
@@ -1243,8 +1434,12 @@ func (s *AuthDomainService) ActivateTVCode(ctx context.Context, userID int64, bo
 
 	var accessTok, refreshTok string
 	if s.tokenManager != nil {
-		accessTok, _ = s.tokenManager.SignAccessToken(userID, uEmail, uPhone, roleNames)
-		refreshTok, _, _ = s.tokenManager.SignRefreshToken(userID)
+		accessTok, _ = s.tokenManager.SignDeviceAccessToken(userID, uEmail, uPhone, roleNames, deviceID, 0)
+		var err error
+		refreshTok, err = s.tokenManager.IssueDeviceRefreshToken(ctx, userID, deviceID, 0)
+		if err != nil {
+			return nil, fmt.Errorf("issue TV refresh session: %w", err)
+		}
 	}
 
 	updated := &tvPairSession{
@@ -1258,7 +1453,29 @@ func (s *AuthDomainService) ActivateTVCode(ctx context.Context, userID int64, bo
 		User:         userSummary,
 		ExpiresAt:    sess.ExpiresAt,
 	}
-	s.saveTVSession(ctx, updated)
+	var activated bool
+	if s.redis != nil {
+		payload, err := json.Marshal(updated)
+		if err != nil {
+			return nil, err
+		}
+		activated, err = s.redis.ActivateTVPair(ctx, "tv:pair:"+code, string(payload))
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		s.tvCodesMu.Lock()
+		current := s.tvCodes[code]
+		if current != nil && current.Status == "PENDING" && time.Now().Before(current.ExpiresAt) {
+			s.tvCodes[code] = updated
+			activated = true
+		}
+		s.tvCodesMu.Unlock()
+	}
+	if !activated {
+		_ = s.tokenManager.RevokeRefreshToken(ctx, refreshTok)
+		return nil, ConflictErr("TV pairing code is expired or already activated")
+	}
 
 	return map[string]interface{}{
 		"status":  200,
@@ -1282,8 +1499,26 @@ func (s *AuthDomainService) CheckTVCode(ctx context.Context, rawCode string) (ma
 	if code == "" {
 		return nil, BadRequestErr("TV pairing code is required")
 	}
-	sess, ok := s.loadTVSession(ctx, code)
-	if !ok {
+	var sess *tvPairSession
+	if s.redis != nil {
+		raw, err := s.redis.ReadTVPairOnce(ctx, "tv:pair:"+code)
+		if err != nil {
+			return nil, err
+		}
+		if raw != "" {
+			if err := json.Unmarshal([]byte(raw), &sess); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		s.tvCodesMu.Lock()
+		sess = s.tvCodes[code]
+		if sess != nil && sess.Status == "ACTIVATED" {
+			delete(s.tvCodes, code)
+		}
+		s.tvCodesMu.Unlock()
+	}
+	if sess == nil || !time.Now().Before(sess.ExpiresAt) {
 		return nil, NotFoundErr("Invalid or expired TV code")
 	}
 	if sess.Status == "ACTIVATED" {
@@ -1344,18 +1579,22 @@ func (s *AuthDomainService) VerifyParentalPIN(ctx context.Context, userID int64,
 	if pin == "" {
 		return nil, BadRequestErr("PIN is required")
 	}
+	const pinAttempts = 10
+	allowed, _ := s.allowRate(ctx, fmt.Sprintf("parental-pin:%d", userID), pinAttempts, 15*time.Minute)
+	if !allowed {
+		return nil, NewServiceError(http.StatusTooManyRequests, "Too many PIN attempts. Try again later.")
+	}
 	verified := false
 	if s.repo != nil {
 		pwHash, storedPIN, err := s.repo.GetUserAuthSecrets(ctx, userID)
 		if err == nil {
-			if storedPIN != "" {
-				if pin == storedPIN || bcrypt.CompareHashAndPassword([]byte(storedPIN), []byte(pin)) == nil {
-					verified = true
-				}
-			} else if pwHash != "" && bcrypt.CompareHashAndPassword([]byte(pwHash), []byte(pin)) == nil {
-				verified = true
-			} else if storedPIN == "" && pin == "0000" {
-				verified = true
+			switch {
+			case strings.HasPrefix(storedPIN, "$2"):
+				verified = bcrypt.CompareHashAndPassword([]byte(storedPIN), []byte(pin)) == nil
+			case storedPIN != "":
+				verified = subtle.ConstantTimeCompare([]byte(pin), []byte(storedPIN)) == 1
+			case pwHash != "":
+				verified = bcrypt.CompareHashAndPassword([]byte(pwHash), []byte(pin)) == nil
 			}
 		}
 	}

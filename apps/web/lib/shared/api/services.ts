@@ -74,6 +74,7 @@ export const authApi = {
       mode: 'register',
       isRegister: true,
       agentCode: agentCode?.trim().toUpperCase() || undefined,
+      browserSession: true,
       recaptchaToken: recaptchaToken || undefined,
     }),
 
@@ -84,6 +85,7 @@ export const authApi = {
     postJson('auth/send-otp', {
       phone,
       mode: 'login',
+      browserSession: true,
       recaptchaToken: recaptchaToken || undefined,
     }),
 

@@ -23,15 +23,18 @@ func NewSettingsAdminGormRepository(db *gorm.DB, schema *SchemaHelper) repositor
 func (r *settingsGormRepo) ListPublicSettingsRaw(ctx context.Context) ([]map[string]interface{}, error) {
 	cols := r.schema.TableColumns("system_settings")
 	rows := make([]map[string]interface{}, 0)
-	var err error
-	switch {
-	case cols["setting_key"] && cols["setting_value"]:
-		err = r.db.WithContext(ctx).Table("system_settings").Select("setting_key as k, setting_value as v").Find(&rows).Error
-	case cols["key"] && cols["value"]:
-		err = r.db.WithContext(ctx).Table("system_settings").Select("key as k, value as v, COALESCE(is_secret,false) as is_secret, COALESCE(is_public,false) as is_public").Find(&rows).Error
-	default:
-		err = r.db.WithContext(ctx).Table("system_settings").Find(&rows).Error
+	keyCol, valueCol := "setting_key", "setting_value"
+	if !cols["setting_key"] || !cols["setting_value"] {
+		if !cols["key"] || !cols["value"] {
+			return rows, nil
+		}
+		keyCol, valueCol = "key", "value"
 	}
+	query := r.db.WithContext(ctx).Table("system_settings").Select(keyCol + " as k, " + valueCol + " as v")
+	if cols["is_secret"] {
+		query = query.Where("COALESCE(is_secret, FALSE) = FALSE")
+	}
+	err := query.Find(&rows).Error
 	return rows, err
 }
 

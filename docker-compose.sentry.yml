@@ -9,6 +9,7 @@
 x-sentry-env: &sentry-env
   DATABASE_URL: ${SENTRY_DATABASE_URL:-postgresql://postgres:${POSTGRES_PASSWORD:-localdevpassword}@postgres:5432/glitchtip}
   REDIS_URL: ${SENTRY_REDIS_URL:-redis://redis:6379/1}
+  SENTRY_SHARED_REDIS_PASSWORD: ${REDIS_PASSWORD:-}
   SECRET_KEY: ${SENTRY_SECRET_KEY:-maxxpixels-local-sentry-secret-change-me-in-prod}
   PORT: "8000"
   GLITCHTIP_DOMAIN: ${SENTRY_PUBLIC_URL:-http://127.0.0.1:8000}
@@ -18,13 +19,19 @@ x-sentry-env: &sentry-env
   ENABLE_ORGANIZATION_CREATION: "True"
   CELERY_WORKER_CONCURRENCY: "2"
 
+x-sentry-redis-entrypoint: &sentry-redis-entrypoint ["python", "/opt/maxxpixels/sentry-redis-entrypoint.py"]
+x-sentry-redis-mount: &sentry-redis-mount ./infra/sentry/redis-entrypoint.py:/opt/maxxpixels/sentry-redis-entrypoint.py:ro
+
 services:
   sentry-migrate:
     image: glitchtip/glitchtip:v4.2
     container_name: maxx-sentry-migrate
     restart: "no"
+    entrypoint: *sentry-redis-entrypoint
     command: ["./manage.py", "migrate"]
     environment: *sentry-env
+    volumes:
+      - *sentry-redis-mount
     depends_on:
       redis:
         condition: service_healthy
@@ -37,11 +44,14 @@ services:
     image: glitchtip/glitchtip:v4.2
     container_name: maxx-sentry-web
     restart: unless-stopped
+    entrypoint: *sentry-redis-entrypoint
+    command: ["./bin/start.sh"]
     environment: *sentry-env
     ports:
       - "127.0.0.1:${SENTRY_PORT:-8000}:8000"
     volumes:
       - sentry_uploads:/code/uploads
+      - *sentry-redis-mount
     depends_on:
       redis:
         condition: service_healthy
@@ -63,10 +73,12 @@ services:
     image: glitchtip/glitchtip:v4.2
     container_name: maxx-sentry-worker
     restart: unless-stopped
+    entrypoint: *sentry-redis-entrypoint
     command: ["./bin/run-celery-with-beat.sh"]
     environment: *sentry-env
     volumes:
       - sentry_uploads:/code/uploads
+      - *sentry-redis-mount
     depends_on:
       redis:
         condition: service_healthy

@@ -2,15 +2,12 @@ package controller
 
 import (
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/maxxpixels/go-monolith/internal/service"
 	"github.com/maxxpixels/go-monolith/pkg/httpx"
 )
@@ -146,36 +143,22 @@ func ExtractUserID(r *http.Request, configuredSecret string) int64 {
 			tokStr = ut
 		}
 	}
-	if tokStr != "" {
-		secret := os.Getenv("JWT_SECRET")
-		if secret == "" {
-			secret = configuredSecret
-		}
-		if secret == "" {
-			secret = "maxxpixels-dev-secret"
-		}
-		tok, err := jwt.Parse(tokStr, func(t *jwt.Token) (interface{}, error) {
-			if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-				return nil, fmt.Errorf("unexpected signing method")
+	if tokStr == "" {
+		return 0
+	}
+	claims, err := httpx.ParseAccessClaims(tokStr, configuredSecret)
+	if err != nil {
+		return 0
+	}
+	for _, key := range []string{"user_id", "userId", "uid", "sub", "id"} {
+		switch value := claims[key].(type) {
+		case float64:
+			if int64(value) > 0 {
+				return int64(value)
 			}
-			return []byte(secret), nil
-		})
-		if err == nil && tok != nil && tok.Valid {
-			if claims, ok := tok.Claims.(jwt.MapClaims); ok {
-				for _, k := range []string{"user_id", "userId", "uid", "sub", "id"} {
-					if v, ok := claims[k]; ok {
-						switch t := v.(type) {
-						case float64:
-							if int64(t) > 0 {
-								return int64(t)
-							}
-						case string:
-							if n, err := strconv.ParseInt(t, 10, 64); err == nil && n > 0 {
-								return n
-							}
-						}
-					}
-				}
+		case string:
+			if id, err := strconv.ParseInt(value, 10, 64); err == nil && id > 0 {
+				return id
 			}
 		}
 	}

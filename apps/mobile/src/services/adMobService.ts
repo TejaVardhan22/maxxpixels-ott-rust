@@ -256,15 +256,8 @@ export class AdMobService {
         });
         this._interstitialLoadedListeners.clear();
 
-        // If a custom or production interstitial ID failed or had no fill, fall back to Google Test Interstitial
-        if (adUnitId !== TestIds.INTERSTITIAL) {
-          console.log('[AdMobService] Interstitial unfulfilled. Trying Google Test Interstitial to guarantee ad display...');
-          setTimeout(() => this.preloadInterstitial(TestIds.INTERSTITIAL), 1000);
-          return;
-        }
-
-        // Retry live ad with capped exponential backoff
-        const delay = Math.min(60000, 5000 * Math.pow(2, Math.min(this._interstitialRetries, 4)));
+        // Retry live production ad with capped exponential backoff (no TestIds fallback in prod)
+        const delay = Math.min(60000, 10000 * Math.pow(2, Math.min(this._interstitialRetries, 3)));
         this._interstitialRetries++;
         setTimeout(() => this.preloadInterstitial(), delay);
       });

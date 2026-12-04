@@ -6,9 +6,7 @@
   "dependencies": {
     "@ant-design/icons": "^6.3.4",
     "@refinedev/antd": "^6.0.3",
-    "@refinedev/cli": "^2.16.48",
     "@refinedev/core": "^5.0.8",
-    "@refinedev/devtools": "^2.0.1",
     "@refinedev/kbar": "^2.0.0",
     "@refinedev/react-hook-form": "^5.0.4",
     "@refinedev/react-router": "^2.0.4",
@@ -16,6 +14,7 @@
     "@sentry/react": "^11.23.0",
     "@tanstack/react-query": "^5.108.4",
     "antd": "^6.7.2",
+    "dompurify": "3.5.1",
     "lucide-react": "^1.82.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
@@ -24,15 +23,13 @@
     "ua-parser-js": "^2.0.10"
   },
   "devDependencies": {
-    "@eslint/js": "^9.25.0",
+    "@eslint/js": "10.0.1",
     "@types/node": "^20",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
-    "@typescript-eslint/eslint-plugin": "^5.57.1",
-    "@typescript-eslint/parser": "^5.57.1",
     "@vitejs/plugin-react": "^4.4.1",
-    "eslint": "^9.25.0",
-    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint": "10.16.0",
+    "eslint-plugin-react-hooks": "7.1.1",
     "eslint-plugin-react-refresh": "^0.4.19",
     "globals": "^16.0.0",
     "typescript": "^5.8.3",
@@ -40,10 +37,15 @@
     "vite": "^6.3.5"
   },
   "scripts": {
-    "dev": "refine dev",
-    "build": "tsc && refine build",
-    "start": "refine start",
-    "refine": "refine"
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "start": "vite preview"
+  },
+  "overrides": {
+    "@ant-design/pro-layout": {
+      "path-to-regexp": "^8.4.0"
+    },
+    "cross-spawn": "^7.1.0"
   },
   "browserslist": {
     "production": [

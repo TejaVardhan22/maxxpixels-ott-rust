@@ -34,12 +34,16 @@ services:
       - maxx-net
 
   api:
+    env_file:
+      - path: .env.local
+        required: false
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     environment:
+      GO_ENV: development
       DATABASE_URL: postgresql://postgres:localdevpassword@postgres:5432/maxxpixels_ott?sslmode=disable
       PUBLIC_BASE_URL: http://127.0.0.1:8081
 

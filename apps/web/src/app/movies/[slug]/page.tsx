@@ -4,11 +4,12 @@ import type { Metadata } from 'next';
 
 export const revalidate = 60;
 
-export async function generateMetadata({
-  params,
-}: {
-  params: { slug: string };
-}): Promise<Metadata> {
+export async function generateMetadata(
+  props: {
+    params: Promise<{ slug: string }>;
+  }
+): Promise<Metadata> {
+  const params = await props.params;
   const content = (await fetchContentDetailServer(params.slug)) as any;
   const title = String(content?.title || content?.name || params.slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()));
   const description = String(content?.shortDescription || content?.description || `Watch ${title} in HD/4K on MaxxPixels. Stream movies, originals, and entertainment.`);
@@ -42,7 +43,8 @@ export async function generateMetadata({
   };
 }
 
-export default async function MovieDetailSlugPage({ params }: { params: { slug: string } }) {
+export default async function MovieDetailSlugPage(props: { params: Promise<{ slug: string }> }) {
+  const params = await props.params;
   const content = (await fetchContentDetailServer(params.slug)) as any;
   const title = String(content?.title || content?.name || params.slug);
   const description = String(content?.shortDescription || content?.description || '');
@@ -67,7 +69,7 @@ export default async function MovieDetailSlugPage({ params }: { params: { slug: 
       {jsonLd && (
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, '\\u003c') }}
         />
       )}
       <ContentDetailPage slug={params.slug} contentType="movie" videoType={1} />

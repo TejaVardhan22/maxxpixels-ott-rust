@@ -1,3 +1,4 @@
+import { getWebDeviceId } from '@/lib/device';
 import { getApiConfig } from '../config';
 import { sanitizeUserFacingError } from './errorSanitizer';
 import { normalizeAxiosError, OttApiError } from './errors';
@@ -368,6 +369,11 @@ export async function postJson<T>(
   data?: RequestBody,
   config?: RequestConfig,
 ): Promise<T> {
+  const authPath = path.replace(/^\/+/, '');
+  if (typeof window !== 'undefined' && /^(?:api\/v1\/)?auth\/(?:login|register|verify-otp)$/.test(authPath) &&
+      !(data instanceof FormData)) {
+    data = { deviceId: getWebDeviceId(), platform: "WEB", ...(data as Record<string, unknown> | undefined), browserSession: true };
+  }
   const res = await getApiClient().post<T>(path, data, config);
   return normalizeDataResponse<T>(res.data);
 }

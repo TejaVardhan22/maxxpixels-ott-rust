@@ -1,12 +1,21 @@
 name: maxxpixels
 
+x-logging: &bounded-logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
 
   redis:
     image: redis:7-alpine
     container_name: maxx-redis
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    logging: *bounded-logs
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
     ports:
       - "127.0.0.1:6379:6379"
     volumes:
@@ -19,66 +28,38 @@ services:
     networks:
       - maxx-net
 
-  # Optional Kafka (enable with: docker compose --profile kafka up -d)
-  kafka:
-    image: confluentinc/cp-kafka:7.7.1
-    container_name: maxx-kafka
-    restart: unless-stopped
-    profiles: ["kafka"]
-    environment:
-      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
-      KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:29093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
-      KAFKA_LOG_DIRS: /var/lib/kafka/data
-      KAFKA_HEAP_OPTS: "-Xmx512M -Xms256M"
-    volumes:
-      - kafka_data:/var/lib/kafka/data
-    healthcheck:
-      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server 127.0.0.1:9092 >/dev/null 2>&1 || exit 1"]
-      interval: 15s
-      timeout: 10s
-      retries: 10
-      start_period: 30s
-    networks:
-      - maxx-net
-
   # Go Monolith - replaces all microservices (identity, catalog, streaming,
   # commerce, monetization, platform, worker, api-gateway)
   api:
     build:
       context: ./services/go-monolith
       dockerfile: Dockerfile
+      args:
+        POSTGRES_CLIENT_MAJOR: ${POSTGRES_CLIENT_MAJOR:-16}
     container_name: maxx-monolith
     restart: unless-stopped
+    logging: *bounded-logs
     env_file:
       - .env
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:${POSTGRES_PASSWORD:-localdevpassword}@host.docker.internal:5432/maxxpixels_ott}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      GO_ENV: ${GO_ENV:-development}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for the application role}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
+      GO_ENV: ${GO_ENV:-production}
       PORT: "8081"
       GAMES_SERVICE_URL: ${GAMES_SERVICE_URL:-http://games:8090}
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3001,http://localhost:4200,http://127.0.0.1:3001,http://127.0.0.1:4200}
+      GDRIVE_REDIRECT_URI: ${GDRIVE_REDIRECT_URI:-https://admin.maxxpixels.com/api/gdrive/callback}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://maxxpixels.com,https://www.maxxpixels.com,https://admin.maxxpixels.com,https://producer.maxxpixels.com,http://localhost:3001,http://localhost:4200,http://127.0.0.1:3001,http://127.0.0.1:4200}
       FCM_SERVICE_ACCOUNT_PATH: /app/google-services.json
       SENTRY_DSN: ${SENTRY_DSN:-}
-      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-${GO_ENV:-development}}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-${GO_ENV:-production}}
       SENTRY_RELEASE: ${SENTRY_RELEASE:-maxx-api@1.0.0}
       MOBILE_SENTRY_DSN: ${MOBILE_SENTRY_DSN:-}
     volumes:
       - ./services/go-monolith/credentials.json:/app/credentials.json:ro
       - ./services/go-monolith/data:/app/data
+      - producer_documents:/app/producer-documents
       - ./google-services.json:/app/google-services.json:ro
     ports:
       - "127.0.0.1:${API_PORT:-8081}:8081"
@@ -102,15 +83,33 @@ services:
       dockerfile: Dockerfile.games
     container_name: maxx-games
     restart: unless-stopped
+    logging: *bounded-logs
+    cpus: ${GAMES_CPUS:-1.0}
+    mem_limit: ${GAMES_MEMORY_LIMIT:-384m}
     entrypoint: ["/app/games-service"]
-    env_file:
-      - .env
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
-      GAMES_DATABASE_URL: ${GAMES_DATABASE_URL:-${DATABASE_URL:-postgresql://postgres:${POSTGRES_PASSWORD:-localdevpassword}@host.docker.internal:5432/maxxpixels_ott}}
+      GAMES_DATABASE_URL: ${GAMES_DATABASE_URL:-}
+      GAMES_DB_MAX_CONNECTIONS: ${GAMES_DB_MAX_CONNECTIONS:-10}
+      GAMES_PLAYER_CONCURRENCY: ${GAMES_PLAYER_CONCURRENCY:-24}
+      GAMES_CALLBACK_CONCURRENCY: ${GAMES_CALLBACK_CONCURRENCY:-8}
+      GAMES_OTT_CONCURRENCY: ${GAMES_OTT_CONCURRENCY:-4}
+      GAMES_OTT_REQUESTS_PER_SECOND: ${GAMES_OTT_REQUESTS_PER_SECOND:-16}
+      MAIN_API_URL: ${MAIN_API_URL:-http://api:8081}
       JWT_SECRET: ${JWT_SECRET:-}
-      GAMES_SERVICE_PORT: ${GAMES_PORT:-8090}
+      GAMES_SERVICE_PORT: "8090"
+      GO_ENV: ${GO_ENV:-production}
+      PLAYFORFUN_TENANT_ID: ${PLAYFORFUN_TENANT_ID:-maxxpixels}
+      PLAYFORFUN_SECRET: ${PLAYFORFUN_SECRET:-${PFF_SECRET:-}}
+      PLAYER_TTL_SECONDS: ${PLAYER_TTL_SECONDS:-86400}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+      RAZORPAY_CURRENCY: ${RAZORPAY_CURRENCY:-INR}
+      COIN_PACKS: ${COIN_PACKS:-}
+      SUBSCRIPTION_GRANT_COINS: ${SUBSCRIPTION_GRANT_COINS:-1000}
+      SUBSCRIPTION_MONTHLY_COINS: ${SUBSCRIPTION_MONTHLY_COINS:-100}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3001,http://localhost:4200,http://127.0.0.1:3001,http://127.0.0.1:4200}
     ports:
       - "127.0.0.1:${GAMES_PORT:-8090}:8090"
@@ -141,12 +140,13 @@ services:
         NEXT_PUBLIC_GOOGLE_ADSENSE_CLIENT_ID: ${NEXT_PUBLIC_GOOGLE_ADSENSE_CLIENT_ID:-}
         NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION: ${NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION:-}
         NEXT_PUBLIC_GTM_ID: ${NEXT_PUBLIC_GTM_ID:-GTM-NCD2C9GP}
-        NEXT_PUBLIC_RECAPTCHA_SITE_KEY: ${NEXT_PUBLIC_RECAPTCHA_SITE_KEY:-6Le3Di8uAAAAACkUTTU7cl19KOTyzt2zDzq0-VRS}
+        NEXT_PUBLIC_RECAPTCHA_SITE_KEY: ${NEXT_PUBLIC_RECAPTCHA_SITE_KEY:-}
         NEXT_PUBLIC_EXTRA_IMAGE_HOSTS: ${NEXT_PUBLIC_EXTRA_IMAGE_HOSTS:-}
         NEXT_PUBLIC_SENTRY_DSN: ${NEXT_PUBLIC_SENTRY_DSN:-}
         NEXT_PUBLIC_SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
     container_name: maxx-web
     restart: unless-stopped
+    logging: *bounded-logs
     depends_on:
       api:
         condition: service_healthy
@@ -171,6 +171,7 @@ services:
         VITE_SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
     container_name: maxx-admin
     restart: unless-stopped
+    logging: *bounded-logs
     depends_on:
       api:
         condition: service_healthy
@@ -184,5 +185,5 @@ networks:
     driver: bridge
 
 volumes:
+  producer_documents:
   redis_data:
-  kafka_data:

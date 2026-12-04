@@ -26,7 +26,11 @@ func NewAdminOpsController(svc *service.AdminOpsDomainService, jwtSecret string)
 func (c *AdminOpsController) AdminUsers(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	_, parts := StripPrefixes(r.URL.Path, "api/v1/admin/users", "api/admin/users", "admin/users")
-	if len(parts) >= 2 {
+	if len(parts) > 0 {
+		if len(parts) != 2 {
+			WriteErrorJSON(w, http.StatusNotFound, "not found")
+			return
+		}
 		id, err := strconv.ParseInt(parts[0], 10, 64)
 		if err != nil || id <= 0 {
 			WriteErrorJSON(w, http.StatusBadRequest, "invalid user id")
@@ -80,7 +84,7 @@ func (c *AdminOpsController) AdminUsers(w http.ResponseWriter, r *http.Request) 
 func (c *AdminOpsController) AdminDevices(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	_, parts := StripPrefixes(r.URL.Path, "api/v1/admin/devices", "api/admin/devices", "admin/devices")
-	if len(parts) >= 2 && parts[1] == "revoke" && r.Method == http.MethodPost {
+	if len(parts) == 2 && parts[1] == "revoke" && r.Method == http.MethodPost {
 		id, err := strconv.ParseInt(parts[0], 10, 64)
 		if err != nil || id <= 0 {
 			WriteErrorJSON(w, http.StatusBadRequest, "invalid device id")
@@ -361,15 +365,19 @@ func (c *AdminOpsController) AdminBackup(w http.ResponseWriter, r *http.Request)
 			WriteServiceError(w, err)
 			return
 		}
+		contentType := "application/octet-stream"
+		if strings.HasSuffix(filename, ".json") {
+			contentType = "application/json"
+		} else if strings.HasSuffix(filename, ".gz") {
+			contentType = "application/gzip"
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 		if resp != nil {
 			defer resp.Body.Close()
-			w.Header().Set("Content-Type", "application/gzip")
-			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 			_, _ = io.Copy(w, resp.Body)
 			return
 		}
-		w.Header().Set("Content-Type", "application/gzip")
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 		http.ServeFile(w, r, localPath)
 		return
 	case path != "" && r.Method == http.MethodDelete:
@@ -546,6 +554,66 @@ func (c *AdminOpsController) AdminSecuritySettings(w http.ResponseWriter, r *htt
 	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 }
 
+func (c *AdminOpsController) AdminProducerMFA(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		WriteJSON(w, map[string]bool{"required": c.svc.ProducerMFARequired(r.Context())})
+	case http.MethodPut:
+		r.Body = http.MaxBytesReader(w, r.Body, 1024)
+		var body struct {
+			Required *bool `json:"required"`
+		}
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&body); err != nil || body.Required == nil || decoder.Decode(new(any)) != io.EOF {
+			WriteErrorJSON(w, http.StatusBadRequest, "Send required as true or false")
+			return
+		}
+		if err := c.svc.SetProducerMFARequired(r.Context(), *body.Required, ExtractUserID(r, c.jwtSecret)); err != nil {
+			WriteServiceError(w, err)
+			return
+		}
+		WriteJSON(w, map[string]bool{"required": *body.Required})
+	default:
+		w.Header().Set("Allow", "GET, PUT")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (c *AdminOpsController) AdminProducerAccountMFA(w http.ResponseWriter, r *http.Request) {
+	userID, err := strconv.ParseInt(r.PathValue("userID"), 10, 64)
+	if err != nil || userID <= 0 {
+		WriteErrorJSON(w, http.StatusBadRequest, "Invalid Producer account ID")
+		return
+	}
+	var policy service.ProducerAccountMFA
+	switch r.Method {
+	case http.MethodGet:
+		policy, err = c.svc.ProducerAccountMFASettings(r.Context(), userID)
+	case http.MethodPut:
+		r.Body = http.MaxBytesReader(w, r.Body, 1024)
+		var body struct {
+			Mode string `json:"mode"`
+		}
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&body); err != nil || decoder.Decode(new(any)) != io.EOF {
+			WriteErrorJSON(w, http.StatusBadRequest, "Choose inherit, required, or disabled")
+			return
+		}
+		policy, err = c.svc.SetProducerAccountMFA(r.Context(), userID, ExtractUserID(r, c.jwtSecret), body.Mode)
+	default:
+		w.Header().Set("Allow", "GET, PUT")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
+	WriteJSON(w, policy)
+}
+
 func (c *AdminOpsController) AdminSecurityAuditLogs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -615,7 +683,7 @@ func (c *AdminOpsController) AdminPlatformAdmins(w http.ResponseWriter, r *http.
 		WriteStatusJSON(w, http.StatusCreated, created)
 		return
 	}
-	if len(parts) >= 2 {
+	if len(parts) == 2 {
 		id, _ := strconv.ParseInt(parts[0], 10, 64)
 		action := parts[1]
 		if action == "role" && (r.Method == http.MethodPut || r.Method == http.MethodPost) {

@@ -311,34 +311,4 @@ export class PaymentService {
 
     throw new Error('Unable to create a rental payment order.');
   }
-
-  public static async addRentTransaction(item: CatalogItem, transactionId?: string): Promise<number> {
-    const token = AuthService.authToken || undefined;
-    const price = item.rentPrice || (item as any).price || 99;
-    const rentDays = item.rentDay ?? ((item as any).validity_hours ? Math.ceil(Number((item as any).validity_hours) / 24) : 2);
-    const validityHours = rentDays * 24;
-
-    try {
-      const result = await ApiClient.postApi(
-        'tvod/purchase',
-        {
-          contentId: item.id,
-          price,
-          validityHours,
-          transactionId: transactionId || ('MOB-' + Date.now()),
-        },
-        {
-          queryParams: {
-            contentId: item.id,
-          },
-          userToken: token,
-        }
-      );
-      if (result) return 1;
-    } catch (e) {
-      console.warn('tvod/purchase notice:', e);
-    }
-
-    return 1;
-  }
 }

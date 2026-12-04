@@ -18,7 +18,7 @@ func registerAuthRoutes(r *http.ServeMux, c *wire.Container) {
 	r.HandleFunc("/auth/signup", uh.Register)
 	r.HandleFunc("/auth/refresh", ac.RefreshToken)
 	r.HandleFunc("/auth/refresh-token", ac.RefreshToken)
-	r.HandleFunc("/auth/logout", h.AuthLogout)
+	r.HandleFunc("/auth/logout", ac.Logout)
 	r.HandleFunc("/auth/change-password", h.AuthChangePassword)
 	r.HandleFunc("/auth/password", h.AuthChangePassword)
 	r.HandleFunc("/auth/me", ac.Me)
@@ -43,13 +43,15 @@ func registerAuthRoutes(r *http.ServeMux, c *wire.Container) {
 	// /api/* & /api/v1/* Auth aliases
 	r.HandleFunc("/api/auth/login", uh.Login)
 	r.HandleFunc("/api/auth/register", uh.Register)
-	r.HandleFunc("/api/auth/logout", h.AuthLogout)
+	r.HandleFunc("/api/auth/logout", ac.Logout)
 	r.HandleFunc("/api/auth/refresh", ac.RefreshToken)
 	r.HandleFunc("/api/auth/refresh-token", ac.RefreshToken)
 	r.HandleFunc("/api/auth/change-password", h.AuthChangePassword)
 	r.HandleFunc("/api/auth/send-otp", ac.SendOTP)
 	r.HandleFunc("/api/auth/resend-otp", ac.SendOTP)
 	r.HandleFunc("/api/auth/verify-otp", ac.VerifyOTP)
+	r.HandleFunc("/api/auth/otp/send", ac.SendOTP)
+	r.HandleFunc("/api/auth/otp/verify", ac.VerifyOTP)
 	r.HandleFunc("/api/auth/firebase-verify", ac.VerifyOTP)
 	r.HandleFunc("/api/auth/tv/code", ac.TVCode)
 	r.HandleFunc("/api/auth/tv-code", ac.TVCode)
@@ -65,16 +67,22 @@ func registerAuthRoutes(r *http.ServeMux, c *wire.Container) {
 	r.HandleFunc("/api/auth/device-token", ac.SaveDeviceToken)
 
 	r.HandleFunc("/api/v1/auth/login", uh.Login)
+	r.HandleFunc("/api/v1/auth/portal-login", uh.PortalLogin)
+	r.HandleFunc("/api/v1/auth/portal-logout", ac.PortalLogout)
+	r.HandleFunc("/api/v1/auth/portal/refresh", ac.PortalRefresh)
+	r.HandleFunc("/api/v1/auth/portal/logout", ac.PortalLogout)
 	r.HandleFunc("/api/v1/auth/register", uh.Register)
 	r.HandleFunc("/api/v1/auth/signup", uh.Register)
 	r.HandleFunc("/api/v1/auth/refresh", ac.RefreshToken)
 	r.HandleFunc("/api/v1/auth/refresh-token", ac.RefreshToken)
-	r.HandleFunc("/api/v1/auth/logout", h.AuthLogout)
+	r.HandleFunc("/api/v1/auth/logout", ac.Logout)
 	r.HandleFunc("/api/v1/auth/change-password", h.AuthChangePassword)
 	r.HandleFunc("/api/v1/auth/password", h.AuthChangePassword)
 	r.HandleFunc("/api/v1/auth/send-otp", ac.SendOTP)
 	r.HandleFunc("/api/v1/auth/resend-otp", ac.SendOTP)
 	r.HandleFunc("/api/v1/auth/verify-otp", ac.VerifyOTP)
+	r.HandleFunc("/api/v1/auth/otp/send", ac.SendOTP)
+	r.HandleFunc("/api/v1/auth/otp/verify", ac.VerifyOTP)
 	r.HandleFunc("/api/v1/auth/firebase-verify", ac.VerifyOTP)
 	r.HandleFunc("/api/v1/auth/tv/code", ac.TVCode)
 	r.HandleFunc("/api/v1/auth/tv-code", ac.TVCode)
@@ -93,6 +101,7 @@ func registerAuthRoutes(r *http.ServeMux, c *wire.Container) {
 	r.HandleFunc("/api/v1/auth/me", ac.Me)
 	r.HandleFunc("/api/v1/me", ac.Profile)
 	r.HandleFunc("/api/v1/auth/profile", ac.Profile)
+	r.HandleFunc("/api/v1/auth/email-change", ac.ProfileEmailChange)
 	r.HandleFunc("/api/v1/profile", ac.Profile)
 	r.HandleFunc("/api/v1/users/me", ac.Profile)
 
@@ -101,7 +110,6 @@ func registerAuthRoutes(r *http.ServeMux, c *wire.Container) {
 	r.HandleFunc("/api/profile/avatar", ac.UploadAvatar)
 
 	// Devices
-	dh := c.DeviceHandler
 	r.HandleFunc("/api/v1/devices/register", ac.RegisterDevice)
 	r.HandleFunc("/api/devices/register", ac.RegisterDevice)
 	r.HandleFunc("/devices/register", ac.RegisterDevice)
@@ -111,12 +119,8 @@ func registerAuthRoutes(r *http.ServeMux, c *wire.Container) {
 	r.HandleFunc("/api/v1/devices", ac.ListDevices)
 	r.HandleFunc("/api/devices", ac.ListDevices)
 	r.HandleFunc("/devices", ac.ListDevices)
-	r.HandleFunc("/api/v1/devices/revoke", dh.Revoke)
-	r.HandleFunc("/api/devices/revoke", dh.Revoke)
-	r.HandleFunc("/devices/revoke", dh.Revoke)
 
 	// Profiles (modular v2 + compat + continue-watching subpath)
-	pvh := c.ProfileV2Handler
 	profilesSub := func(w http.ResponseWriter, req *http.Request) {
 		if strings.HasSuffix(strings.TrimRight(req.URL.Path, "/"), "/continue-watching") {
 			c.PlaybackController.ContinueWatching(w, req)
@@ -124,12 +128,6 @@ func registerAuthRoutes(r *http.ServeMux, c *wire.Container) {
 		}
 		h.UserProfilesCreate(w, req)
 	}
-	r.HandleFunc("/api/v1/profiles/create", pvh.Create)
-	r.HandleFunc("/api/profiles/create", pvh.Create)
-	r.HandleFunc("/profiles/create", pvh.Create)
-	r.HandleFunc("/api/v1/profiles/list", pvh.ListByUser)
-	r.HandleFunc("/api/profiles/list", pvh.ListByUser)
-	r.HandleFunc("/profiles/list", pvh.ListByUser)
 	r.HandleFunc("/api/v1/profiles", h.UserProfilesList)
 	r.HandleFunc("/api/v1/profiles/", profilesSub)
 	r.HandleFunc("/api/profiles", h.UserProfilesList)

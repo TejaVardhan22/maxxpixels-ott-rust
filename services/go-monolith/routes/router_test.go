@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,12 +11,20 @@ import (
 
 	"github.com/maxxpixels/go-monolith/internal/wire"
 	"github.com/maxxpixels/go-monolith/pkg/auth"
+	"github.com/maxxpixels/go-monolith/pkg/config"
 	"github.com/maxxpixels/go-monolith/pkg/httpx"
 )
 
+type smokeRefreshSessions struct{ auth.RefreshSessions }
+
+func (smokeRefreshSessions) CreateRefreshSession(context.Context, int64, string, string, time.Time) error {
+	return nil
+}
+
 func TestRegisterAll_NoDuplicatePatternsAndSmoke(t *testing.T) {
-	c := wire.NewContainer(nil, nil, nil, nil)
+	c := wire.NewContainer(nil, &config.AppConfig{JWTSecret: "test-only-router-secret"}, nil)
 	defer c.StopWorkers()
+	c.TokenManager.SetRefreshSessions(smokeRefreshSessions{})
 
 	// Panics automatically if any http.ServeMux pattern collides across domains.
 	mux := RegisterAll(c)
@@ -212,6 +221,11 @@ func TestRegisterAll_NoDuplicatePatternsAndSmoke(t *testing.T) {
 		}
 		if checkResp["state"] != "ACTIVATED" || checkResp["accessToken"] == "" {
 			t.Fatalf("expected ACTIVATED TV session with accessToken, got %#v", checkResp)
+		}
+
+		rec = doPostJSON("/api/v1/auth/tv-check", "", `{"code":"`+tvCode+`"}`)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("second TV check status = %d, want 404", rec.Code)
 		}
 
 		if rec = doPostJSON("/api/v1/auth/verify-pin", "", `{"pin":"0000"}`); rec.Code != http.StatusUnauthorized {

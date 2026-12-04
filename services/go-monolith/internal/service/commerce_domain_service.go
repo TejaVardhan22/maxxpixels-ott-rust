@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,10 +11,11 @@ import (
 	"io"
 	"log"
 	"math"
+	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
@@ -21,25 +23,18 @@ import (
 	"github.com/maxxpixels/go-monolith/internal/repository"
 	"github.com/maxxpixels/go-monolith/pkg/async"
 	"github.com/maxxpixels/go-monolith/pkg/config"
-	"github.com/maxxpixels/go-monolith/pkg/kafka"
 	"golang.org/x/sync/errgroup"
 )
 
-type refundOtpEntry struct {
-	Code      string
-	ExpiresAt time.Time
-}
-
 // CommerceDomainService handles subscriptions, TVOD, coupons, Razorpay orders/webhooks/refunds/sync, and plans.
 type CommerceDomainService struct {
-	repo           repositories.CommerceAdminRepository
-	cfg            *config.AppConfig
-	email          *notification.EmailSender
-	kafka          *kafka.Publisher
-	async          *async.Dispatcher
-	httpClient     *http.Client
-	refundOtpMu    sync.Mutex
-	refundOtpStore map[string]refundOtpEntry
+	repo  repositories.CommerceAdminRepository
+	cfg   *config.AppConfig
+	email *notification.EmailSender
+
+	async      *async.Dispatcher
+	httpClient *http.Client
+	refundOTPs loginOTPStore
 }
 
 // NewCommerceDomainService creates a CommerceDomainService.
@@ -47,20 +42,19 @@ func NewCommerceDomainService(
 	repo repositories.CommerceAdminRepository,
 	cfg *config.AppConfig,
 	email *notification.EmailSender,
-	kafkaPub *kafka.Publisher,
+
 	asyncDispatcher *async.Dispatcher,
 ) *CommerceDomainService {
 	if repo != nil {
 		repo.EnsureWebhookEventsTable()
 	}
 	return &CommerceDomainService{
-		repo:           repo,
-		cfg:            cfg,
-		email:          email,
-		kafka:          kafkaPub,
-		async:          asyncDispatcher,
-		httpClient:     &http.Client{Timeout: 20 * time.Second},
-		refundOtpStore: make(map[string]refundOtpEntry),
+		repo:  repo,
+		cfg:   cfg,
+		email: email,
+
+		async:      asyncDispatcher,
+		httpClient: &http.Client{Timeout: 20 * time.Second},
 	}
 }
 
@@ -232,7 +226,7 @@ func (s *CommerceDomainService) ListTVODProducts(ctx context.Context) (map[strin
 			"contentType": n["contentType"], "content_type": n["contentType"],
 			"originalLanguageCode": n["originalLanguageCode"],
 			"durationSeconds":      n["durationSeconds"],
-			"price": price, "rentPrice": price, "rent_price": price,
+			"price":                price, "rentPrice": price, "rent_price": price,
 			"is_rent": 1, "isRent": 1, "monetization": "TVOD",
 			"purchaseType": n["purchaseType"], "purchase_type": n["purchaseType"],
 			"validityHours": hours, "validity_hours": hours, "rentalDurationHours": hours, "rent_day": hours / 24,
@@ -282,9 +276,9 @@ func (s *CommerceDomainService) ListTVODPurchases(ctx context.Context, uid int64
 			"landscapeImageUrl": landscape, "landscape_image_url": landscape,
 			"contentType": n["contentType"], "content_type": n["contentType"],
 			"durationSeconds": n["durationSeconds"],
-			"price": repository.ToFloat64Any(n["price"]), "rentPrice": repository.ToFloat64Any(n["price"]),
+			"price":           repository.ToFloat64Any(n["price"]), "rentPrice": repository.ToFloat64Any(n["price"]),
 			"purchaseType": n["purchaseType"],
-			"status": "ACTIVE", "purchasedAt": n["purchasedAt"],
+			"status":       "ACTIVE", "purchasedAt": n["purchasedAt"],
 			"expiresAt": exp, "validUntil": exp, "rent_expiry_date": exp,
 			"is_rent": 1, "isRent": 1, "isRented": 1, "is_rented": 1,
 		})
@@ -303,50 +297,21 @@ func (s *CommerceDomainService) PurchaseTVOD(ctx context.Context, uid int64, bod
 		return nil, ForbiddenErr("Producer-only accounts cannot purchase subscriptions. Please sign in or register with a regular viewer (USER) account.")
 	}
 	contentID := repository.ToInt64(repository.FirstNonNil(body["contentId"], body["content_id"], body["videoId"], body["video_id"], body["id"]))
-	cn, _ := s.repo.GetContentByID(ctx, contentID)
-	price := repository.ToFloat64Any(cn["rentPrice"])
-	tvodID, tvodHours := s.repo.GetActiveTVODProductByContent(ctx, contentID)
-	if price <= 0 && tvodID > 0 {
-		if prods, pErr := s.repo.ListTVODProducts(ctx); pErr == nil {
-			for _, p := range prods {
-				if repository.ToInt64(p["id"]) == tvodID || repository.ToInt64(p["contentId"]) == contentID {
-					if pPrice := repository.ToFloat64Any(p["price"]); pPrice > 0 {
-						price = pPrice
-					}
-					break
-				}
-			}
-		}
+	if contentID <= 0 {
+		return nil, BadRequestErr("Content ID is required")
 	}
-	if price <= 0 {
-		price = 99
-	}
-	hours := repository.ToInt64(cn["validityHours"])
-	if hours <= 0 {
-		hours = tvodHours
-	}
-	if hours <= 0 {
-		hours = 48
-	}
-	txID := strings.TrimSpace(fmt.Sprintf("%v", repository.FirstNonNil(body["transactionId"], body["transaction_id"], body["paymentId"], body["payment_id"])))
-	if txID == "" || txID == "<nil>" {
-		txID = fmt.Sprintf("TVOD-%d", time.Now().UnixMilli())
-	}
-	now := time.Now().UTC()
-	expiresAt := now.Add(time.Duration(hours) * time.Hour)
-	purch := map[string]interface{}{
-		"user_id": uid, "content_id": contentID, "price": price, "amount_paid": price, "currency": "INR",
-		"purchase_type": "RENT", "payment_id": txID, "status": "ACTIVE", "purchased_at": now, "expires_at": expiresAt, "valid_until": expiresAt,
-	}
-	if tvodID, _ := s.repo.GetActiveTVODProductByContent(ctx, contentID); tvodID > 0 {
-		purch["tvod_product_id"] = tvodID
-	}
-	purchID, err := s.repo.CreateContentPurchase(ctx, purch)
+	purchases, err := s.ListTVODPurchases(ctx, uid)
 	if err != nil {
 		return nil, err
 	}
-	resp := map[string]interface{}{"id": purchID, "purchaseId": purchID, "contentId": contentID, "content_id": contentID, "status": "ACTIVE", "expiresAt": expiresAt, "isRented": 1, "is_rented": 1}
-	return map[string]interface{}{"data": resp, "result": []interface{}{resp}, "status": "ok"}, nil
+	if rows, ok := purchases["purchases"].([]map[string]interface{}); ok {
+		for _, purchase := range rows {
+			if repository.ToInt64(purchase["contentId"]) == contentID {
+				return map[string]interface{}{"data": purchase, "result": []interface{}{purchase}, "status": "ok"}, nil
+			}
+		}
+	}
+	return nil, NewServiceError(http.StatusPaymentRequired, "Verify the rental payment before accessing this title")
 }
 
 // ValidateCoupon validates a coupon code and calculates the discount amount.
@@ -514,6 +479,13 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 	finalAmount := baseAmount
 	if couponCode != "" {
 		if n, err := s.repo.GetActiveCouponByCode(ctx, couponCode); err == nil {
+			if appPlan := repository.ToInt64(repository.FirstNonNil(n["applicablePlanId"], n["applicable_plan_id"], n["planId"])); appPlan > 0 && appPlan != planID {
+				return nil, BadRequestErr("Coupon is not applicable for this purchase")
+			}
+			minimum := repository.ToFloat64Any(repository.FirstNonNil(n["minOrderAmount"], n["minimumAmount"]))
+			if minimum > 0 && baseAmount < minimum {
+				return nil, BadRequestErr("Minimum order amount not met")
+			}
 			nowC := time.Now().UTC()
 			if vf, ok := n["validFrom"].(time.Time); ok && !vf.IsZero() && nowC.Before(vf) {
 				return nil, BadRequestErr("Coupon not yet valid")
@@ -661,7 +633,7 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 	}
 	dbOrderID, err := s.repo.CreatePaymentOrder(ctx, po)
 	if err != nil {
-		log.Printf("[PAYMENT ORDER] insert failed: %v", err)
+		return nil, fmt.Errorf("save payment order: %w", err)
 	}
 
 	amountPaise := int64(math.Round(finalAmount * 100))
@@ -679,7 +651,9 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 		"status": "CREATED", "isFree": isFree, "isLiveOrder": isLive,
 	}
 	if isFree {
-		_, _ = s.repo.FulfillPaymentOrder(ctx, dbOrderID, uid, "free_pay_"+receipt, "free_signature", body)
+		if _, err := s.repo.FulfillPaymentOrder(ctx, dbOrderID, uid, "free_pay_"+receipt, "free_signature", body); err != nil {
+			return nil, err
+		}
 		result["status"] = "SUCCESS"
 		result["verified"] = true
 		result["success"] = true
@@ -720,11 +694,8 @@ func (s *CommerceDomainService) VerifyPayment(ctx context.Context, uid int64, bo
 		return nil, NotFoundErr("Payment order not found")
 	}
 	ordUserID := repository.ToInt64(n["userId"])
-	if uid > 0 && ordUserID != uid {
+	if ordUserID != uid {
 		return nil, ForbiddenErr("Order does not belong to the authenticated user")
-	}
-	if uid <= 0 {
-		uid = ordUserID
 	}
 	if strings.ToUpper(fmt.Sprintf("%v", n["status"])) == "PAID" {
 		return map[string]interface{}{"verified": true, "idempotent": true, "status": 200, "paymentStatus": "SUCCESS", "success": true, "orderId": n["id"]}, nil
@@ -735,13 +706,16 @@ func (s *CommerceDomainService) VerifyPayment(ctx context.Context, uid int64, bo
 		finalAmount = repository.ToFloat64Any(n["amount"])
 	}
 	provider := strings.ToUpper(fmt.Sprintf("%v", n["provider"]))
-	isFree := finalAmount <= 0 || provider == "COUPON_100_PERCENT" || provider == "FREE"
-	if !isFree && provider == "RAZORPAY" {
-		secret := strings.TrimSpace(os.Getenv("RAZORPAY_KEY_SECRET"))
-		subID := strings.TrimSpace(fmt.Sprintf("%v", repository.FirstNonNil(body["subscription_id"], body["subscriptionId"], body["razorpay_subscription_id"], n["subscriptionId"])))
-		if subID == "<nil>" {
-			subID = ""
+	isFree := finalAmount == 0 && provider == "COUPON_100_PERCENT"
+	if !isFree {
+		if provider != "RAZORPAY" {
+			return nil, BadRequestErr("Unsupported payment provider")
 		}
+		secret := strings.TrimSpace(os.Getenv("RAZORPAY_KEY_SECRET"))
+		if secret == "" && s.cfg != nil {
+			secret = s.cfg.RazorpayKeySecret
+		}
+		subID, _ := n["subscriptionId"].(string)
 		oid := fmt.Sprintf("%v", n["providerOrderId"])
 		if oid == "<nil>" || oid == "" {
 			oid = fmt.Sprintf("%v", n["orderId"])
@@ -749,17 +723,56 @@ func (s *CommerceDomainService) VerifyPayment(ctx context.Context, uid int64, bo
 		if !VerifyRazorpaySignature(oid, payID, subID, sig, secret) {
 			return nil, BadRequestErr("Invalid payment signature")
 		}
+		currency, _ := n["currency"].(string)
+		if err := s.checkCapturedPayment(ctx, payID, oid, subID, finalAmount, currency, secret); err != nil {
+			return nil, err
+		}
 	}
 	return s.repo.FulfillPaymentOrder(ctx, repository.ToInt64(n["id"]), uid, payID, sig, body)
 }
 
-func (s *CommerceDomainService) dispatchPaymentConfirmedAsync(ctx context.Context, userID, planID int64, amount float64, currency, providerPaymentID string, now time.Time) {
-	if s.kafka != nil && s.kafka.Enabled() {
-		payload, _ := json.Marshal(map[string]interface{}{"event": "payment.captured", "userId": userID, "planId": planID, "amount": amount, "currency": currency, "providerPaymentId": providerPaymentID, "ts": now})
-		s.async.Go("kafka.payment.captured", func(bg context.Context) {
-			_ = s.kafka.Publish(bg, "payment.captured", fmt.Sprint(userID), payload)
-		})
+func (s *CommerceDomainService) checkCapturedPayment(ctx context.Context, paymentID, orderID, subscriptionID string, amount float64, currency, secret string) error {
+	keyID := strings.TrimSpace(os.Getenv("RAZORPAY_KEY_ID"))
+	if keyID == "" && s.cfg != nil {
+		keyID = s.cfg.RazorpayKeyID
 	}
+	if keyID == "" {
+		return NewServiceError(503, "Payment verification is unavailable")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		"https://api.razorpay.com/v1/payments/"+url.PathEscape(paymentID), nil)
+	if err != nil {
+		return BadRequestErr("Invalid payment ID")
+	}
+	req.SetBasicAuth(keyID, secret)
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return NewServiceError(502, "Unable to check payment status")
+	}
+	defer resp.Body.Close()
+	var payment struct {
+		ID             string `json:"id"`
+		OrderID        string `json:"order_id"`
+		Status         string `json:"status"`
+		Amount         int64  `json:"amount"`
+		AmountRefunded int64  `json:"amount_refunded"`
+		Currency       string `json:"currency"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payment) != nil {
+		return NewServiceError(502, "Unable to check payment status")
+	}
+	if payment.Status != "captured" {
+		return ConflictErr("Payment capture has not been confirmed yet")
+	}
+	if payment.ID != paymentID || payment.AmountRefunded != 0 ||
+		payment.Amount != max(100, int64(math.Round(amount*100))) || !strings.EqualFold(payment.Currency, currency) ||
+		(subscriptionID == "" && payment.OrderID != orderID) {
+		return BadRequestErr("Payment does not match the checkout order")
+	}
+	return nil
+}
+
+func (s *CommerceDomainService) dispatchPaymentConfirmedAsync(ctx context.Context, userID, planID int64, amount float64, currency, providerPaymentID string, now time.Time) {
 	email, fullName, planName := s.repo.GetUserAndPlanForEmail(ctx, userID, planID)
 	if email != "" && s.email != nil {
 		subj, body := notification.PaymentConfirmedEmail(fullName, planName, fmt.Sprintf("₹%.2f %s", amount, currency), providerPaymentID, now.Format("02 Jan 2006 15:04 MST"))
@@ -773,39 +786,38 @@ func (s *CommerceDomainService) dispatchPaymentConfirmedAsync(ctx context.Contex
 
 // ProcessRazorpayWebhook verifies webhook HMAC signature, checks idempotency, and processes the event.
 func (s *CommerceDomainService) ProcessRazorpayWebhook(ctx context.Context, rawBody []byte, sig string) (map[string]interface{}, error) {
-	secret := os.Getenv("RAZORPAY_WEBHOOK_SECRET")
+	secret := strings.TrimSpace(os.Getenv("RAZORPAY_WEBHOOK_SECRET"))
 	if secret == "" && s.cfg != nil {
-		secret = s.cfg.RazorpayWebhookSecret
+		secret = strings.TrimSpace(s.cfg.RazorpayWebhookSecret)
 	}
-	if secret != "" {
-		mac := hmac.New(sha256.New, []byte(secret))
-		mac.Write(rawBody)
-		expected := hex.EncodeToString(mac.Sum(nil))
-		if !hmac.Equal([]byte(sig), []byte(expected)) {
-			log.Printf("[razorpay-webhook] invalid signature")
-			return nil, BadRequestErr("invalid signature")
-		}
+	if secret == "" {
+		return nil, NewServiceError(http.StatusServiceUnavailable, "Payment webhook is unavailable")
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(rawBody)
+	provided, err := hex.DecodeString(strings.TrimSpace(sig))
+	if err != nil || !hmac.Equal(provided, mac.Sum(nil)) {
+		return nil, BadRequestErr("invalid signature")
 	}
 	var evt map[string]interface{}
 	if err := json.Unmarshal(rawBody, &evt); err != nil {
 		return nil, BadRequestErr("invalid json")
 	}
 	eventType, _ := evt["event"].(string)
-	eventID := ""
-	if v, ok := evt["id"].(string); ok {
-		eventID = v
+	digest := sha256.Sum256(rawBody)
+	eventID := hex.EncodeToString(digest[:])
+	claimed, err := s.repo.ClaimWebhookEvent(ctx, "razorpay", eventID, eventType)
+	if err != nil {
+		return nil, fmt.Errorf("claim Razorpay webhook: %w", err)
 	}
-	if eventID == "" {
-		eventID = fmt.Sprintf("%s:%d", eventType, time.Now().UnixNano())
-	}
-	if s.repo.IsWebhookProcessedOrInsert(ctx, "razorpay", eventID, eventType) {
+	if !claimed {
 		return map[string]interface{}{"status": "ok", "duplicate": true}, nil
 	}
 
 	if err := s.handleRazorpayEvent(ctx, eventType, evt); err != nil {
 		log.Printf("[razorpay-webhook] event=%s id=%s err=%v", eventType, eventID, err)
 		s.repo.UpdateWebhookStatus("razorpay", eventID, "failed", err.Error())
-		return map[string]interface{}{"status": "ok", "processed": false, "error": err.Error()}, nil
+		return nil, fmt.Errorf("process Razorpay webhook: %w", err)
 	}
 	s.repo.UpdateWebhookStatus("razorpay", eventID, "processed", "")
 	return map[string]interface{}{"status": "ok", "processed": true}, nil
@@ -827,7 +839,14 @@ func (s *CommerceDomainService) handleRazorpayEvent(ctx context.Context, eventTy
 	now := time.Now().UTC()
 
 	handlePay := func(status string) error {
-		isNew, uid, pid, amt, cur, ppid, err := s.repo.UpsertRazorpayPayment(ctx, payment, entity("order"), status, now)
+		order := entity("order")
+		if subEnt != nil && repository.StrVal(subEnt, "id") != "" {
+			if order == nil {
+				order = make(map[string]interface{})
+			}
+			order["subscription_id"] = repository.StrVal(subEnt, "id")
+		}
+		isNew, uid, pid, amt, cur, ppid, err := s.repo.UpsertRazorpayPayment(ctx, payment, order, status, now)
 		if err == nil && isNew {
 			s.dispatchPaymentConfirmedAsync(ctx, uid, pid, amt, cur, ppid, now)
 		}
@@ -840,13 +859,15 @@ func (s *CommerceDomainService) handleRazorpayEvent(ctx context.Context, eventTy
 	case "payment.failed":
 		return handlePay("FAILED")
 	case "subscription.activated", "subscription.charged", "invoice.paid":
+		if payment != nil {
+			if err := handlePay("CAPTURED"); err != nil {
+				return err
+			}
+		}
 		if subEnt != nil {
 			if err := s.repo.UpsertRazorpaySubscription(ctx, subEnt, "ACTIVE", now); err != nil {
 				return err
 			}
-		}
-		if payment != nil {
-			_ = handlePay("CAPTURED")
 		}
 		if invoice != nil {
 			_ = s.repo.UpsertRazorpayInvoicePayment(ctx, invoice, now)
@@ -1024,42 +1045,54 @@ func (s *CommerceDomainService) AdminListPayments(ctx context.Context, search st
 	return s.repo.AdminListPayments(ctx, search)
 }
 
-func (s *CommerceDomainService) RequestRefundOTP(paymentID int64) map[string]interface{} {
-	code := fmt.Sprintf("%06d", time.Now().UnixNano()%1000000)
-	key := fmt.Sprintf("refund:%d", paymentID)
-	s.refundOtpMu.Lock()
-	s.refundOtpStore[key] = refundOtpEntry{Code: code, ExpiresAt: time.Now().Add(5 * time.Minute)}
-	s.refundOtpMu.Unlock()
-	log.Printf("[refund-otp] payment=%d otp=%s (dev)", paymentID, code)
-	resp := map[string]interface{}{"status": "otp_sent", "message": "OTP generated for refund verification. Check server logs/SMS channel."}
-	if os.Getenv("APP_ENV") != "production" {
-		resp["devOtp"] = code
-	}
-	return resp
+func (s *CommerceDomainService) SetRefundOTPStore(store loginOTPStore) {
+	s.refundOTPs = store
 }
 
-func (s *CommerceDomainService) ConfirmRefund(ctx context.Context, id int64, requireOTP bool, otp, reason string) error {
+func (s *CommerceDomainService) RequestRefundOTP(ctx context.Context, userID, paymentID int64) (map[string]interface{}, error) {
+	if userID <= 0 {
+		return nil, UnauthorizedErr("Authentication required")
+	}
+	recipient := strings.TrimSpace(os.Getenv("REFUND_OTP_EMAIL"))
+	if recipient == "" || s.email == nil || s.refundOTPs == nil {
+		return nil, NewServiceError(503, "Refund verification delivery is unavailable")
+	}
+	if _, err := s.repo.AdminGetPaymentByID(ctx, paymentID); err != nil {
+		return nil, NotFoundErr("payment not found")
+	}
+	number, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		return nil, NewServiceError(503, "Refund verification is unavailable")
+	}
+	code := fmt.Sprintf("%06d", number.Int64())
+	key := fmt.Sprintf("refund:%d:%d", userID, paymentID)
+	if err := s.refundOTPs.StoreLoginOTP(ctx, key, code, 5*time.Minute); err != nil {
+		return nil, NewServiceError(503, "Refund verification is unavailable")
+	}
+	body := fmt.Sprintf("Refund verification code for payment %d: %s. This code expires in five minutes.", paymentID, code)
+	if err := s.email.Send(ctx, recipient, "MaxxPixels refund verification", body); err != nil {
+		return nil, NewServiceError(503, "Could not deliver the refund verification code")
+	}
+	return map[string]interface{}{"status": "otp_sent", "message": "Verification code sent to the configured finance mailbox"}, nil
+}
+
+func (s *CommerceDomainService) ConfirmRefund(ctx context.Context, userID, id int64, otp, reason string) error {
+	if userID <= 0 {
+		return UnauthorizedErr("Authentication required")
+	}
+	if s.refundOTPs == nil {
+		return NewServiceError(503, "Refund verification is unavailable")
+	}
 	if reason == "" {
 		reason = "Admin verified refund"
 	}
-	if requireOTP {
-		key := fmt.Sprintf("refund:%d", id)
-		s.refundOtpMu.Lock()
-		entry, ok := s.refundOtpStore[key]
-		if ok && time.Now().After(entry.ExpiresAt) {
-			ok = false
-			delete(s.refundOtpStore, key)
-		}
-		if ok && entry.Code != strings.TrimSpace(otp) {
-			ok = false
-		}
-		if ok {
-			delete(s.refundOtpStore, key)
-		}
-		s.refundOtpMu.Unlock()
-		if !ok {
-			return BadRequestErr("invalid or expired otp")
-		}
+	key := fmt.Sprintf("refund:%d:%d", userID, id)
+	result, err := s.refundOTPs.ConsumeLoginOTP(ctx, key, strings.TrimSpace(otp))
+	if err != nil {
+		return NewServiceError(503, "Refund verification is unavailable")
+	}
+	if result != "verified" {
+		return BadRequestErr("invalid or expired otp")
 	}
 
 	pn, err := s.repo.AdminGetPaymentByID(ctx, id)

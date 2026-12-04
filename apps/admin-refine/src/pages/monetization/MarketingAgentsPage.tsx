@@ -239,7 +239,7 @@ export const MarketingAgentsPage: React.FC = () => {
                 <div>
                   <strong>{r.fullName || r.name}</strong>
                   <div style={{ fontSize: 12, opacity: 0.7 }}>
-                    Aadhaar: {r.aadhaarNumber || "—"} · PAN: {r.panNumber || "—"}
+                    Aadhaar {r.hasAadhaar ? "on file" : "—"} · PAN {r.hasPan ? "on file" : "—"}
                   </div>
                 </div>
               ),

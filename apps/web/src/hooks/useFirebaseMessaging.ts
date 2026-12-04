@@ -3,9 +3,8 @@
 import { useEffect, useCallback } from 'react';
 import { requestNotificationPermission, onForegroundMessage } from '@/lib/firebase';
 
-import { normalizeApiBaseUrl } from '@ott/shared';
 
-const API_BASE = normalizeApiBaseUrl(process.env.NEXT_PUBLIC_API_BASE_URL || '/api/v1');
+const API_BASE = '/api/v1';
 
 /**
  * Registers the browser's FCM device token with the backend whenever a user

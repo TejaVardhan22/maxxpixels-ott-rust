@@ -154,7 +154,7 @@ func RegisterGDriveBrowseRoutes(mux *http.ServeMux) {
 			MimeType string `json:"mimeType"`
 			Folder   string `json:"folder"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.FileID) == "" {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil || strings.TrimSpace(body.FileID) == "" {
 			w.WriteHeader(http.StatusBadRequest)
 			json.NewEncoder(w).Encode(map[string]any{"error": "fileId is required"})
 			return
@@ -186,10 +186,14 @@ func RegisterGDriveBrowseRoutes(mux *http.ServeMux) {
 			json.NewEncoder(w).Encode(map[string]any{"error": fmt.Sprintf("Drive download failed: %s", string(errBody))})
 			return
 		}
-		imgBytes, err := io.ReadAll(io.LimitReader(dlResp.Body, 32<<20))
-		if err != nil || len(imgBytes) == 0 {
+		imgBytes, err := io.ReadAll(io.LimitReader(dlResp.Body, (32<<20)+1))
+		if len(imgBytes) > 32<<20 {
+			http.Error(w, "Image is too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if err != nil || len(imgBytes) == 0 || !strings.HasPrefix(http.DetectContentType(imgBytes), "image/") {
 			w.WriteHeader(http.StatusBadGateway)
-			json.NewEncoder(w).Encode(map[string]any{"error": "Downloaded image was empty"})
+			json.NewEncoder(w).Encode(map[string]any{"error": "Downloaded file is not a supported image"})
 			return
 		}
 

@@ -94,3 +94,39 @@ func TestDispatcher_ShutdownDrainsAndRejectsNew(t *testing.T) {
 		t.Fatalf("expected post-shutdown task to be rejected")
 	}
 }
+
+func TestDispatcherRejectsWhenQueueIsFull(t *testing.T) {
+	d := NewDispatcher(1)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	defer func() {
+		close(release)
+		if err := d.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	if !d.Go("blocking-test-job", func(ctx context.Context) {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}) {
+		t.Fatal("first job was rejected")
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("worker did not pick up the first job")
+	}
+	for range cap(d.jobs) {
+		if !d.Go("queued-test-job", func(context.Context) {}) {
+			t.Fatal("job was rejected while queue had room")
+		}
+	}
+	if d.Go("overflow-test-job", func(context.Context) {}) {
+		t.Fatal("job was accepted after the queue filled")
+	}
+}

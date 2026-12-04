@@ -12,7 +12,6 @@ export const PaymentsPage: React.FC = () => {
   const [otpSent, setOtpSent] = useState(false);
   const [otpLoading, setOtpLoading] = useState(false);
   const [refundLoading, setRefundLoading] = useState(false);
-  const [devOtp, setDevOtp] = useState("");
   const [viewPayment, setViewPayment] = useState<any>(null);
 
   const load = async () => {
@@ -33,7 +32,6 @@ export const PaymentsPage: React.FC = () => {
     setRefundModal(p);
     setRefundOtp("");
     setOtpSent(false);
-    setDevOtp("");
   };
 
   const requestRefundOtp = async () => {
@@ -42,7 +40,6 @@ export const PaymentsPage: React.FC = () => {
     try {
       const res = await apiPost<any>(`/admin/payments/${refundModal.id}/refund/request-otp`, {});
       setOtpSent(true);
-      if (res?.devOtp) setDevOtp(String(res.devOtp));
       message.success(res?.message || "OTP sent for refund verification");
     } catch (e: any) {
       message.error(e?.message || "Failed to send OTP");
@@ -150,11 +147,10 @@ export const PaymentsPage: React.FC = () => {
             {otpSent && (
               <>
                 <Input placeholder="Enter 6-digit OTP" value={refundOtp} onChange={(e) => setRefundOtp(e.target.value)} maxLength={6} />
-                {devOtp ? <Tag color="gold">Dev OTP: {devOtp}</Tag> : null}
               </>
             )}
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              Admin OTP verification is required before refund. In production, OTP should be delivered via configured SMS/email.
+              Enter the verification code sent to the finance mailbox to confirm the refund.
             </Typography.Text>
           </Space>
         )}

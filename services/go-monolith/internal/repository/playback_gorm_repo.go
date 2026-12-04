@@ -8,6 +8,7 @@ import (
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type playbackGormRepo struct {
@@ -39,9 +40,14 @@ func (r *playbackGormRepo) GetContentBySlug(ctx context.Context, slug string) (m
 	return content, nil
 }
 
-func (r *playbackGormRepo) GetEpisodeForPlayback(ctx context.Context, episodeID int64) (map[string]interface{}, error) {
+func (r *playbackGormRepo) GetEpisodeForPlayback(ctx context.Context, contentID, episodeID int64) (map[string]interface{}, error) {
 	var ep map[string]interface{}
-	if err := r.db.WithContext(ctx).Table("episodes").Where("id = ?", episodeID).Take(&ep).Error; err != nil {
+	if err := r.db.WithContext(ctx).Table("episodes e").Select("e.*").
+		Joins("JOIN seasons s ON s.id = e.season_id").
+		Joins("LEFT JOIN series sr ON sr.id = s.series_id").
+		Where("e.id = ? AND COALESCE(sr.content_id, s.series_id) = ?", episodeID, contentID).
+		Where("UPPER(COALESCE(NULLIF(to_jsonb(e)->>'status', ''), 'PUBLISHED')) = 'PUBLISHED'").
+		Take(&ep).Error; err != nil {
 		return nil, err
 	}
 	return ep, nil
@@ -49,7 +55,7 @@ func (r *playbackGormRepo) GetEpisodeForPlayback(ctx context.Context, episodeID 
 
 func (r *playbackGormRepo) GetMoviePlaybackRow(ctx context.Context, contentID int64) (map[string]interface{}, error) {
 	var mvRow map[string]interface{}
-	if err := r.db.WithContext(ctx).Table("movies").Where("id = ? OR content_id = ?", contentID, contentID).Take(&mvRow).Error; err != nil {
+	if err := r.db.WithContext(ctx).Table("movies").Where("content_id = ? OR (content_id IS NULL AND id = ?)", contentID, contentID).Take(&mvRow).Error; err != nil {
 		return nil, err
 	}
 	return mvRow, nil
@@ -57,7 +63,7 @@ func (r *playbackGormRepo) GetMoviePlaybackRow(ctx context.Context, contentID in
 
 func (r *playbackGormRepo) IsAdminUser(ctx context.Context, userID int64) bool {
 	var adminCnt int64
-	r.db.WithContext(ctx).Raw("SELECT COUNT(*) FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=? AND UPPER(r.name) LIKE '%ADMIN%'", userID).Scan(&adminCnt)
+	r.db.WithContext(ctx).Raw("SELECT COUNT(*) FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=? AND UPPER(r.name) IN ('ADMIN','ROLE_ADMIN','SUPER_ADMIN','ROLE_SUPER_ADMIN')", userID).Scan(&adminCnt)
 	return adminCnt > 0
 }
 
@@ -85,24 +91,81 @@ func (r *playbackGormRepo) ResolveDefaultProfileID(ctx context.Context, userID i
 func (r *playbackGormRepo) CreatePlaybackSession(ctx context.Context, row map[string]interface{}) error {
 	clean := r.schema.FilterColumns("playback_sessions", row)
 	if len(clean) == 0 {
-		return nil
+		return fmt.Errorf("playback session columns unavailable")
 	}
 	return r.db.WithContext(ctx).Table("playback_sessions").Create(clean).Error
 }
 
-func (r *playbackGormRepo) UpdatePlaybackSession(ctx context.Context, sessionTok string, updates map[string]interface{}) (int64, error) {
-	if sessionTok == "" {
-		return 0, nil
+func (r *playbackGormRepo) ReservePlaybackSession(ctx context.Context, userID int64, deviceID string, maxStreams int, row map[string]interface{}, now time.Time) (int64, string, error) {
+	var active int64
+	var sessionID string
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var user struct{ ID int64 }
+		if err := tx.Table("users").Select("id").Where("id = ?", userID).
+			Clauses(clause.Locking{Strength: "UPDATE"}).Take(&user).Error; err != nil {
+			return err
+		}
+		repo := playbackGormRepo{db: tx, schema: r.schema}
+		activeSessions := tx.Table("playback_sessions").Where("user_id = ? AND UPPER(COALESCE(status,'')) = 'ACTIVE' AND COALESCE(is_active, true)", userID)
+		if err := activeSessions.Session(&gorm.Session{}).
+			Where("COALESCE(last_heartbeat, last_heartbeat_at, started_at) < ?", now.Add(-3*time.Minute)).
+			Updates(map[string]interface{}{"status": "STOPPED", "is_active": false, "updated_at": now}).Error; err != nil {
+			return err
+		}
+		if maxStreams > 0 {
+			var err error
+			active, err = repo.CountActivePlaybackSessions(ctx, userID, deviceID, 3*time.Minute)
+			if err != nil || active >= int64(maxStreams) {
+				return err
+			}
+		}
+		if deviceID != "" {
+			// The initial authorization and stitched manifest can request the same playback.
+			// Keep one session so each response and the client's heartbeat share its lifetime.
+			if err := activeSessions.Session(&gorm.Session{}).Select("session_id").
+				Where("device_id = ? AND content_id = ? AND COALESCE(episode_id, 0) = ?", deviceID, row["content_id"], ToInt64(row["episode_id"])).
+				Order("started_at DESC").Limit(1).Scan(&sessionID).Error; err != nil {
+				return err
+			}
+			if sessionID != "" {
+				return nil
+			}
+		}
+		if err := repo.DeactivateDevicePlaybackSessions(ctx, userID, deviceID, now); err != nil {
+			return err
+		}
+		if err := repo.CreatePlaybackSession(ctx, row); err != nil {
+			return err
+		}
+		sessionID, _ = row["session_id"].(string)
+		return nil
+	})
+	return active, sessionID, err
+}
+
+func (r *playbackGormRepo) UpdatePlaybackSession(ctx context.Context, userID int64, sessionTok string, updates map[string]interface{}) (int64, error) {
+	if r.db == nil || sessionTok == "" {
+		return 0, gorm.ErrRecordNotFound
 	}
 	clean := r.schema.FilterColumns("playback_sessions", updates)
-	if len(clean) > 0 {
-		if err := r.db.WithContext(ctx).Table("playback_sessions").Where("session_id = ? OR session_token = ?", sessionTok, sessionTok).Updates(clean).Error; err != nil {
-			return 0, err
-		}
+	if len(clean) == 0 {
+		return 0, fmt.Errorf("playback session columns unavailable")
 	}
-	var contentID int64
-	r.db.WithContext(ctx).Table("playback_sessions").Select("content_id").Where("session_id = ? OR session_token = ?", sessionTok, sessionTok).Limit(1).Scan(&contentID)
-	return contentID, nil
+	var updated map[string]interface{}
+	query := r.db.WithContext(ctx).Model(&updated).Table("playback_sessions").
+		Clauses(clause.Returning{Columns: []clause.Column{{Name: "content_id"}}}).
+		Where("(session_id = ? OR session_token = ?) AND COALESCE(user_id, 0) = ?", sessionTok, sessionTok, userID)
+	if clean["status"] == "ACTIVE" {
+		query = query.Where("UPPER(COALESCE(status,'')) = 'ACTIVE' AND COALESCE(is_active, true)")
+	}
+	result := query.Updates(clean)
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return 0, gorm.ErrRecordNotFound
+	}
+	return ToInt64(updated["content_id"]), nil
 }
 
 func (r *playbackGormRepo) GetUserActivePlanLimits(ctx context.Context, userID int64) repositories.DevicePlanLimits {
@@ -182,6 +245,16 @@ func (r *playbackGormRepo) GetPlaybackSessionMeta(ctx context.Context, sessionTo
 		Where("session_id = ? OR session_token = ?", sessionTok, sessionTok).
 		Limit(1).Scan(&row)
 	return row.UserID, strings.TrimSpace(row.DeviceID), row.IsActive && row.Status != "STOPPED"
+}
+
+func (r *playbackGormRepo) PlaybackMediaAllowed(ctx context.Context, sessionID string, userID int64) (bool, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Table("playback_sessions ps").Joins("JOIN users u ON u.id = ps.user_id").
+		Where("ps.session_id = ? AND ps.user_id = ? AND UPPER(ps.status) = 'ACTIVE' AND COALESCE(ps.is_active, true)", sessionID, userID).
+		Where("UPPER(TRIM(COALESCE(u.status,''))) NOT IN ('BLOCKED','SUSPENDED','DEACTIVATED','DELETED','DISABLED','INACTIVE','BANNED')").
+		Where(`NOT EXISTS (SELECT 1 FROM devices d WHERE d.user_id = ps.user_id AND d.device_id = ps.device_id
+			AND (d.is_active = false OR d.revoked_at >= ps.started_at))`).Count(&count).Error
+	return count > 0, err
 }
 
 func (r *playbackGormRepo) GetWatchHistoryResumePosition(ctx context.Context, userID, contentID int64) int64 {
@@ -330,7 +403,7 @@ func (r *playbackGormRepo) AddToWatchlist(ctx context.Context, userID, profileID
 	}
 	clean := r.schema.FilterColumns("watchlist", row)
 	if len(clean) == 0 {
-		clean = row
+		return fmt.Errorf("table columns unavailable")
 	}
 	return r.db.WithContext(ctx).Table("watchlist").Create(clean).Error
 }

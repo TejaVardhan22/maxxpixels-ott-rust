@@ -39,7 +39,7 @@ func (r *analyticsGormRepo) SumMonthlyPaidRevenue(ctx context.Context, paidStatu
 
 func (r *analyticsGormRepo) CountActiveUsersSince(ctx context.Context, interval string) int64 {
 	var cnt int64
-	r.db.WithContext(ctx).Table("users").Where("last_login_at >= NOW() - INTERVAL '" + interval + "'").Count(&cnt)
+	r.db.WithContext(ctx).Table("users").Where("last_login_at >= NOW() - CAST(? AS INTERVAL)", interval).Count(&cnt)
 	return cnt
 }
 

@@ -132,7 +132,7 @@ export function OneSignalProvider() {
     notification.onclick = () => {
       window.focus();
       const link = payload.data?.link || payload.data?.url || '/notifications';
-      window.location.assign(link.startsWith('/') ? link : '/notifications');
+      window.location.assign(link.startsWith('/') && !link.startsWith('//') && !/[\\\x00-\x20\x7f]/.test(link) ? link : '/notifications');
     };
   }, []);
 

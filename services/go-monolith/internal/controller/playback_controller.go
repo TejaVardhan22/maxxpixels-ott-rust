@@ -1,10 +1,14 @@
 package controller
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -109,7 +113,12 @@ func (c *PlaybackController) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	uid := ExtractUserID(r, c.jwtSecret)
 	body, _ := DecodeJSONMap(r, true)
-	WriteJSON(w, c.svc.Heartbeat(r.Context(), uid, body))
+	resp, err := c.svc.Heartbeat(r.Context(), uid, body)
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
+	WriteJSON(w, resp)
 }
 
 func (c *PlaybackController) Stop(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +128,12 @@ func (c *PlaybackController) Stop(w http.ResponseWriter, r *http.Request) {
 	}
 	uid := ExtractUserID(r, c.jwtSecret)
 	body, _ := DecodeJSONMap(r, true)
-	WriteJSON(w, c.svc.StopPlayback(r.Context(), uid, body))
+	resp, err := c.svc.StopPlayback(r.Context(), uid, body)
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
+	WriteJSON(w, resp)
 }
 
 func (c *PlaybackController) WatchHistoryUpdate(w http.ResponseWriter, r *http.Request) {
@@ -268,6 +282,30 @@ func (c *PlaybackController) Authorize(w http.ResponseWriter, r *http.Request) {
 }
 
 func resolveHLSManifestURLs(manifestText string, base *url.URL) string {
+	resolve := func(ref *url.URL) string {
+		if ref == nil {
+			return ""
+		}
+		resolved := base.ResolveReference(ref)
+		prefix, _, _ := strings.Cut(strings.TrimPrefix(base.EscapedPath(), "/"), "/")
+		if !strings.HasPrefix(prefix, "bcdn_token=") || resolved.Host != base.Host || resolved.Scheme != base.Scheme {
+			return resolved.String()
+		}
+		tokenParams, _ := url.ParseQuery(prefix)
+		scope := tokenParams.Get("token_path")
+		if scope == "" || !strings.HasPrefix(resolved.Path, scope) {
+			return resolved.String()
+		}
+		escapedPath := "/" + prefix + resolved.EscapedPath()
+		if path, err := url.PathUnescape(escapedPath); err == nil {
+			resolved.Path, resolved.RawPath = path, escapedPath
+		}
+		return resolved.String()
+	}
+	return rewriteHLSManifestURLs(manifestText, resolve)
+}
+
+func rewriteHLSManifestURLs(manifestText string, resolve func(*url.URL) string) string {
 	lines := strings.Split(manifestText, "\n")
 	for i, raw := range lines {
 		line := strings.TrimSpace(raw)
@@ -279,19 +317,69 @@ func resolveHLSManifestURLs(manifestText string, base *url.URL) string {
 				rest := line[idx+5:]
 				if endIdx := strings.Index(rest, `"`); endIdx > 0 {
 					rawURI := rest[:endIdx]
-					if parsed, err := url.Parse(rawURI); err == nil {
-						resolved := base.ResolveReference(parsed).String()
+					parsed, _ := url.Parse(rawURI)
+					if resolved := resolve(parsed); resolved != "" {
 						lines[i] = line[:idx+5] + resolved + rest[endIdx:]
 					}
 				}
 			}
 			continue
 		}
-		if parsed, err := url.Parse(line); err == nil {
-			lines[i] = base.ResolveReference(parsed).String()
+		parsed, _ := url.Parse(line)
+		if resolved := resolve(parsed); resolved != "" {
+			lines[i] = resolved
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+var manifestHTTPClient = &http.Client{
+	Timeout: 10 * time.Second,
+	Transport: &http.Transport{
+		DialContext:         dialPublicStream,
+		TLSHandshakeTimeout: 5 * time.Second,
+		IdleConnTimeout:     60 * time.Second,
+	},
+}
+
+var privateStreamNetworks = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+}
+
+func dialPublicStream(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	dialer := net.Dialer{}
+	for _, addr := range addresses {
+		addr = addr.Unmap()
+		if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.Zone() != "" {
+			continue
+		}
+		blocked := false
+		for _, prefix := range privateStreamNetworks {
+			if prefix.Contains(addr) {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(addr.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("no reachable public stream address")
 }
 
 func (c *PlaybackController) StreamManifest(w http.ResponseWriter, r *http.Request) {
@@ -309,8 +397,17 @@ func (c *PlaybackController) StreamManifest(w http.ResponseWriter, r *http.Reque
 	if videoID == 0 {
 		videoID, _ = strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("video_id")), 10, 64)
 	}
+	var episodeID int64
+	if rawEpisode := r.URL.Query().Get("episode_id"); rawEpisode != "" {
+		var err error
+		episodeID, err = strconv.ParseInt(rawEpisode, 10, 64)
+		if err != nil || episodeID <= 0 {
+			WriteErrorJSON(w, http.StatusBadRequest, "Invalid episode ID")
+			return
+		}
+	}
 	uid := ExtractUserID(r, c.jwtSecret)
-	resp, err := c.svc.PlayVideo(r.Context(), uid, videoID, 0, DetectClientPlatform(r, nil), ClientIPFromRequest(r), map[string]interface{}{})
+	resp, err := c.svc.PlayVideo(r.Context(), uid, videoID, episodeID, DetectClientPlatform(r, nil), ClientIPFromRequest(r), map[string]interface{}{})
 	if err != nil {
 		WriteServiceError(w, err)
 		return
@@ -320,18 +417,17 @@ func (c *PlaybackController) StreamManifest(w http.ResponseWriter, r *http.Reque
 		inner = resp
 	}
 
-	upstream := strings.TrimSpace(r.URL.Query().Get("source_url"))
-	if !strings.HasPrefix(upstream, "http://") && !strings.HasPrefix(upstream, "https://") {
-		upstream = ""
-	}
-	if upstream == "" {
-		for _, k := range []string{"hlsUrl", "streamUrl", "hls_url", "stream_url"} {
-			if s, ok := inner[k].(string); ok && (strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")) {
-				upstream = strings.TrimSpace(s)
+	upstream := ""
+	for _, key := range []string{"hlsUrl", "streamUrl", "hls_url", "stream_url"} {
+		if value, ok := inner[key].(string); ok {
+			value = strings.TrimSpace(value)
+			if strings.HasPrefix(value, "https://") || strings.HasPrefix(value, "http://") {
+				upstream = value
 				break
 			}
 		}
 	}
+
 	if upstream == "" {
 		WriteErrorJSON(w, http.StatusNotFound, "Stream URL not available")
 		return
@@ -341,13 +437,24 @@ func (c *PlaybackController) StreamManifest(w http.ResponseWriter, r *http.Reque
 		WriteErrorJSON(w, http.StatusBadGateway, "Invalid upstream stream URL")
 		return
 	}
+	var protected *service.PlaybackMediaAccess
+	client := manifestHTTPClient
+	if route, ok := strings.CutPrefix(baseURL.Path, service.PlaybackMediaPath); ok {
+		ticket, asset, _ := strings.Cut(route, "/")
+		access, err := c.svc.PlaybackMedia(r.Context(), ticket, asset)
+		if err != nil {
+			WriteServiceError(w, err)
+			return
+		}
+		protected = &access
+		upstream, client = access.Upstream, playbackMediaClient
+	}
 
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, upstream, nil)
 	if err != nil {
 		WriteErrorJSON(w, http.StatusBadGateway, "Failed to request upstream stream")
 		return
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
 	upRes, err := client.Do(req)
 	if err != nil {
 		WriteErrorJSON(w, http.StatusBadGateway, "Upstream stream unreachable")
@@ -364,7 +471,16 @@ func (c *PlaybackController) StreamManifest(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	rewritten := resolveHLSManifestURLs(string(rawM3U8), baseURL)
+	var rewritten string
+	if protected != nil {
+		rewritten, err = protectedManifest(string(rawM3U8), *protected)
+		if err != nil {
+			WriteErrorJSON(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	} else {
+		rewritten = resolveHLSManifestURLs(string(rawM3U8), baseURL)
+	}
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-store")
 	if sessTok, _ := inner["sessionToken"].(string); sessTok != "" {

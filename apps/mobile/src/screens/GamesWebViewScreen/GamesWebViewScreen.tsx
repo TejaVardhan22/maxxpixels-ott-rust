@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   BackHandler,
   Linking,
-  Platform,
   StatusBar,
   StyleSheet,
   Text,
@@ -14,7 +12,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { WebView } from 'react-native-webview';
-import type { ShouldStartLoadRequest, WebViewNavigation } from 'react-native-webview';
+import type { ShouldStartLoadRequest, WebViewMessageEvent, WebViewNavigation } from 'react-native-webview';
 import { ArrowLeft, Coins, RefreshCw, X } from 'lucide-react-native';
 import { AppTheme } from '../../core/theme';
 import { AppConfig } from '../../core/config';
@@ -22,6 +20,8 @@ import { AuthService } from '../../services/authService';
 import { GamesService, PlayforGame } from '../../services/gamesService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { PFF_SUB_GRANT_KEY } from '../SubscriptionScreen/SubscriptionScreen';
+
+const isArenaUrl = (url: string) => /^https:\/\/playforfun\.in(?=[/?#]|$)/i.test(url) && !/[\\\s]/.test(url);
 
 export const GamesWebViewScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
@@ -40,9 +40,9 @@ export const GamesWebViewScreen: React.FC = () => {
 
   // Docs: https://playforfun.in/arena?... (all games) or https://playforfun.in/play/<game>?...
   const isValidLaunchUrl = useCallback((url: string): boolean => {
+    if (!isArenaUrl(url)) return false;
     try {
       const parsed = new URL(url);
-      if (parsed.origin !== 'https://playforfun.in') return false;
       return (
         parsed.pathname === '/arena' ||
         /^\/play\/(ludo|carrom|snooker|chess)$/.test(parsed.pathname)
@@ -178,10 +178,6 @@ export const GamesWebViewScreen: React.FC = () => {
     return () => sub.remove();
   }, [canGoBack, navigation]);
 
-  const handleExternalLink = (url: string) => {
-    Linking.openURL(url).catch(() => undefined);
-  };
-
   // PlayforFun arena bridge: "+ Buy coins" (header) or insufficient-stake taps
   // emit PFF_BUY_COINS via window.ReactNativeWebView.postMessage. Show the
   // native coin purchase screen; pack selection there opens Razorpay, captures
@@ -199,37 +195,17 @@ export const GamesWebViewScreen: React.FC = () => {
   //   "timestamp": 1731678540000
   // }
   const handlePffMessage = useCallback(
-    (event: any) => {
+    ({ nativeEvent }: WebViewMessageEvent) => {
+      const { url, data: message } = nativeEvent;
+      if (!url || !isArenaUrl(url) || typeof message !== 'string' || message.length > 4096) return;
       try {
-        const data = JSON.parse(event?.nativeEvent?.data);
+        const data = JSON.parse(message);
+        if (data?.type !== 'PFF_BUY_COINS' && data?.event !== 'PFF_BUY_COINS') return;
+        if (data.tenant != null && data.tenant !== 'maxxpixels') return;
 
-        // Listen specifically for the Play for Fun buy coins trigger
-        if (data?.type === 'PFF_BUY_COINS' || data?.event === 'PFF_BUY_COINS') {
-          const {
-            userId,         // gamer id (launch user identity)
-            currentBalance, // e.g. 50
-            requiredCoins,  // table stake if tapped inside lobby, or null if header tap
-            deficitCoins,   // how many coins short, or null if header tap
-          } = data ?? {};
-
-          const rawRecommended = deficitCoins ?? requiredCoins;
-          const recommendedCoins =
-            rawRecommended == null ? 500 : Math.max(0, Number(rawRecommended) || 0) || 500;
-
-          console.log('Buy coins requested for user:', userId, 'Short by:', deficitCoins);
-
-          // Open native coin purchase screen (GamesWallet). Selecting a pack
-          // there creates the Razorpay order, opens checkout/captures, and
-          // verifies + credits the payment.
-          navigation.navigate('GamesWallet', {
-            userId,
-            currentBalance,
-            requiredCoins,
-            deficitCoins,
-            recommendedCoins,
-          });
-        }
-        // Other message types are ignored.
+        const requestedCoins = data.deficitCoins ?? data.requiredCoins;
+        if (requestedCoins != null && (!Number.isSafeInteger(requestedCoins) || requestedCoins < 0)) return;
+        navigation.navigate('GamesWallet', { recommendedCoins: requestedCoins || 500 });
       } catch {
         // Ignore other non-JSON messages
       }
@@ -333,12 +309,13 @@ export const GamesWebViewScreen: React.FC = () => {
           javaScriptEnabled
           domStorageEnabled
           thirdPartyCookiesEnabled
-          mixedContentMode="always"
+          mixedContentMode="never"
           allowsInlineMediaPlayback
           mediaPlaybackRequiresUserAction={false}
           allowsFullscreenVideo
           setSupportMultipleWindows={false}
-          originWhitelist={['https://*', 'http://*']}
+          // Route every navigation through the callback so WebView does not open rejected URLs itself.
+          originWhitelist={['*']}
           onMessage={handlePffMessage}
           onLoadStart={() => setLoading(true)}
           onLoadEnd={() => {
@@ -366,17 +343,11 @@ export const GamesWebViewScreen: React.FC = () => {
             }
           }}
           onShouldStartLoadWithRequest={(req: ShouldStartLoadRequest) => {
-            if (!req.url) return true;
-            if (req.url.startsWith('https://playforfun.in') || req.url.startsWith('http://playforfun.in')) {
-              return true;
+            if (isArenaUrl(req.url)) return true;
+            if (req.isTopFrame && /^https:\/\/[^/\\\s?#]+/i.test(req.url) && !/[\\\s]/.test(req.url)) {
+              Linking.openURL(req.url).catch(() => undefined);
             }
-            // Keep arena-hosted flows inside the WebView; open external schemes/links outside.
-            if (req.url.startsWith('http') && !req.isTopFrame) return true;
-            if (req.url.startsWith('intent:') || req.url.startsWith('mailto:') || req.url.startsWith('tel:')) {
-              handleExternalLink(req.url);
-              return false;
-            }
-            return true;
+            return false;
           }}
         />
       </View>

@@ -20,12 +20,22 @@ function backendOriginFromApi(raw) {
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
+  poweredByHeader: false,
+  async headers() {
+    return [{
+      source: '/:path*',
+      headers: [
+        { key: 'Content-Security-Policy', value: "frame-ancestors 'none'; object-src 'none'; base-uri 'self'" },
+        { key: 'X-Frame-Options', value: 'DENY' },
+        { key: 'X-Content-Type-Options', value: 'nosniff' },
+        { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+        { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+      ],
+    }];
+  },
   reactStrictMode: true,
   compress: true,
   productionBrowserSourceMaps: false,
-  experimental: {
-    instrumentationHook: true,
-  },
   images: {
     unoptimized: true,
     formats: ['image/avif', 'image/webp'],
@@ -196,28 +206,31 @@ function buildImageRemotePatterns() {
     { protocol: 'https', hostname: 'picsum.photos', pathname: '/**' },
     { protocol: 'https', hostname: 'i.pravatar.cc', pathname: '/**' },
     { protocol: 'https', hostname: 'i.picsum.photos', pathname: '/**' },
-    { protocol: 'http', hostname: '127.0.0.1', port: '8000', pathname: '/**' },
-    { protocol: 'http', hostname: 'localhost', port: '8000', pathname: '/**' },
-    { protocol: 'http', hostname: '127.0.0.1', port: '8081', pathname: '/**' },
-    { protocol: 'http', hostname: 'localhost', port: '8082', pathname: '/**' },
-    { protocol: 'http', hostname: 'localhost', port: '8000', pathname: '/**' },
-    { protocol: 'http', hostname: '127.0.0.1', port: '3000', pathname: '/**' },
-    { protocol: 'http', hostname: 'localhost', port: '3000', pathname: '/**' },
-    { protocol: 'http', hostname: '127.0.0.1', port: '3002', pathname: '/**' },
-    { protocol: 'http', hostname: 'localhost', port: '3002', pathname: '/**' },
   ];
+
+  const isDevelopment = process.env.NODE_ENV === 'development';
+  const isLoopback = (host) => host === 'localhost' || host.endsWith('.localhost') || /^127\./.test(host) || host === '[::1]' || host === '::1';
+  if (isDevelopment) {
+    for (const hostname of ['127.0.0.1', 'localhost']) {
+      for (const port of ['3000', '3002', '8000', '8081', '8082']) {
+        patterns.push({ protocol: 'http', hostname, port, pathname: '/**' });
+      }
+    }
+  }
 
   const base = process.env.NEXT_PUBLIC_API_BASE_URL;
   if (base) {
     try {
       const u = new URL(base);
       const protocol = u.protocol.replace(':', '') === 'http' ? 'http' : 'https';
-      patterns.push({
-        protocol,
-        hostname: u.hostname,
-        pathname: '/**',
-        ...(u.port ? { port: u.port } : {}),
-      });
+      if ((isDevelopment || !isLoopback(u.hostname)) && ['https:', 'http:'].includes(u.protocol)) {
+        patterns.push({
+          protocol,
+          hostname: u.hostname,
+          pathname: '/**',
+          ...(u.port ? { port: u.port } : {}),
+        });
+      }
     } catch {
       /* ignore invalid URL */
     }
@@ -285,7 +298,7 @@ function buildImageRemotePatterns() {
   if (extraHosts) {
     for (const raw of extraHosts.split(',')) {
       const hostname = raw.trim().replace(/^https?:\/\//, '').split('/')[0];
-      if (!hostname) continue;
+      if (!hostname || (!isDevelopment && isLoopback(hostname.toLowerCase()))) continue;
       patterns.push({ protocol: 'https', hostname, pathname: '/**' });
     }
   }

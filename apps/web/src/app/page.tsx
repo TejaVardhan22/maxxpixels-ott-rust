@@ -6,11 +6,12 @@ import { BannerSkeleton } from '@/components/ui/Skeleton';
 /** Align with `fetch()` revalidate in `ott-api-server.ts` */
 export const revalidate = 60;
 
-export default async function HomePage({
-  searchParams,
-}: {
-  searchParams?: { type?: string | string[] };
-}) {
+export default async function HomePage(
+  props: {
+    searchParams?: Promise<{ type?: string | string[] }>;
+  }
+) {
+  const searchParams = await props.searchParams;
   const rawType = Array.isArray(searchParams?.type) ? searchParams.type[0] : searchParams?.type;
   let typeId = 0;
   if (typeof rawType === 'string') {

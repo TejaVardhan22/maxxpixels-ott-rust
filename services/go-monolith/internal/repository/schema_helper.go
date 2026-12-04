@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sync"
 	"time"
 
@@ -75,6 +76,8 @@ func (h *SchemaHelper) InvalidateTable(table string) {
 	h.tableColsMu.Unlock()
 }
 
+var safeColumnName = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+
 // FilterColumns strips keys that do not exist in the target table.
 func (h *SchemaHelper) FilterColumns(table string, data map[string]interface{}) map[string]interface{} {
 	if data == nil {
@@ -82,11 +85,11 @@ func (h *SchemaHelper) FilterColumns(table string, data map[string]interface{}) 
 	}
 	cols := h.TableColumns(table)
 	if len(cols) == 0 {
-		return data
+		return nil
 	}
 	filtered := make(map[string]interface{}, len(data))
 	for k, v := range data {
-		if cols[k] {
+		if cols[k] && safeColumnName.MatchString(k) {
 			filtered[k] = v
 		}
 	}

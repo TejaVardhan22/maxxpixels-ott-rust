@@ -1,10 +1,11 @@
 import UniversalWatchExperience from '@/components/player/UniversalWatchExperience';
 
-export default function ShowWatchWithIdPage({
-  params,
-}: {
-  params: { slug: string; id: string };
-}) {
+export default async function ShowWatchWithIdPage(
+  props: {
+    params: Promise<{ slug: string; id: string }>;
+  }
+) {
+  const params = await props.params;
   return (
     <UniversalWatchExperience
       slug={params.slug}

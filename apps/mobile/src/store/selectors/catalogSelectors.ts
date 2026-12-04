@@ -356,10 +356,10 @@ export const selectHeroBanners = createSelector(
       switch (selectedTypeId) {
         case MAIN_TYPE_IDS.MOVIES: return 'movie';
         case MAIN_TYPE_IDS.SONGS: return 'album';
-        case MAIN_TYPE_IDS.SHORT_FILMS: return 'short_film';
+        case MAIN_TYPE_IDS.SHORTS: return 'short_film';
         case MAIN_TYPE_IDS.MICRO_DRAMA: return 'microdrama';
         case MAIN_TYPE_IDS.PODCASTS: return 'podcast';
-        case MAIN_TYPE_IDS.WEB_SERIES: return 'series';
+        case MAIN_TYPE_IDS.SERIES: return 'series';
         default: return '';
       }
     })();

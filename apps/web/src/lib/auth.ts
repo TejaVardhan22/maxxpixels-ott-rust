@@ -21,7 +21,7 @@ export function parseStoredUser(raw: string | null): LoginUserResult | null {
     }
     const id = parsed?.id || parsed?.userId || parsed?.uuid || innerUser?.id;
 
-    if (id && token) {
+    if (id && token === 'cookie-session') {
       const fullName = parsed?.full_name || parsed?.fullName || parsed?.name || innerUser?.fullName || innerUser?.name || 'Subscriber';
       const emailVal = parsed?.email || innerUser?.email || '';
       const mobileVal = parsed?.mobile_number || parsed?.phoneNumber || parsed?.mobileNumber || innerUser?.phoneNumber || innerUser?.mobileNumber || '';
@@ -94,7 +94,14 @@ function clearAuthRaw(): void {
 
 export function getStoredUser(): LoginUserResult | null {
   if (typeof window === 'undefined') return null;
-  return parseStoredUser(readAuthRaw());
+  const raw = readAuthRaw();
+  const user = parseStoredUser(raw);
+  if (raw && !user) {
+    clearAuthRaw();
+    try { localStorage.removeItem('auth_token'); } catch { }
+    try { sessionStorage.removeItem('auth_token'); } catch { }
+  }
+  return user;
 }
 
 export function setStoredUser(userInput: any): void {
@@ -102,9 +109,7 @@ export function setStoredUser(userInput: any): void {
   const innerUser = (userInput?.user && typeof userInput.user === 'object') ? userInput.user : {};
   let token = userInput?.auth_token || userInput?.accessToken || userInput?.token || innerUser?.authToken || innerUser?.auth_token;
   if (!token && typeof window !== 'undefined') {
-    try {
-      token = localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token') || undefined;
-    } catch { }
+    token = getStoredUser()?.auth_token;
   }
   const id = userInput?.id || userInput?.userId || userInput?.uuid || innerUser?.id || 1;
 
@@ -137,7 +142,8 @@ export function setStoredUser(userInput: any): void {
     innerUser?.package_name ||
     innerUser?.packageName ||
     (isBuyVal === 1 ? 'VIP Membership' : 'Free');
-  const activeToken = token || 'token_session_active';
+  if (token !== 'cookie-session') return;
+  const activeToken = token;
 
   const user: LoginUserResult = {
     ...innerUser,
@@ -155,17 +161,21 @@ export function setStoredUser(userInput: any): void {
     package_name: packageNameVal,
   };
 
+  for (const key of ['accessToken', 'refreshToken', 'refresh_token', 'token']) {
+    delete (user as unknown as Record<string, unknown>)[key];
+  }
+  delete (user as unknown as Record<string, unknown>).user;
   storeAuthRaw(JSON.stringify(user));
   setUserToken(activeToken);
-  try {
-    localStorage.setItem('auth_token', activeToken);
-  } catch { }
   window.dispatchEvent(new Event(AUTH_EVENT));
 }
 
 export function clearStoredUser(): void {
   if (typeof window === 'undefined') return;
+  if (getStoredUser()) void fetch('/api/v1/auth/portal-logout', { method: 'POST' }).catch(() => {});
   clearAuthRaw();
+  try { localStorage.removeItem('auth_token'); } catch { }
+  try { sessionStorage.removeItem('auth_token'); } catch { }
   setUserToken(null);
   try {
     sessionStorage.removeItem('kc_access_token');

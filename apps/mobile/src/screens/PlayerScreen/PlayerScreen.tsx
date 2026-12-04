@@ -147,7 +147,7 @@ export default function PlayerScreen() {
 
     if (isTrailer && directTrailerUrl && typeof directTrailerUrl === 'string' && directTrailerUrl.trim().length > 0) {
       const cleanUrl = directTrailerUrl.trim();
-      if (cleanUrl.includes('youtube.com') || cleanUrl.includes('youtu.be')) {
+      if (/^https?:\/\/(?:www\.|m\.)?(?:youtube\.com|youtu\.be)(?=[/?#]|$)/i.test(cleanUrl) && !/[\\\s]/.test(cleanUrl)) {
         Linking.openURL(cleanUrl).catch(() => {});
         navigation.goBack();
         return;
@@ -462,7 +462,7 @@ export default function PlayerScreen() {
           {adLoading && (
             <ActivityIndicator style={styles.spinner} color="white" />
           )}
-          {ad.clickThroughUrl && (
+          {ad.clickThroughUrl && /^https?:\/\/[^/\\\s?#]+/i.test(ad.clickThroughUrl) && !/[\\\s]/.test(ad.clickThroughUrl) && (
             <Pressable
               onPress={() => {
                 if (ad.clickTrackingUrls) VastService.fireBeacons(ad.clickTrackingUrls);

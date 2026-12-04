@@ -1,6 +1,7 @@
 'use client';
 
 import { useParams } from 'next/navigation';
+import { sanitizeCmsHtml } from '@/lib/sanitize-cms-html';
 import { FileText } from 'lucide-react';
 import { usePages, type PageItem } from '@ott/shared';
 import { EmptyState, GlassPanel, PageHero, PageShell } from '@/components/layout/PageChrome';
@@ -62,7 +63,7 @@ export default function AdminPageDetail() {
             [&_li]:mb-2 [&_ol]:mb-5 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:mb-4
             [&_table]:mb-5 [&_table]:w-full [&_ul]:mb-5 [&_ul]:list-disc [&_ul]:pl-6"
           dangerouslySetInnerHTML={{
-            __html: page.description || '<p>No content has been added to this page.</p>',
+            __html: sanitizeCmsHtml(page.description || '<p>No content has been added to this page.</p>'),
           }}
         />
       </GlassPanel>

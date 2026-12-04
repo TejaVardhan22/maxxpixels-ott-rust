@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { Link } from "react-router";
 import {
   Card,
   Tabs,
@@ -13,7 +14,6 @@ import {
   Input,
   InputNumber,
   Form,
-  Switch,
   Popconfirm,
   Typography,
   Spin,
@@ -100,8 +100,6 @@ export const RolesSecurityPage: React.FC = () => {
   // Security settings form
   const [secForm] = Form.useForm();
   const [savingSettings, setSavingSettings] = useState(false);
-  const jwtHours = Form.useWatch("jwtExpirationHours", secForm) ?? 24;
-  const mfaAdmin = Form.useWatch("enforceMfaAdmin", secForm) ?? true;
 
   // Audit logs
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
@@ -300,7 +298,7 @@ export const RolesSecurityPage: React.FC = () => {
         <Col xs={12} md={6}><Card size="small"><Statistic title="Assigned Accounts" value={totalAssignedUsers} /></Card></Col>
         <Col xs={12} md={6}>
           <Card size="small">
-            <Statistic title="Security Protocol" value={`JWT ${jwtHours}h • ${mfaAdmin ? "MFA ON" : "MFA OFF"}`} />
+            <Statistic title="Admin sign-in" value="Authenticator required" />
           </Card>
         </Col>
       </Row>
@@ -517,22 +515,8 @@ export const RolesSecurityPage: React.FC = () => {
                     </Col>
                   </Row>
 
-                  <Card size="small" title="MFA & Two-Factor Enforcement Rules" style={{ marginBottom: 16 }}>
-                    <Form.Item
-                      name="enforceMfaAdmin"
-                      label="Enforce MFA for Administrators & Staff (ROLE_ADMIN / ROLE_SUPER_ADMIN)"
-                      valuePropName="checked"
-                    >
-                      <Switch />
-                    </Form.Item>
-                    <Form.Item
-                      name="enforceMfaProducer"
-                      label="Enforce MFA for Content Producers (studio payout access)"
-                      valuePropName="checked"
-                      style={{ marginBottom: 0 }}
-                    >
-                      <Switch />
-                    </Form.Item>
+                  <Card size="small" title="Portal two-factor authentication" style={{ marginBottom: 16 }}>
+                    Google Authenticator is required for administrators and staff. Manage Producer MFA under <Link to="/admin/producers">Producers</Link>.
                   </Card>
 
                   <Button type="primary" htmlType="submit" block size="large" icon={<SafetyCertificateOutlined />} loading={savingSettings}>

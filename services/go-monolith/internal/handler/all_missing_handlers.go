@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/maxxpixels/go-monolith/internal/service"
 	"github.com/maxxpixels/go-monolith/pkg/httpx"
@@ -418,10 +419,13 @@ func (h *LiveChannelHandler) List(w http.ResponseWriter, r *http.Request) {
 	for i, c := range channels {
 		out[i] = map[string]interface{}{
 			"id": c.ID, "name": c.Name, "slug": c.Slug,
-			"stream_url": c.StreamUrl, "streamUrl": c.StreamUrl,
-			"hls_stream_url": c.HlsStreamUrl, "hlsStreamUrl": c.HlsStreamUrl,
 			"status": c.Status, "logo_url": c.LogoUrl, "logoUrl": c.LogoUrl,
 		}
+		if !restrictedLiveStream(c.IsPremium, c.AccessType) {
+			out[i]["stream_url"], out[i]["streamUrl"] = c.StreamUrl, c.StreamUrl
+			out[i]["hls_stream_url"], out[i]["hlsStreamUrl"] = c.HlsStreamUrl, c.HlsStreamUrl
+		}
+
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"channels": out, "data": out, "result": out})
@@ -455,10 +459,29 @@ func (h *LiveEventHandler) List(w http.ResponseWriter, r *http.Request) {
 	if err != nil { writeHandlerError(w, 500, err); return }
 	out := make([]map[string]interface{}, len(events))
 	for i, e := range events {
-		out[i] = map[string]interface{}{"id": e.ID, "title": e.Title, "slug": e.Slug, "stream_url": e.StreamUrl, "status": e.Status}
+		out[i] = map[string]interface{}{"id": e.ID, "title": e.Title, "slug": e.Slug, "status": e.Status}
+		if !restrictedLiveStream(e.IsPremium, e.AccessType) && (e.IsPpv == nil || !*e.IsPpv) &&
+			(e.IsDrmProtected == nil || !*e.IsDrmProtected) {
+			out[i]["stream_url"] = e.StreamUrl
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"events": out})
+}
+
+func restrictedLiveStream(premium *bool, accessType *string) bool {
+	if premium != nil && *premium {
+		return true
+	}
+	if accessType == nil {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(*accessType)) {
+	case "", "FREE", "AVOD", "PUBLIC":
+		return false
+	default:
+		return true
+	}
 }
 
 // ============================================================

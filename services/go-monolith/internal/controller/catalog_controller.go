@@ -120,7 +120,7 @@ func (c *CatalogController) PublicCatalogRouter(w http.ResponseWriter, r *http.R
 	if path == "" || path == "content" {
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		size, _ := strconv.Atoi(r.URL.Query().Get("size"))
-		resp, err := c.svc.ListAdminMovies(r.Context(), page, size, r.URL.Query().Get("type"))
+		resp, err := c.svc.ListPublicMovies(r.Context(), page, size, r.URL.Query().Get("type"))
 		if err != nil {
 			WriteServiceError(w, err)
 			return

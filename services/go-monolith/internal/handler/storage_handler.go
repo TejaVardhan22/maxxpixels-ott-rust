@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,14 +21,15 @@ import (
 
 // StorageHandler handles file uploads to Bunny Storage (images) and Bunny Stream (videos).
 type StorageHandler struct {
-	uploadsDir     string
-	bunnyZoneName  string
-	bunnyAccessKey string
-	bunnyPullZone  string
-	bunnyEndpoint  string
-	bunnyEnabled   bool
-	bunnyStream    *mediastreamer.BunnyStreamClient
-	httpClient     *http.Client
+	uploadsDir      string
+	producerDocsDir string
+	bunnyZoneName   string
+	bunnyAccessKey  string
+	bunnyPullZone   string
+	bunnyEndpoint   string
+	bunnyEnabled    bool
+	bunnyStream     *mediastreamer.BunnyStreamClient
+	httpClient      *http.Client
 }
 
 func resolveBunnyStorageEndpoint() string {
@@ -55,19 +58,24 @@ func NewStorageHandler(cfg *config.AppConfig, bunnyStream *mediastreamer.BunnySt
 		uploadsDir = "/tmp/maxx-uploads"
 	}
 	_ = os.MkdirAll(uploadsDir, 0755)
+	producerDocsDir := strings.TrimSpace(os.Getenv("PRODUCER_DOCUMENTS_DIR"))
+	if producerDocsDir == "" {
+		producerDocsDir = "./data/producer-documents"
+	}
 
 	zoneName := strings.TrimSpace(cfg.BunnyStorageZoneName)
 	if zoneName == "" {
 		zoneName = strings.TrimSpace(os.Getenv("BUNNY_STORAGE_ZONE"))
 	}
 	h := &StorageHandler{
-		uploadsDir:     uploadsDir,
-		bunnyZoneName:  zoneName,
-		bunnyAccessKey: strings.TrimSpace(cfg.BunnyStorageZonePass),
-		bunnyPullZone:  strings.Trim(strings.TrimSpace(cfg.BunnyPullZoneDomain), "/"),
-		bunnyEndpoint:  resolveBunnyStorageEndpoint(),
-		bunnyStream:    bunnyStream,
-		httpClient:     &http.Client{Timeout: 120 * time.Second},
+		uploadsDir:      uploadsDir,
+		producerDocsDir: producerDocsDir,
+		bunnyZoneName:   zoneName,
+		bunnyAccessKey:  strings.TrimSpace(cfg.BunnyStorageZonePass),
+		bunnyPullZone:   strings.Trim(strings.TrimSpace(cfg.BunnyPullZoneDomain), "/"),
+		bunnyEndpoint:   resolveBunnyStorageEndpoint(),
+		bunnyStream:     bunnyStream,
+		httpClient:      &http.Client{Timeout: 120 * time.Second},
 	}
 	h.bunnyEnabled = h.bunnyZoneName != "" && h.bunnyAccessKey != ""
 	return h
@@ -75,12 +83,21 @@ func NewStorageHandler(cfg *config.AppConfig, bunnyStream *mediastreamer.BunnySt
 
 // Upload handles storage uploads. Videos go to Bunny Stream; images/files go to Bunny Storage.
 func (h *StorageHandler) Upload(w http.ResponseWriter, r *http.Request) {
+	h.upload(w, r, false)
+}
+
+func (h *StorageHandler) UploadProducerDocument(w http.ResponseWriter, r *http.Request) {
+	h.upload(w, r, true)
+}
+
+func (h *StorageHandler) upload(w http.ResponseWriter, r *http.Request, private bool) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
 
-	if err := r.ParseMultipartForm(64 << 20); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, 500<<20)
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
 		writeHandlerError(w, http.StatusBadRequest, fmt.Errorf("invalid upload form: %w", err))
 		return
 	}
@@ -104,34 +121,67 @@ func (h *StorageHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	if folder == "" {
 		folder = "uploads"
 	}
+	if !validUploadFolder(folder) || isProducerDocumentPath(folder) != private {
+		http.Error(w, "invalid upload folder", http.StatusBadRequest)
+		return
+	}
 	filename := sanitizeFilename(filepath.Base(header.Filename))
 	if filename == "" || filename == "." || filename == ".." {
 		filename = fmt.Sprintf("upload-%d", time.Now().UnixNano())
 	}
 
 	isVideoUpload := strings.Contains(r.URL.Path, "upload-video") ||
-		strings.HasPrefix(strings.ToLower(header.Header.Get("Content-Type")), "video/") ||
 		isVideoExt(filename)
 	if isVideoUpload {
+		if private {
+			http.Error(w, "unsupported document type", http.StatusUnsupportedMediaType)
+			return
+		}
 		h.uploadVideoToBunnyStream(w, r, file, header, filename)
 		return
 	}
 
-	data, err := io.ReadAll(file)
+	const maxFileBytes = 32 << 20
+	if header.Size > maxFileBytes {
+		http.Error(w, "file is too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
 	if err != nil {
 		http.Error(w, "failed to read file", 500)
 		return
 	}
 
-	var publicURL string
-	if h.bunnyEnabled {
-		publicURL, err = h.uploadToBunny(folder, filename, data, header.Header.Get("Content-Type"))
+	if len(data) > maxFileBytes {
+		http.Error(w, "file is too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	contentType, safeName := safeUploadType(filename, data)
+	if contentType == "" {
+		http.Error(w, "unsupported file type", http.StatusUnsupportedMediaType)
+		return
+	}
+	filename = safeName
+	var fileURL string
+	if private {
+		if contentType != "application/pdf" && !strings.HasPrefix(contentType, "image/") {
+			http.Error(w, "unsupported document type", http.StatusUnsupportedMediaType)
+			return
+		}
+		filename = rand.Text() + filepath.Ext(filename)
+		fileURL, err = h.saveProducerDocument(folder, filename, data)
+		if err != nil {
+			writeHandlerError(w, http.StatusInternalServerError, fmt.Errorf("producer document upload failed: %w", err))
+			return
+		}
+	} else if h.bunnyEnabled {
+		fileURL, err = h.uploadToBunny(folder, filename, data, contentType)
 		if err != nil {
 			writeHandlerError(w, http.StatusBadGateway, fmt.Errorf("bunny upload failed: %w", err))
 			return
 		}
 	} else {
-		publicURL, err = h.uploadToLocal(folder, filename, data)
+		fileURL, err = h.uploadToLocal(folder, filename, data)
 		if err != nil {
 			writeHandlerError(w, http.StatusInternalServerError, fmt.Errorf("local upload failed: %w", err))
 			return
@@ -141,7 +191,7 @@ func (h *StorageHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	fmt.Fprintf(w, `{"id":"%s","filename":"%s","url":"%s","path":"%s","folder":"%s","size":%d,"fileMeta":{"url":"%s","filename":"%s","size":%d}}`,
-		escapeJSON(filename), escapeJSON(filename), escapeJSON(publicURL), escapeJSON(publicURL), escapeJSON(folder), len(data), escapeJSON(publicURL), escapeJSON(filename), len(data))
+		escapeJSON(filename), escapeJSON(filename), escapeJSON(fileURL), escapeJSON(fileURL), escapeJSON(folder), len(data), escapeJSON(fileURL), escapeJSON(filename), len(data))
 }
 
 func (h *StorageHandler) uploadVideoToBunnyStream(w http.ResponseWriter, r *http.Request, file multipart.File, header *multipart.FileHeader, filename string) {
@@ -203,10 +253,11 @@ func escapeJSON(s string) string {
 	return r.Replace(s)
 }
 
-
 func sanitizeFilename(name string) string {
 	name = strings.TrimSpace(name)
-	if name == "" { return "" }
+	if name == "" {
+		return ""
+	}
 	ext := filepath.Ext(name)
 	base := strings.TrimSuffix(name, ext)
 	// replace spaces and unsafe chars
@@ -222,21 +273,76 @@ func sanitizeFilename(name string) string {
 		}
 	}
 	clean := strings.Trim(b.String(), "-._")
-	for strings.Contains(clean, "--") { clean = strings.ReplaceAll(clean, "--", "-") }
-	if clean == "" { clean = "file" }
-	if len(clean) > 120 { clean = clean[:120] }
+	for strings.Contains(clean, "--") {
+		clean = strings.ReplaceAll(clean, "--", "-")
+	}
+	if clean == "" {
+		clean = "file"
+	}
+	if len(clean) > 120 {
+		clean = clean[:120]
+	}
 	cleanExt := strings.ToLower(ext)
-	if cleanExt == "" { cleanExt = "" }
+	if cleanExt == "" {
+		cleanExt = ""
+	}
 	return clean + cleanExt
 }
 
+var uploadFolderPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$`)
+
+func validUploadFolder(folder string) bool {
+	return len(folder) <= 160 && uploadFolderPattern.MatchString(folder) && !isPrivateBackupPath(folder)
+}
+
+func safeUploadType(filename string, data []byte) (string, string) {
+	contentType := http.DetectContentType(data)
+	ext := strings.ToLower(filepath.Ext(filename))
+	var safeExt string
+	switch contentType {
+	case "image/jpeg":
+		safeExt = ".jpg"
+	case "image/png":
+		safeExt = ".png"
+	case "image/webp":
+		safeExt = ".webp"
+	case "image/gif":
+		safeExt = ".gif"
+	case "image/x-icon":
+		safeExt = ".ico"
+	case "application/pdf":
+		safeExt = ".pdf"
+	case "audio/mpeg":
+		safeExt = ".mp3"
+	case "audio/wave":
+		safeExt = ".wav"
+	case "application/ogg":
+		safeExt = ".ogg"
+	case "text/plain; charset=utf-8":
+		switch ext {
+		case ".vtt", ".srt", ".m3u8":
+			return "text/plain; charset=utf-8", filename
+		}
+	}
+	if safeExt == "" {
+		return "", ""
+	}
+	return contentType, strings.TrimSuffix(filename, filepath.Ext(filename)) + safeExt
+}
+
 // UploadBytes uploads raw bytes to Bunny Edge Storage (or local disk fallback) and returns the public URL.
-func (h *StorageHandler) UploadBytes(folder, filename string, data []byte, contentType string) (string, error) {
+func (h *StorageHandler) UploadBytes(folder, filename string, data []byte, _ string) (string, error) {
 	folder = strings.Trim(strings.TrimSpace(folder), "/")
 	if folder == "" {
 		folder = "uploads"
 	}
-	filename = sanitizeFilename(filepath.Base(filename))
+	if !validUploadFolder(folder) || isProducerDocumentPath(folder) || len(data) > 20<<20 {
+		return "", fmt.Errorf("invalid image upload")
+	}
+	contentType, filename := safeUploadType(sanitizeFilename(filepath.Base(filename)), data)
+	if !strings.HasPrefix(contentType, "image/") {
+		return "", fmt.Errorf("unsupported image type")
+	}
 	if h.bunnyEnabled {
 		if u, err := h.uploadToBunny(folder, filename, data, contentType); err == nil {
 			return u, nil
@@ -279,13 +385,23 @@ func (h *StorageHandler) uploadToBunny(folder, filename string, data []byte, con
 	// Return API proxy URL for reliable delivery (pull zone may have token/auth issues)
 	proxyPath := fmt.Sprintf("/api/v1/bunny/%s", encodePathSegments(path))
 	env := strings.ToLower(strings.TrimSpace(os.Getenv("GO_ENV")))
-	if env == "" { env = strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV"))) }
+	if env == "" {
+		env = strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
+	}
 	if env == "production" || env == "prod" {
 		base := strings.TrimRight(strings.TrimSpace(os.Getenv("MEDIA_PUBLIC_BASE_URL")), "/")
-		if base == "" { base = strings.TrimRight(strings.TrimSpace(os.Getenv("API_PUBLIC_BASE_URL")), "/") }
-		if base == "" { base = strings.TrimRight(strings.TrimSpace(os.Getenv("APP_BASE_URL")), "/") }
-		if base == "" { base = "https://api.maxxpixels.com" }
-		if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") { base = "https://" + base }
+		if base == "" {
+			base = strings.TrimRight(strings.TrimSpace(os.Getenv("API_PUBLIC_BASE_URL")), "/")
+		}
+		if base == "" {
+			base = strings.TrimRight(strings.TrimSpace(os.Getenv("APP_BASE_URL")), "/")
+		}
+		if base == "" {
+			base = "https://api.maxxpixels.com"
+		}
+		if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+			base = "https://" + base
+		}
 		return base + proxyPath, nil
 	}
 	return proxyPath, nil
@@ -302,19 +418,92 @@ func (h *StorageHandler) uploadToLocal(folder, filename string, data []byte) (st
 	}
 	relPath := fmt.Sprintf("/api/v1/uploads/%s/%s", encodePathSegments(folder), encodePathSegments(filename))
 	base := strings.TrimRight(strings.TrimSpace(os.Getenv("MEDIA_PUBLIC_BASE_URL")), "/")
-	if base == "" { base = strings.TrimRight(strings.TrimSpace(os.Getenv("API_PUBLIC_BASE_URL")), "/") }
-	if base == "" { base = strings.TrimRight(strings.TrimSpace(os.Getenv("APP_BASE_URL")), "/") }
-	if base == "" { base = strings.TrimRight(strings.TrimSpace(os.Getenv("CDN_DOMAIN")), "/") }
+	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(os.Getenv("API_PUBLIC_BASE_URL")), "/")
+	}
+	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(os.Getenv("APP_BASE_URL")), "/")
+	}
+	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(os.Getenv("CDN_DOMAIN")), "/")
+	}
 	if base != "" {
-		if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") { base = "https://" + base }
+		if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+			base = "https://" + base
+		}
 		return base + relPath, nil
 	}
 	env := strings.ToLower(strings.TrimSpace(os.Getenv("GO_ENV")))
-	if env == "" { env = strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV"))) }
+	if env == "" {
+		env = strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
+	}
 	if env == "production" || env == "prod" {
 		return "https://api.maxxpixels.com" + relPath, nil
 	}
 	return relPath, nil
+}
+
+func isPrivateBackupPath(filePath string) bool {
+	parts := strings.Split(strings.Trim(filePath, "/"), "/")
+	for _, part := range parts {
+		part = strings.ToLower(part)
+		if part == "backups" || part == "db-backups" || strings.HasSuffix(part, ".sql") || strings.HasSuffix(part, ".sql.gz") {
+			return true
+		}
+	}
+	return false
+}
+
+func isProducerDocumentPath(filePath string) bool {
+	for _, part := range strings.Split(strings.ToLower(filePath), "/") {
+		if part == "producer-kyc" || part == "producer-agreements" {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *StorageHandler) saveProducerDocument(folder, filename string, data []byte) (string, error) {
+	dir := filepath.Join(h.producerDocsDir, folder)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, filename), data, 0600); err != nil {
+		return "", err
+	}
+	return "/api/v1/admin/producers/documents/" + encodePathSegments(folder+"/"+filename), nil
+}
+
+// ServeProducerDocument retrieves private documents and legacy documents through the admin route.
+func (h *StorageHandler) ServeProducerDocument(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	filePath := r.PathValue("path")
+	folder, filename := filepath.Split(filePath)
+	folder = strings.TrimSuffix(folder, "/")
+	if !validUploadFolder(folder) || !isProducerDocumentPath(folder) || filename == "" ||
+		strings.Contains(filename, "..") || isPrivateBackupPath(filePath) || sanitizeFilename(filename) != filename {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	for _, dir := range []string{h.producerDocsDir, h.uploadsDir, "/app/uploads", "./uploads"} {
+		if dir == "" {
+			continue
+		}
+		local := filepath.Join(dir, folder, filename)
+		if st, err := os.Stat(local); err == nil && st.Mode().IsRegular() {
+			http.ServeFile(w, r, local)
+			return
+		}
+	}
+	if !h.streamFromBunny(w, r, true, filePath) {
+		http.NotFound(w, r)
+	}
 }
 
 // ServeBunnyFile proxies files from Bunny Storage through the API (reliable when pull zone is misconfigured).
@@ -331,16 +520,16 @@ func (h *StorageHandler) ServeBunnyFile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	filePath := strings.Trim(strings.TrimPrefix(p[idx:], "/bunny/"), "/")
-	if filePath == "" || strings.Contains(filePath, "..") {
+	if filePath == "" || strings.Contains(filePath, "..") || isPrivateBackupPath(filePath) || isProducerDocumentPath(filePath) {
 		http.Error(w, "not found", 404)
 		return
 	}
-	if !h.streamFromBunny(w, r, filePath) {
+	if !h.streamFromBunny(w, r, false, filePath) {
 		http.Error(w, "file not found", 404)
 	}
 }
 
-func (h *StorageHandler) streamFromBunny(w http.ResponseWriter, r *http.Request, relPaths ...string) bool {
+func (h *StorageHandler) streamFromBunny(w http.ResponseWriter, r *http.Request, private bool, relPaths ...string) bool {
 	if h.bunnyZoneName == "" || h.bunnyAccessKey == "" {
 		return false
 	}
@@ -353,7 +542,7 @@ func (h *StorageHandler) streamFromBunny(w http.ResponseWriter, r *http.Request,
 	for _, ep := range endpoints {
 		for _, rel := range relPaths {
 			clean := strings.Trim(rel, "/")
-			if clean == "" || strings.Contains(clean, "..") {
+			if clean == "" || strings.Contains(clean, "..") || isPrivateBackupPath(clean) || isProducerDocumentPath(clean) != private {
 				continue
 			}
 			upstream := fmt.Sprintf("%s/%s/%s", ep, h.bunnyZoneName, encodePathSegments(clean))
@@ -378,7 +567,11 @@ func (h *StorageHandler) streamFromBunny(w http.ResponseWriter, r *http.Request,
 				if cl := resp.Header.Get("Content-Length"); cl != "" {
 					w.Header().Set("Content-Length", cl)
 				}
-				w.Header().Set("Cache-Control", "public, max-age=86400")
+				if !private {
+					w.Header().Set("Cache-Control", "public, max-age=86400")
+				}
+				w.Header().Set("Content-Security-Policy", "sandbox")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
 				w.WriteHeader(http.StatusOK)
 				_, _ = io.Copy(w, resp.Body)
 				return true
@@ -442,7 +635,7 @@ func (h *StorageHandler) ServeMedia(defaultFolder string) http.HandlerFunc {
 			folder = strings.Trim(strings.TrimSpace(defaultFolder), "/")
 		}
 		fileName = filepath.Base(fileName)
-		if fileName == "" || fileName == "." || fileName == ".." || strings.Contains(fileName, "..") || strings.Contains(folder, "..") {
+		if fileName == "" || fileName == "." || fileName == ".." || strings.Contains(fileName, "..") || strings.Contains(folder, "..") || isPrivateBackupPath(folder+"/"+fileName) || isProducerDocumentPath(folder) {
 			http.Error(w, "file not found", 404)
 			return
 		}
@@ -461,6 +654,8 @@ func (h *StorageHandler) ServeMedia(defaultFolder string) http.HandlerFunc {
 		for _, p := range localCandidates {
 			if st, err := os.Stat(p); err == nil && !st.IsDir() {
 				w.Header().Set("Cache-Control", "public, max-age=86400")
+				w.Header().Set("Content-Security-Policy", "sandbox")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
 				http.ServeFile(w, r, p)
 				return
 			}
@@ -477,7 +672,7 @@ func (h *StorageHandler) ServeMedia(defaultFolder string) http.HandlerFunc {
 				rels = append(rels, f+"/"+fileName)
 			}
 		}
-		if h.streamFromBunny(w, r, rels...) {
+		if h.streamFromBunny(w, r, false, rels...) {
 			return
 		}
 

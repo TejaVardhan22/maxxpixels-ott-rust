@@ -2,7 +2,6 @@ package async
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"runtime/debug"
 	"sync"
@@ -13,91 +12,97 @@ import (
 
 const defaultTaskTimeout = 30 * time.Second
 
-// Dispatcher runs background tasks in bounded, panic-safe goroutines with graceful shutdown.
-type Dispatcher struct {
-	sem    chan struct{}
-	wg     sync.WaitGroup
-	mu     sync.RWMutex
-	closed bool
+type task struct {
+	name    string
+	timeout time.Duration
+	run     func(context.Context)
 }
 
-// NewDispatcher creates a bounded async task dispatcher. Defaults to 32 concurrent workers if maxWorkers <= 0.
+// Dispatcher runs best-effort tasks in a fixed worker pool with a bounded queue.
+type Dispatcher struct {
+	jobs    chan task
+	done    chan struct{}
+	workers sync.WaitGroup
+	mu      sync.RWMutex
+	closed  bool
+}
+
 func NewDispatcher(maxWorkers int) *Dispatcher {
 	if maxWorkers <= 0 {
 		maxWorkers = 32
 	}
-	return &Dispatcher{
-		sem: make(chan struct{}, maxWorkers),
+	d := &Dispatcher{jobs: make(chan task, max(64, 4*maxWorkers)), done: make(chan struct{})}
+	d.workers.Add(maxWorkers)
+	for range maxWorkers {
+		go func() {
+			defer d.workers.Done()
+			for job := range d.jobs {
+				runTask(job)
+			}
+		}()
 	}
+	return d
 }
 
-// Go executes fn asynchronously with a default 30-second timeout context.
-func (d *Dispatcher) Go(name string, fn func(ctx context.Context)) {
-	d.GoWithTimeout(name, defaultTaskTimeout, fn)
+// Go returns false when the task cannot be queued.
+func (d *Dispatcher) Go(name string, fn func(ctx context.Context)) bool {
+	return d.GoWithTimeout(name, defaultTaskTimeout, fn)
 }
 
-// GoWithTimeout executes fn asynchronously with the specified timeout, acquiring a worker slot.
-func (d *Dispatcher) GoWithTimeout(name string, timeout time.Duration, fn func(ctx context.Context)) {
+func (d *Dispatcher) GoWithTimeout(name string, timeout time.Duration, fn func(ctx context.Context)) bool {
 	if d == nil || fn == nil {
-		return
+		return false
 	}
 	d.mu.RLock()
+	defer d.mu.RUnlock()
 	if d.closed {
-		d.mu.RUnlock()
-		return
+		return false
 	}
-	d.wg.Add(1)
-	d.mu.RUnlock()
-
 	if timeout <= 0 {
 		timeout = defaultTaskTimeout
 	}
-
-	go func() {
-		defer d.wg.Done()
-		d.sem <- struct{}{}
-		defer func() {
-			<-d.sem
-			if r := recover(); r != nil {
-				slog.Error("async task panicked", "task", name, "recover", r, "stack", string(debug.Stack()))
-				err, ok := r.(error)
-				if !ok {
-					err = fmt.Errorf("async panic in %s: %v", name, r)
-				}
-				sentry.WithScope(func(scope *sentry.Scope) {
-					scope.SetTag("async.task", name)
-					scope.SetLevel(sentry.LevelError)
-					sentry.CaptureException(err)
-				})
-			}
-		}()
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		fn(ctx)
-	}()
+	select {
+	case d.jobs <- task{name: name, timeout: timeout, run: fn}:
+		return true
+	default:
+		slog.Warn("background queue is full", "task", name)
+		return false
+	}
 }
 
-// Shutdown stops accepting new tasks and waits until all active tasks finish or ctx expires.
+func runTask(job task) {
+	defer func() {
+		if recover() != nil {
+			slog.Error("background task panicked", "task", job.name, "stack", string(debug.Stack()))
+			sentry.WithScope(func(scope *sentry.Scope) {
+				scope.SetTag("async.task", job.name)
+				scope.SetLevel(sentry.LevelError)
+				sentry.CaptureMessage("background task panicked")
+			})
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), job.timeout)
+	defer cancel()
+	job.run(ctx)
+}
+
+// Shutdown stops new submissions and drains accepted jobs until ctx expires.
 func (d *Dispatcher) Shutdown(ctx context.Context) error {
 	if d == nil {
 		return nil
 	}
 	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-		return nil
+	if !d.closed {
+		d.closed = true
+		close(d.jobs)
+		go func() {
+			d.workers.Wait()
+			close(d.done)
+		}()
 	}
-	d.closed = true
 	d.mu.Unlock()
-
-	done := make(chan struct{})
-	go func() {
-		d.wg.Wait()
-		close(done)
-	}()
-
 	select {
-	case <-done:
+	case <-d.done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

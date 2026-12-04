@@ -8,20 +8,9 @@ import (
 
 func registerCommerceRoutes(r *http.ServeMux, c *wire.Container) {
 	cc := c.CommerceController
-	svh := c.SubscriptionV2Handler
 	tvh := c.TVODHandler
-	cph := c.ContentPurchaseHandler
 
 	// Subscriptions (v2 + public)
-	r.HandleFunc("/api/v1/subscriptions/create", svh.Create)
-	r.HandleFunc("/api/subscriptions/create", svh.Create)
-	r.HandleFunc("/subscriptions/create", svh.Create)
-	r.HandleFunc("/api/v1/subscriptions/active", svh.GetActive)
-	r.HandleFunc("/api/subscriptions/active", svh.GetActive)
-	r.HandleFunc("/subscriptions/active", svh.GetActive)
-	r.HandleFunc("/api/v1/subscriptions/cancel", svh.Cancel)
-	r.HandleFunc("/api/subscriptions/cancel", svh.Cancel)
-	r.HandleFunc("/subscriptions/cancel", svh.Cancel)
 	r.HandleFunc("/api/v1/subscriptions", cc.PublicSubscriptionList)
 	r.HandleFunc("/api/subscriptions", cc.PublicSubscriptionList)
 	r.HandleFunc("/api/v1/subscription-plans", cc.PublicSubscriptionPlans)
@@ -78,13 +67,6 @@ func registerCommerceRoutes(r *http.ServeMux, c *wire.Container) {
 	r.HandleFunc("/api/v1/tvod/v2/by-content", tvh.GetByContent)
 	r.HandleFunc("/api/tvod/v2/by-content", tvh.GetByContent)
 	r.HandleFunc("/tvod/v2/by-content", tvh.GetByContent)
-
-	r.HandleFunc("/api/v1/content-purchases", cph.Create)
-	r.HandleFunc("/api/content-purchases", cph.Create)
-	r.HandleFunc("/content-purchases", cph.Create)
-	r.HandleFunc("/api/v1/content-purchases/user", cph.ListByUser)
-	r.HandleFunc("/api/content-purchases/user", cph.ListByUser)
-	r.HandleFunc("/content-purchases/user", cph.ListByUser)
 
 	// Admin Commerce (Plans, Payments Analytics, Payments, Coupons, Razorpay Sync)
 	for _, pfx := range []string{"/admin/plans", "/api/admin/plans", "/api/v1/admin/plans"} {

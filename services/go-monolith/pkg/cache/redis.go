@@ -2,6 +2,9 @@ package cache
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,14 +17,15 @@ import (
 
 // Store wraps go-redis with singleflight stampede protection and sliding-window rate limiting.
 type Store struct {
-	client *redis.Client
-	sf     singleflight.Group
+	client    *redis.Client
+	sf        singleflight.Group
+	otpPepper []byte
 }
 
-func New(redisURL string) *Store {
+func New(redisURL, otpPepper string) *Store {
 	opts, err := redis.ParseURL(redisURL)
 	if err != nil {
-		slog.Warn("invalid REDIS_URL, using default localhost:6379", "err", err)
+		slog.Warn("invalid REDIS_URL, using default localhost:6379")
 		opts = &redis.Options{Addr: "localhost:6379"}
 	}
 	opts.PoolSize = 64
@@ -29,13 +33,33 @@ func New(redisURL string) *Store {
 	opts.DialTimeout = 3 * time.Second
 	opts.ReadTimeout = 2 * time.Second
 	opts.WriteTimeout = 2 * time.Second
+	opts.ContextTimeoutEnabled = true
 
 	return &Store{
-		client: redis.NewClient(opts),
+		client: redis.NewClient(opts), otpPepper: []byte(otpPepper),
 	}
 }
 
 func (s *Store) Client() *redis.Client { return s.client }
+
+func (s *Store) RevokeAccessCredential(ctx context.Context, id string, ttl time.Duration) error {
+	if s == nil || s.client == nil {
+		return errors.New("redis unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	return s.Set(ctx, "revoked-access:"+id, "1", ttl)
+}
+
+func (s *Store) AccessCredentialRevoked(ctx context.Context, id string) (bool, error) {
+	if s == nil || s.client == nil {
+		return false, errors.New("redis unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	count, err := s.client.Exists(ctx, "revoked-access:"+id).Result()
+	return count > 0, err
+}
 
 func (s *Store) Ping(ctx context.Context) error {
 	if s == nil || s.client == nil {
@@ -144,20 +168,86 @@ func GetOrLoadJSON[T any](ctx context.Context, s *Store, key string, ttl time.Du
 }
 
 // AllowRate enforces a fixed-window Redis rate limit per key.
-func (s *Store) AllowRate(ctx context.Context, key string, limit int64, window time.Duration) (bool, int64) {
+func (s *Store) AllowRate(ctx context.Context, key string, limit int64, window time.Duration) (bool, int64, error) {
 	if s == nil || s.client == nil {
-		return true, limit
+		return false, 0, errors.New("redis unavailable")
 	}
 	rKey := fmt.Sprintf("rl:%s", key)
 	pipe := s.client.TxPipeline()
 	incr := pipe.Incr(ctx, rKey)
 	pipe.ExpireNX(ctx, rKey, window)
 	if _, err := pipe.Exec(ctx); err != nil {
-		return true, limit // fail-open if Redis is temporarily unreachable
+		return false, 0, err
 	}
 	count := incr.Val()
 	if limit-count < 0 {
-		return count <= limit, 0
+		return count <= limit, 0, nil
 	}
-	return count <= limit, limit - count
+	return count <= limit, limit - count, nil
+}
+
+// StoreLoginOTP records a short-lived login challenge.
+func (s *Store) StoreLoginOTP(ctx context.Context, key, code string, ttl time.Duration) error {
+	if s == nil || s.client == nil || len(s.otpPepper) == 0 {
+		return errors.New("redis unavailable")
+	}
+	payload, err := json.Marshal(map[string]interface{}{"digest": s.loginOTPDigest(key, code), "attempts": 0})
+	if err != nil {
+		return err
+	}
+	return s.client.Set(ctx, key, payload, ttl).Err()
+}
+
+var consumeLoginOTPScript = redis.NewScript(`
+local value = redis.call('GET', KEYS[1])
+if not value then return 'expired' end
+local challenge = cjson.decode(value)
+if challenge.attempts >= 5 then return 'locked' end
+if challenge.digest == ARGV[1] then
+  redis.call('DEL', KEYS[1])
+  return 'verified'
+end
+challenge.attempts = challenge.attempts + 1
+redis.call('SET', KEYS[1], cjson.encode(challenge), 'KEEPTTL')
+if challenge.attempts >= 5 then return 'locked' end
+return 'invalid'
+`)
+
+// ConsumeLoginOTP checks the attempt limit and consumes a verified code atomically.
+func (s *Store) ConsumeLoginOTP(ctx context.Context, key, code string) (string, error) {
+	if s == nil || s.client == nil || len(s.otpPepper) == 0 {
+		return "", errors.New("redis unavailable")
+	}
+	return consumeLoginOTPScript.Run(ctx, s.client, []string{key}, s.loginOTPDigest(key, code)).Text()
+}
+
+func (s *Store) loginOTPDigest(key, code string) string {
+	mac := hmac.New(sha256.New, s.otpPepper)
+	_, _ = fmt.Fprintf(mac, "maxxpixels:login-otp:%q:%q", key, code)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+var activateTVPairScript = redis.NewScript(`
+local value = redis.call('GET', KEYS[1])
+if not value or cjson.decode(value).status ~= 'PENDING' then return 0 end
+redis.call('SET', KEYS[1], ARGV[1], 'KEEPTTL')
+return 1
+`)
+
+func (s *Store) ActivateTVPair(ctx context.Context, key, payload string) (bool, error) {
+	updated, err := activateTVPairScript.Run(ctx, s.client, []string{key}, payload).Int()
+	return updated == 1, err
+}
+
+var readTVPairOnceScript = redis.NewScript(`
+local value = redis.call('GET', KEYS[1])
+if not value then return '' end
+if cjson.decode(value).status == 'ACTIVATED' then
+  redis.call('DEL', KEYS[1])
+end
+return value
+`)
+
+func (s *Store) ReadTVPairOnce(ctx context.Context, key string) (string, error) {
+	return readTVPairOnceScript.Run(ctx, s.client, []string{key}).Text()
 }

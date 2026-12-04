@@ -71,33 +71,38 @@ type ProducerPerfItem struct {
 
 // DeviceUpsertInput carries client-supplied metadata persisted when registering or updating a device.
 type DeviceUpsertInput struct {
-	DeviceID       string
-	DeviceName     string
-	DeviceBrand    string
-	DeviceModel    string
-	DeviceType     string
-	Platform       string
-	OSName         string
-	OSVersion      string
-	BrowserName    string
-	BrowserVersion string
-	AppVersion     string
-	AppBuild       string
-	AppSource      string
-	UserAgent      string
-	FCMToken       string
-	IPAddress      string
-	IsEmulator     *bool
-	IsTablet       *bool
+	AllowReactivate bool
+	DeviceID        string
+	DeviceName      string
+	DeviceBrand     string
+	DeviceModel     string
+	DeviceType      string
+	Platform        string
+	OSName          string
+	OSVersion       string
+	BrowserName     string
+	BrowserVersion  string
+	AppVersion      string
+	AppBuild        string
+	AppSource       string
+	UserAgent       string
+	FCMToken        string
+	IPAddress       string
+	IsEmulator      *bool
+	IsTablet        *bool
 }
 
 // AuthAccountRepository handles user auth accounts, OTP logins, profiles, user devices, and referrals.
 type AuthAccountRepository interface {
 	EnsureDevicesSchema()
 	FindUserByPhones(ctx context.Context, phones []string) (map[string]interface{}, error)
+	FindUserByEmail(ctx context.Context, email string) (map[string]interface{}, error)
+	IsProducerOnlyUser(ctx context.Context, userID int64) bool
+	GrantUserRoleAndProfile(ctx context.Context, userID int64, fullName, email, plusPhone string, now time.Time) error
 	CreateOTPUser(ctx context.Context, uuid, email, plusPhone, fullName string, now time.Time) (int64, error)
 	UpdateUserLogin(ctx context.Context, userID int64, email string, now time.Time) error
 	GetUserDeviceByDeviceID(ctx context.Context, userID int64, deviceID string) (exists bool, isActive bool, err error)
+	DeviceAllowsCredential(ctx context.Context, userID int64, deviceID string, authenticatedAt time.Time) (bool, error)
 	CountActiveUserDevices(ctx context.Context, userID int64) (int64, error)
 	IsAdminOrProducerUser(ctx context.Context, userID int64) bool
 	ListActiveStreamingDeviceIDs(ctx context.Context, userID int64, staleWindow time.Duration) ([]string, int64, error)
@@ -107,6 +112,7 @@ type AuthAccountRepository interface {
 	GetUserAuthSecrets(ctx context.Context, userID int64) (passwordHash, parentalPIN string, err error)
 	GetDefaultProfileAvatar(ctx context.Context, userID int64) string
 	UpdateUserProfileFields(ctx context.Context, userID int64, updates map[string]interface{}) error
+	SetVerifiedUserEmail(ctx context.Context, userID int64, previous, next string) (bool, error)
 	UpdateDefaultProfileFields(ctx context.Context, userID int64, updates map[string]interface{}) error
 	HasActiveSubscription(ctx context.Context, userID int64) (bool, map[string]interface{})
 	ListUserDevices(ctx context.Context, userID int64) ([]map[string]interface{}, error)
@@ -134,7 +140,7 @@ type CatalogAdminRepository interface {
 	GetPublicCatalogDetail(ctx context.Context, idOrSlug string, bunnyCDNHost string) (map[string]interface{}, error)
 	ListPublicCategoryContent(ctx context.Context, categoryIDOrSlug string) ([]map[string]interface{}, error)
 
-	ListAdminMovies(ctx context.Context, contentType string, size, offset int) ([]map[string]interface{}, int64, error)
+	ListMovies(ctx context.Context, contentType string, size, offset int, publishedOnly bool) ([]map[string]interface{}, int64, error)
 	GetAdminMovie(ctx context.Context, id int64, bunnyCDNHost string) (map[string]interface{}, error)
 	CreateAdminMovie(ctx context.Context, normalizedBody, rawBody map[string]interface{}) (map[string]interface{}, int64, error)
 	UpdateAdminMovie(ctx context.Context, id int64, normalizedBody, rawBody map[string]interface{}) error
@@ -152,6 +158,7 @@ type CatalogAdminRepository interface {
 	CreateSeason(ctx context.Context, seriesID int64, body map[string]interface{}) (map[string]interface{}, error)
 	UpdateSeason(ctx context.Context, seriesID, seasonID int64, body map[string]interface{}) error
 	DeleteSeasonCascade(ctx context.Context, seriesID, seasonID int64) error
+	ListPublicEpisodes(ctx context.Context, seasonID int64) ([]map[string]interface{}, error)
 	ListEpisodes(ctx context.Context, seasonID int64) ([]map[string]interface{}, error)
 	CreateEpisode(ctx context.Context, seasonID int64, body map[string]interface{}) (map[string]interface{}, error)
 	UpdateEpisode(ctx context.Context, seasonID, episodeID int64, body map[string]interface{}) error
@@ -185,19 +192,19 @@ type CatalogAdminRepository interface {
 type PlaybackAdminRepository interface {
 	GetContentForPlayback(ctx context.Context, contentID int64) (map[string]interface{}, error)
 	GetContentBySlug(ctx context.Context, slug string) (map[string]interface{}, error)
-	GetEpisodeForPlayback(ctx context.Context, episodeID int64) (map[string]interface{}, error)
+	GetEpisodeForPlayback(ctx context.Context, contentID, episodeID int64) (map[string]interface{}, error)
 	GetMoviePlaybackRow(ctx context.Context, contentID int64) (map[string]interface{}, error)
 	IsAdminUser(ctx context.Context, userID int64) bool
 	HasActiveTVODPurchase(ctx context.Context, userID, contentID int64) bool
 	HasActiveSubscription(ctx context.Context, userID int64) (bool, map[string]interface{})
 	ResolveDefaultProfileID(ctx context.Context, userID int64) int64
 	CreatePlaybackSession(ctx context.Context, row map[string]interface{}) error
-	UpdatePlaybackSession(ctx context.Context, sessionTok string, updates map[string]interface{}) (int64, error)
+	ReservePlaybackSession(ctx context.Context, userID int64, deviceID string, maxStreams int, row map[string]interface{}, now time.Time) (int64, string, error)
+	UpdatePlaybackSession(ctx context.Context, userID int64, sessionTok string, updates map[string]interface{}) (int64, error)
 	GetUserActivePlanLimits(ctx context.Context, userID int64) DevicePlanLimits
 	IsUserDeviceRevoked(ctx context.Context, userID int64, deviceID string) bool
-	CountActivePlaybackSessions(ctx context.Context, userID int64, excludeDeviceID string, staleWindow time.Duration) (int64, error)
-	DeactivateDevicePlaybackSessions(ctx context.Context, userID int64, deviceID string, now time.Time) error
 	GetPlaybackSessionMeta(ctx context.Context, sessionTok string) (userID int64, deviceID string, isActive bool)
+	PlaybackMediaAllowed(ctx context.Context, sessionID string, userID int64) (bool, error)
 	GetWatchHistoryResumePosition(ctx context.Context, userID, contentID int64) int64
 	UpsertWatchHistory(ctx context.Context, uid, pid, contentID, episodeID, posSecs, durSecs int64, pct float64, completed bool, now time.Time) error
 	DeleteWatchHistory(ctx context.Context, userID, contentID int64) error
@@ -247,7 +254,7 @@ type CommerceAdminRepository interface {
 	AdminDeleteCoupon(ctx context.Context, id int64) error
 
 	EnsureWebhookEventsTable()
-	IsWebhookProcessedOrInsert(ctx context.Context, provider, eventID, eventType string) (duplicate bool)
+	ClaimWebhookEvent(ctx context.Context, provider, eventID, eventType string) (claimed bool, err error)
 	UpdateWebhookStatus(provider, eventID, status, errMsg string)
 	UpsertRazorpayPayment(ctx context.Context, payment, order map[string]interface{}, status string, now time.Time) (isNewCaptured bool, userID, planID int64, amount float64, currency, providerPaymentID string, err error)
 	GetUserAndPlanForEmail(ctx context.Context, userID, planID int64) (email, fullName, planName string)

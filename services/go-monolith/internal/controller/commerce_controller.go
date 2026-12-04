@@ -158,7 +158,7 @@ func (c *CommerceController) RazorpayWebhook(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		http.Error(w, "invalid body", http.StatusBadRequest)
 		return
@@ -279,23 +279,29 @@ func (c *CommerceController) AdminPayments(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "invalid id", http.StatusBadRequest)
 		return
 	}
-	if len(parts) >= 2 && parts[1] == "refund" {
-		action := ""
-		if len(parts) == 3 {
-			action = parts[2]
-		}
+	if len(parts) == 3 && parts[1] == "refund" {
+		action := parts[2]
 		if r.Method == http.MethodPost && action == "request-otp" {
-			WriteJSON(w, c.svc.RequestRefundOTP(id))
+			result, svcErr := c.svc.RequestRefundOTP(ctx, ExtractUserID(r, c.jwtSecret), id)
+			if svcErr != nil {
+				WriteServiceError(w, svcErr)
+				return
+			}
+			WriteJSON(w, result)
 			return
 		}
-		if r.Method == http.MethodPost && (action == "confirm" || action == "") {
-			body, _ := DecodeJSONMap(r, true)
+		if r.Method == http.MethodPost && action == "confirm" {
+			body, err := DecodeJSONMap(r, false)
+			if err != nil {
+				WriteErrorJSON(w, http.StatusBadRequest, "invalid json")
+				return
+			}
 			otp := fmt.Sprintf("%v", body["otp"])
 			if otp == "<nil>" {
 				otp = ""
 			}
 			reason, _ := body["reason"].(string)
-			if svcErr := c.svc.ConfirmRefund(ctx, id, action == "confirm", otp, reason); svcErr != nil {
+			if svcErr := c.svc.ConfirmRefund(ctx, ExtractUserID(r, c.jwtSecret), id, otp, reason); svcErr != nil {
 				WriteServiceError(w, svcErr)
 				return
 			}

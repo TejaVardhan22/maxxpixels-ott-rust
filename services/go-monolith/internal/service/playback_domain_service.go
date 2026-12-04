@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"math"
 	"os"
@@ -11,14 +12,19 @@ import (
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/internal/repository"
+	"github.com/maxxpixels/go-monolith/pkg/auth"
 	"github.com/maxxpixels/go-monolith/pkg/cache"
 )
 
 // PlaybackDomainService orchestrates playback authorization, ad stitching, sessions, view counts, and watch history.
 type PlaybackDomainService struct {
-	repo       repositories.PlaybackAdminRepository
-	adsService *AdsDomainService
-	redis      *cache.Store
+	repo          repositories.PlaybackAdminRepository
+	adsService    *AdsDomainService
+	redis         *cache.Store
+	bunnyHost     string
+	bunnyTokenKey string
+	mediaOrigin   string
+	portalPolicy  func(context.Context) SecurityPolicy
 }
 
 // NewPlaybackDomainService creates a PlaybackDomainService.
@@ -28,6 +34,16 @@ func NewPlaybackDomainService(
 	redis *cache.Store,
 ) *PlaybackDomainService {
 	return &PlaybackDomainService{repo: repo, adsService: adsService, redis: redis}
+}
+
+func (s *PlaybackDomainService) ConfigureBunnySigning(host, key, mediaOrigin string) {
+	s.bunnyHost = strings.TrimSpace(host)
+	s.bunnyTokenKey = strings.TrimSpace(key)
+	s.mediaOrigin = strings.TrimRight(strings.TrimSpace(mediaOrigin), "/")
+}
+
+func (s *PlaybackDomainService) SetPortalPolicy(policy func(context.Context) SecurityPolicy) {
+	s.portalPolicy = policy
 }
 
 func (s *PlaybackDomainService) incrementContentViewDeduped(ctx context.Context, contentID, uid int64, deviceID, clientIP string) bool {
@@ -167,7 +183,34 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 		}
 	}
 
-	isAdmin := uid > 0 && s.repo.IsAdminUser(ctx, uid)
+	claims, signed := auth.FromContext(ctx)
+	isAdmin := false
+	if uid > 0 && signed && claims.IsAdmin() && s.portalPolicy != nil {
+		policy := s.portalPolicy(ctx)
+		portalVerified := claims.LoginMethod == auth.PortalAdminTOTP
+		isAdmin = portalVerified && IsIPAllowedByCIDR(clientIP, policy.AllowedIPCIDRBlocks) && s.repo.IsAdminUser(ctx, uid)
+	}
+	if !isAdmin && !strings.EqualFold(fmt.Sprint(cn["status"]), "PUBLISHED") {
+		return nil, NotFoundErr("Content not found")
+	}
+	var episode map[string]interface{}
+	if !isTrailer && episodeID > 0 {
+		episode, err = s.repo.GetEpisodeForPlayback(ctx, contentID, episodeID)
+		if err != nil || episode == nil {
+			return nil, NotFoundErr("Episode not found")
+		}
+		episode = repository.NormalizeRow(episode)
+		if mode == "AVOD" || mode == "FREE" {
+			accessType, _ := episode["accessType"].(string)
+			premium, _ := episode["isPremium"].(bool)
+			if strings.EqualFold(accessType, "TVOD") {
+				mode = "TVOD"
+			} else if premium || strings.EqualFold(accessType, "SVOD") || strings.EqualFold(accessType, "PREMIUM") {
+				mode = "SVOD"
+			}
+		}
+	}
+
 	if !isTrailer && mode != "AVOD" && mode != "FREE" {
 		if uid <= 0 {
 			return nil, NewServiceJSONError(401, map[string]interface{}{"error": "Authentication required", "message": "Authentication and active subscription required to watch content"})
@@ -193,32 +236,17 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 			break
 		}
 	}
+	if signed && claims.DeviceID != "" {
+		deviceID = claims.DeviceID
+	} else if !isTrailer && uid > 0 && !isAdmin && strings.EqualFold(os.Getenv("REQUIRE_DEVICE_BOUND_PLAYBACK"), "true") {
+		return nil, UnauthorizedErr("Sign in on this device to start playback")
+	}
 	if !isTrailer && uid > 0 && !isAdmin {
 		if deviceID != "" && s.repo.IsUserDeviceRevoked(ctx, uid, deviceID) {
 			return nil, NewServiceJSONError(403, map[string]interface{}{
 				"error":   "Device revoked",
 				"code":    "DEVICE_REVOKED",
 				"message": "This device has been logged out. Please sign in again.",
-			})
-		}
-		plan := s.repo.GetUserActivePlanLimits(ctx, uid)
-		maxStreams := plan.MaxConcurrentStreams
-		if maxStreams <= 0 {
-			maxStreams = 1
-		}
-		activeOthers, cntErr := s.repo.CountActivePlaybackSessions(ctx, uid, deviceID, 3*time.Minute)
-		if cntErr == nil && activeOthers >= int64(maxStreams) {
-			planName := plan.Name
-			if strings.TrimSpace(planName) == "" {
-				planName = "Free"
-			}
-			return nil, NewServiceJSONError(409, map[string]interface{}{
-				"error":                   "Concurrent stream limit reached",
-				"code":                    "CONCURRENT_STREAM_LIMIT_REACHED",
-				"message":                 fmt.Sprintf("Your %s plan allows %d concurrent stream(s). Stop playback on another screen to watch here.", planName, maxStreams),
-				"maxConcurrentStreams":    maxStreams,
-				"activeConcurrentStreams": activeOthers,
-				"planName":                planName,
 			})
 		}
 	}
@@ -231,30 +259,30 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 	if streamURL == "<nil>" {
 		streamURL = ""
 	}
-	if streamURL == "" && !isTrailer && episodeID > 0 {
-		if epRow, epErr := s.repo.GetEpisodeForPlayback(ctx, episodeID); epErr == nil && epRow != nil {
-			epNorm := repository.NormalizeRow(epRow)
-			if epDur := repository.ToInt64(epNorm["durationSeconds"]); epDur > 0 {
-				durSecs = epDur
+	if episode != nil {
+		if epDur := repository.ToInt64(episode["durationSeconds"]); epDur > 0 {
+			durSecs = epDur
+		}
+		for _, k := range []string{"hlsUrl", "streamUrl", "videoUrl", "masterPlaylistUrl", "playbackManifestUrl", "hls_url", "stream_url", "video_url", "master_playlist_url"} {
+			if v, ok := episode[k].(string); ok && strings.TrimSpace(v) != "" {
+				streamURL = strings.TrimSpace(v)
+				break
 			}
-			for _, k := range []string{"hlsUrl", "streamUrl", "videoUrl", "masterPlaylistUrl", "playbackManifestUrl", "hls_url", "stream_url", "video_url", "master_playlist_url"} {
-				if v, ok := epNorm[k].(string); ok && strings.TrimSpace(v) != "" {
-					streamURL = strings.TrimSpace(v)
+		}
+		if streamURL == "" {
+			for _, k := range []string{"bunnyVideoGuid", "bunny_video_guid", "videoAssetId", "video_asset_id"} {
+				if v, ok := episode[k].(string); ok && strings.TrimSpace(v) != "" {
+					guid := strings.TrimSpace(v)
+					if cdn := strings.TrimRight(strings.TrimSpace(os.Getenv("BUNNY_STREAM_CDN_HOSTNAME")), "/"); cdn != "" {
+						streamURL = fmt.Sprintf("https://%s/%s/playlist.m3u8", cdn, guid)
+					}
 					break
 				}
 			}
-			if streamURL == "" {
-				for _, k := range []string{"bunnyVideoGuid", "bunny_video_guid", "videoAssetId", "video_asset_id"} {
-					if v, ok := epNorm[k].(string); ok && strings.TrimSpace(v) != "" {
-						guid := strings.TrimSpace(v)
-						if cdn := strings.TrimRight(strings.TrimSpace(os.Getenv("BUNNY_STREAM_CDN_HOSTNAME")), "/"); cdn != "" {
-							streamURL = fmt.Sprintf("https://%s/%s/playlist.m3u8", cdn, guid)
-						}
-						break
-					}
-				}
-			}
 		}
+	}
+	if streamURL == "" && (isTrailer || episode != nil) {
+		return nil, NotFoundErr("Stream URL not available")
 	}
 	if streamURL == "" {
 		for _, k := range []string{"hlsUrl", "streamUrl", "videoUrl", "videoAssetId", "masterPlaylistUrl", "playbackManifestUrl"} {
@@ -294,15 +322,23 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 		}
 	}
 
-	sessionID := fmt.Sprintf("sess_%d_%d", time.Now().UnixMilli(), time.Now().UnixNano()%1000000)
+	const playbackTTL = 4 * time.Hour
+	sessionID := "sess_" + rand.Text()
+	expiry := time.Now().Add(playbackTTL)
+	originalURL := streamURL
+	protected := !isTrailer && uid > 0 && mode != "FREE" && mode != "AVOD"
+	if protected {
+		streamURL, err = s.protectedPlaybackURL(originalURL, sessionID, uid, playbackTTL, isAdmin)
+	} else {
+		streamURL, err = signBunnyPlayback(originalURL, s.bunnyHost, s.bunnyTokenKey, expiry)
+	}
+	if err != nil {
+		return nil, NewServiceError(502, "Unable to prepare the playback URL")
+	}
+
 	resumePos := int64(0)
 	if streamURL != "" && !isTrailer {
-		s.incrementContentViewDeduped(ctx, contentID, uid, deviceID, clientIP)
-
 		now := time.Now().UTC()
-		if uid > 0 && deviceID != "" {
-			_ = s.repo.DeactivateDevicePlaybackSessions(ctx, uid, deviceID, now)
-		}
 		pid := s.repo.ResolveDefaultProfileID(ctx, uid)
 		sessRow := map[string]interface{}{
 			"session_id": sessionID, "session_token": sessionID, "content_id": contentID,
@@ -320,12 +356,39 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 		if episodeID > 0 {
 			sessRow["episode_id"] = episodeID
 		}
-		_ = s.repo.CreatePlaybackSession(ctx, sessRow)
-
 		if uid > 0 {
+			maxStreams, planName := 0, ""
+			if !isAdmin {
+				plan := s.repo.GetUserActivePlanLimits(ctx, uid)
+				maxStreams, planName = max(1, plan.MaxConcurrentStreams), strings.TrimSpace(plan.Name)
+				if planName == "" {
+					planName = "Free"
+				}
+			}
+			active, reserved, err := s.repo.ReservePlaybackSession(ctx, uid, deviceID, maxStreams, sessRow, now)
+			if err != nil {
+				return nil, fmt.Errorf("reserve playback session: %w", err)
+			}
+			if reserved == "" {
+				return nil, NewServiceJSONError(409, map[string]interface{}{
+					"error": "Concurrent stream limit reached", "code": "CONCURRENT_STREAM_LIMIT_REACHED",
+					"message":              fmt.Sprintf("Your %s plan allows %d concurrent stream(s). Stop playback on another screen to watch here.", planName, maxStreams),
+					"maxConcurrentStreams": maxStreams, "activeConcurrentStreams": active, "planName": planName,
+				})
+			}
+			if protected && reserved != sessionID {
+				streamURL, err = s.protectedPlaybackURL(originalURL, reserved, uid, playbackTTL, isAdmin)
+				if err != nil {
+					return nil, NewServiceError(502, "Unable to prepare the playback URL")
+				}
+			}
+			sessionID = reserved
 			resumePos = s.repo.GetWatchHistoryResumePosition(ctx, uid, contentID)
 			s.upsertWatchHistory(ctx, uid, contentID, episodeID, resumePos, durSecs)
+		} else {
+			_ = s.repo.CreatePlaybackSession(ctx, sessRow)
 		}
+		s.incrementContentViewDeduped(ctx, contentID, uid, deviceID, clientIP)
 	}
 
 	var adQueue map[string]interface{}
@@ -341,15 +404,15 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 	return map[string]interface{}{
 		"data": map[string]interface{}{
 			"authorized": streamURL != "",
-			"contentId": contentID, "content_id": contentID, "video_id": contentID,
+			"contentId":  contentID, "content_id": contentID, "video_id": contentID,
 			"sessionId": sessionID, "session_id": sessionID, "session_token": sessionID, "sessionToken": sessionID,
 			"stream_url": streamURL, "streamUrl": streamURL, "hls_url": streamURL, "hlsUrl": streamURL,
 			"master_playlist_url": streamURL, "manifestUrl": streamURL,
 			"is_premium": mode == "SVOD" || mode == "TVOD", "isPremium": mode == "SVOD" || mode == "TVOD",
-			"quality": repository.ToInt64(body["quality"]), "expires_in": 14400,
+			"quality": repository.ToInt64(body["quality"]), "expires_in": int(playbackTTL.Seconds()),
 			"show_ads": showAds, "showAds": showAds,
 			"vast_tag_url": firstVast, "vastTagUrl": firstVast,
-			"ads": map[string]interface{}{"enabled": adsEnabled, "queue": adQueue},
+			"ads":     map[string]interface{}{"enabled": adsEnabled, "queue": adQueue},
 			"adQueue": adQueue, "ad_queue": adQueue,
 			"subtitles": []interface{}{}, "resume_position_seconds": resumePos, "duration_seconds": durSecs,
 		},
@@ -358,7 +421,7 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 }
 
 // Heartbeat updates playback session heartbeat and watch history position.
-func (s *PlaybackDomainService) Heartbeat(ctx context.Context, uid int64, body map[string]interface{}) map[string]interface{} {
+func (s *PlaybackDomainService) Heartbeat(ctx context.Context, uid int64, body map[string]interface{}) (map[string]interface{}, error) {
 	sessionTok := ""
 	for _, k := range []string{"sessionToken", "session_token", "sessionId", "session_id"} {
 		if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
@@ -374,33 +437,33 @@ func (s *PlaybackDomainService) Heartbeat(ctx context.Context, uid int64, body m
 
 	if sessionTok != "" {
 		sessUID, sessDevID, sessActive := s.repo.GetPlaybackSessionMeta(ctx, sessionTok)
-		checkUID := uid
-		if checkUID == 0 {
-			checkUID = sessUID
+		if sessUID != uid {
+			return nil, NotFoundErr("Playback session not found")
 		}
-		if (checkUID > 0 && sessDevID != "" && s.repo.IsUserDeviceRevoked(ctx, checkUID, sessDevID)) || (sessUID > 0 && !sessActive) {
-			_, _ = s.repo.UpdatePlaybackSession(ctx, sessionTok, map[string]interface{}{
+		if (uid > 0 && sessDevID != "" && s.repo.IsUserDeviceRevoked(ctx, uid, sessDevID)) || (sessUID > 0 && !sessActive) {
+			_, _ = s.repo.UpdatePlaybackSession(ctx, uid, sessionTok, map[string]interface{}{
 				"status": "STOPPED", "is_active": false, "updated_at": now,
 			})
-			return map[string]interface{}{"status": "revoked", "active": false, "code": "DEVICE_REVOKED"}
+			return map[string]interface{}{"status": "revoked", "active": false, "code": "DEVICE_REVOKED"}, nil
 		}
-		foundCID, _ := s.repo.UpdatePlaybackSession(ctx, sessionTok, map[string]interface{}{
+		foundCID, err := s.repo.UpdatePlaybackSession(ctx, uid, sessionTok, map[string]interface{}{
 			"last_heartbeat": now, "last_heartbeat_at": now,
 			"current_position_seconds": posSecs, "total_duration_seconds": durSecs,
 			"status": "ACTIVE", "is_active": true, "updated_at": now,
 		})
-		if contentID == 0 {
-			contentID = foundCID
+		if err != nil {
+			return nil, NotFoundErr("Playback session not found")
 		}
+		contentID = foundCID
 	}
 	if uid > 0 && contentID > 0 {
 		s.upsertWatchHistory(ctx, uid, contentID, episodeID, posSecs, durSecs)
 	}
-	return map[string]interface{}{"status": "ok", "positionSeconds": posSecs}
+	return map[string]interface{}{"status": "ok", "positionSeconds": posSecs}, nil
 }
 
 // StopPlayback marks a playback session STOPPED and saves final watch position.
-func (s *PlaybackDomainService) StopPlayback(ctx context.Context, uid int64, body map[string]interface{}) map[string]interface{} {
+func (s *PlaybackDomainService) StopPlayback(ctx context.Context, uid int64, body map[string]interface{}) (map[string]interface{}, error) {
 	sessionTok := ""
 	for _, k := range []string{"sessionToken", "session_token", "sessionId", "session_id"} {
 		if v, ok := body[k].(string); ok && strings.TrimSpace(v) != "" {
@@ -415,19 +478,20 @@ func (s *PlaybackDomainService) StopPlayback(ctx context.Context, uid int64, bod
 	now := time.Now().UTC()
 
 	if sessionTok != "" {
-		foundCID, _ := s.repo.UpdatePlaybackSession(ctx, sessionTok, map[string]interface{}{
+		foundCID, err := s.repo.UpdatePlaybackSession(ctx, uid, sessionTok, map[string]interface{}{
 			"last_heartbeat": now, "last_heartbeat_at": now,
 			"current_position_seconds": posSecs,
-			"status": "STOPPED", "is_active": false, "updated_at": now,
+			"status":                   "STOPPED", "is_active": false, "updated_at": now,
 		})
-		if contentID == 0 {
-			contentID = foundCID
+		if err != nil {
+			return nil, NotFoundErr("Playback session not found")
 		}
+		contentID = foundCID
 	}
 	if uid > 0 && contentID > 0 {
 		s.upsertWatchHistory(ctx, uid, contentID, episodeID, posSecs, durSecs)
 	}
-	return map[string]interface{}{"status": "stopped"}
+	return map[string]interface{}{"status": "stopped"}, nil
 }
 
 // UpdateWatchHistory records watch progress and increments deduped views.

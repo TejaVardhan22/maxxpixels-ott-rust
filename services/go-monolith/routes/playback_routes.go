@@ -9,8 +9,7 @@ import (
 
 func registerPlaybackRoutes(r *http.ServeMux, c *wire.Container) {
 	pc := c.PlaybackController
-	wlh := c.WatchlistV2Handler
-	psh := c.PlaybackSessionHandler
+	r.HandleFunc("GET /api/v1/playback/media/{ticket}/{asset...}", pc.PlaybackMedia)
 
 	// Video Play & Playback Control
 	r.HandleFunc("/api/v1/video/play", pc.VideoPlay)
@@ -68,20 +67,7 @@ func registerPlaybackRoutes(r *http.ServeMux, c *wire.Container) {
 	r.HandleFunc("/api/v1/watchlist", pc.Watchlist)
 	r.HandleFunc("/api/v1/watchlist/", pc.Watchlist)
 
-	r.HandleFunc("/api/v1/watchlist/add", wlh.Add)
-	r.HandleFunc("/api/watchlist/add", wlh.Add)
-	r.HandleFunc("/watchlist/add", wlh.Add)
-	r.HandleFunc("/api/v1/watchlist/remove", wlh.Remove)
-	r.HandleFunc("/api/watchlist/remove", wlh.Remove)
-	r.HandleFunc("/watchlist/remove", wlh.Remove)
-	r.HandleFunc("/api/v1/watchlist/user", wlh.ListByUser)
-	r.HandleFunc("/api/watchlist/user", wlh.ListByUser)
-	r.HandleFunc("/watchlist/user", wlh.ListByUser)
-
 	// Playback Sessions
-	r.HandleFunc("/api/v1/playback/sessions", psh.Create)
-	r.HandleFunc("/api/playback/sessions", psh.Create)
-	r.HandleFunc("/playback/sessions", psh.Create)
 	r.HandleFunc("/api/v1/playback/stop", pc.Stop)
 	r.HandleFunc("/api/playback/stop", pc.Stop)
 	r.HandleFunc("/playback/stop", pc.Stop)

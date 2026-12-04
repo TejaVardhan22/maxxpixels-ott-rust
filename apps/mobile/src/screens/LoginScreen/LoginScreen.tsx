@@ -32,6 +32,7 @@ import { validateRegistration, isValidPhone, COUNTRY_CODES } from '../../core/au
 import { AuthService } from '../../services/authService';
 import { Toast } from '../../components/Toast';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { OtpCaptchaModal } from './OtpCaptchaModal';
 
 type ScreenMode = 'signin' | 'signup';
 
@@ -45,6 +46,7 @@ export const LoginScreen: React.FC = () => {
   const [countryCode, setCountryCode] = useState('+91');
   const [countryPicker, setCountryPicker] = useState(false);
   const [resendSeconds, setResendSeconds] = useState(0);
+  const [captchaFlow, setCaptchaFlow] = useState<ScreenMode | null>(null);
 
   useEffect(() => {
     if (resendSeconds <= 0) return;
@@ -119,7 +121,7 @@ export const LoginScreen: React.FC = () => {
   };
 
   // ---------- Sign In Handlers ----------
-  const handleSendOtp = async () => {
+  const handleSendOtp = async (captchaToken?: string) => {
     if (!isValidPhone(mobileNumber, countryCode)) {
       Toast.warning('Please enter a valid mobile number.', 'Validation Error');
       return;
@@ -127,13 +129,23 @@ export const LoginScreen: React.FC = () => {
 
     setOtpLoading(true);
     try {
-      await AuthService.sendMobileOtp(`${countryCode}${mobileNumber}`, otpSent, false);
+      await AuthService.sendMobileOtp(`${countryCode}${mobileNumber}`, otpSent, false, undefined, captchaToken);
       setResendSeconds(30);
       setOtpSent(true);
       Toast.success(`Verification code sent to ${countryCode} ${mobileNumber}.`, 'OTP Sent');
     } catch (e: any) {
+      if (e?.payload?.code === 'OTP_CAPTCHA_REQUIRED') {
+        setCaptchaFlow('signin');
+        return;
+      }
       if (e?.message && /not registered|user_not_registered|404/i.test(e.message)) {
         Toast.warning('This mobile number is not registered. Please register to continue.', 'Registration Required');
+        setSignupMobile(mobileNumber);
+        setMode('signup');
+        return;
+      }
+      if (e?.message && /producer account|register as a viewer/i.test(e.message)) {
+        Toast.warning(e.message, 'User Registration Required');
         setSignupMobile(mobileNumber);
         setMode('signup');
         return;
@@ -167,6 +179,14 @@ export const LoginScreen: React.FC = () => {
         setOtpCode('');
         return;
       }
+      if (e?.message && /producer account|register as a viewer/i.test(e.message)) {
+        Toast.warning(e.message, 'User Registration Required');
+        setSignupMobile(mobileNumber);
+        setMode('signup');
+        setOtpSent(false);
+        setOtpCode('');
+        return;
+      }
       Toast.error(e.message || 'Invalid verification code. Please try again.', 'Verification Failed');
     } finally {
       setOtpLoading(false);
@@ -182,7 +202,7 @@ export const LoginScreen: React.FC = () => {
   };
 
   // ---------- Sign Up Handlers ----------
-  const handleSendSignupOtp = async () => {
+  const handleSendSignupOtp = async (captchaToken?: string) => {
     if (!signupFirstName.trim() || !signupLastName.trim()) {
       Toast.warning('Please enter your first name and last name.', 'Check your details');
       return;
@@ -204,11 +224,15 @@ export const LoginScreen: React.FC = () => {
       await AuthService.sendMobileOtp(`${countryCode}${signupMobile}`, signupOtpSent, true, {
         referenceCode: signupReferralCode,
         agentCode: signupReferralCode,
-      });
+      }, captchaToken);
       setResendSeconds(30);
       setSignupOtpSent(true);
       Toast.success(`Verification code sent to ${countryCode} ${signupMobile}.`, 'OTP Sent');
     } catch (e: any) {
+      if (e?.payload?.code === 'OTP_CAPTCHA_REQUIRED') {
+        setCaptchaFlow('signup');
+        return;
+      }
       if (e?.message && /already registered|user already exists/i.test(e.message)) {
         Toast.info('User already exists', 'Already Registered');
         setMobileNumber(signupMobile);
@@ -391,7 +415,7 @@ export const LoginScreen: React.FC = () => {
                       <Text style={styles.inputLabel}>6-DIGIT VERIFICATION CODE</Text>
                       <TouchableOpacity
                         activeOpacity={0.7}
-                        onPress={handleSendOtp}
+                        onPress={() => void handleSendOtp()}
                         disabled={otpLoading || resendSeconds > 0}
                       >
                         <Text style={styles.resendText}>
@@ -437,7 +461,7 @@ export const LoginScreen: React.FC = () => {
                 ) : (
                   <TouchableOpacity
                     activeOpacity={0.85}
-                    onPress={handleSendOtp}
+                    onPress={() => void handleSendOtp()}
                     disabled={otpLoading}
                     style={styles.actionButton}
                   >
@@ -584,7 +608,7 @@ export const LoginScreen: React.FC = () => {
                     <Text style={styles.inputLabel}>ENTER 6-DIGIT SMS CODE</Text>
                     <TouchableOpacity
                       activeOpacity={0.7}
-                      onPress={handleSendSignupOtp}
+                      onPress={() => void handleSendSignupOtp()}
                       disabled={signupLoading || resendSeconds > 0}
                     >
                       <Text style={styles.resendText}>
@@ -630,7 +654,7 @@ export const LoginScreen: React.FC = () => {
               ) : (
                 <TouchableOpacity
                   activeOpacity={0.85}
-                  onPress={handleSendSignupOtp}
+                  onPress={() => void handleSendSignupOtp()}
                   disabled={signupLoading}
                   style={styles.actionButton}
                 >
@@ -673,7 +697,6 @@ export const LoginScreen: React.FC = () => {
         >
           Terms of Use
         </Text>
-        <Text style={styles.legalSeparator}>&nbsp;</Text>
         <Text
           accessibilityRole="link"
           onPress={() =>
@@ -686,6 +709,12 @@ export const LoginScreen: React.FC = () => {
           Privacy Policy
         </Text>
       </View>
+      {captchaFlow && (
+        <OtpCaptchaModal onClose={() => setCaptchaFlow(null)} onVerify={(token) => {
+          setCaptchaFlow(null);
+          void (captchaFlow === 'signin' ? handleSendOtp(token) : handleSendSignupOtp(token));
+        }} />
+      )}
     </KeyboardAvoidingView>
   );
 };

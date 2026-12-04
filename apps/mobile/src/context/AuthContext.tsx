@@ -9,7 +9,6 @@ interface AuthContextType {
   isLoggedIn: boolean;
   isLoadingSession: boolean;
   loginWithEmail: (email: string, pass: string) => Promise<User>;
-  loginWithDemoUser: () => Promise<User>;
   register: (params: {
     fullName: string;
     email: string;
@@ -27,7 +26,6 @@ interface AuthContextType {
     fullName?: string;
     firstName?: string;
     lastName?: string;
-    email?: string;
     dateOfBirth?: string;
     dob?: string;
     profession?: string;
@@ -50,7 +48,6 @@ const AuthContext = createContext<AuthContextType>({
   isLoggedIn: false,
   isLoadingSession: true,
   loginWithEmail: async () => ({ id: 0, name: '' } as any),
-  loginWithDemoUser: async () => ({ id: 0, name: '' } as any),
   register: async () => ({ id: 0, name: '' } as any),
   logout: async () => {},
   refreshProfile: async () => null,
@@ -80,7 +77,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const loginWithEmail = useCallback((email: string, pass: string) => AuthService.loginWithEmail(email, pass), []);
-  const loginWithDemoUser = useCallback(() => AuthService.loginWithDemoUser(), []);
   const register = useCallback((params: any) => AuthService.register(params), []);
   const logout = useCallback(() => AuthService.logout(), []);
   const refreshProfile = useCallback(() => AuthService.refreshProfile(), []);
@@ -95,7 +91,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isLoggedIn: !!(authToken && user),
       isLoadingSession,
       loginWithEmail,
-      loginWithDemoUser,
       register,
       logout,
       refreshProfile,
@@ -108,7 +103,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       authToken,
       isLoadingSession,
       loginWithEmail,
-      loginWithDemoUser,
       register,
       logout,
       refreshProfile,

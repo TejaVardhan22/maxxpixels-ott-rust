@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { usePhoneLoginOtpRequest, usePhoneOtpLogin } from '@ott/shared';
 import { setStoredUser } from '@/lib/auth';
+import RecaptchaBox from '@/components/auth/RecaptchaBox';
 
 export default function OtpPage() {
   const router = useRouter();
@@ -15,6 +16,9 @@ export default function OtpPage() {
   const [otp, setOtp] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [showResendCaptcha, setShowResendCaptcha] = useState(false);
+  const [recaptchaToken, setRecaptchaToken] = useState<string | null>(null);
+  const [recaptchaReset, setRecaptchaReset] = useState(0);
 
   useEffect(() => {
     const stored = sessionStorage.getItem('otp_phone');
@@ -45,13 +49,20 @@ export default function OtpPage() {
   };
 
   const resend = async () => {
+    if (!recaptchaToken) {
+      setShowResendCaptcha(true);
+      return;
+    }
     setError('');
     setNotice('');
     try {
-      await requestOtp.mutateAsync(phone);
+      await requestOtp.mutateAsync({ phone, recaptchaToken });
+      setRecaptchaToken(null);
+      setShowResendCaptcha(false);
       setOtp('');
       setNotice('A new OTP was sent.');
     } catch (err) {
+      setRecaptchaReset((c) => c + 1);
       setError(err instanceof Error ? err.message : 'Unable to resend OTP.');
     }
   };
@@ -70,6 +81,7 @@ export default function OtpPage() {
             <button type="submit" disabled={login.isPending || otp.length !== 6} className="w-full bg-primary hover:bg-primary-dark disabled:opacity-50 text-white font-bold py-3.5 rounded-xl">{login.isPending ? 'Verifying...' : 'Verify & Sign In'}</button>
           </form>
           <button type="button" onClick={resend} disabled={requestOtp.isPending} className="mt-5 text-primary text-sm font-semibold hover:underline disabled:opacity-50">{requestOtp.isPending ? 'Sending...' : 'Resend OTP'}</button>
+          {showResendCaptcha && <RecaptchaBox onVerify={setRecaptchaToken} resetSignal={recaptchaReset} />}
         </div>
         <div className="mt-4"><Link href={redirectTo !== '/' ? `/login?redirect=${encodeURIComponent(redirectTo)}` : '/login'} className="text-desc-text text-sm hover:text-white">Back to login</Link></div>
       </div>

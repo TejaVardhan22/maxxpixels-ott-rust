@@ -3,15 +3,15 @@ import { Refine } from "@refinedev/core";
 import { RefineKbar, RefineKbarProvider } from "@refinedev/kbar";
 import "@refinedev/antd/dist/reset.css";
 
-import { App as AntdApp, Layout, Dropdown, Avatar, Typography } from "antd";
+import { App as AntdApp, Layout, Dropdown, Avatar, Spin, Typography } from "antd";
 import { BrowserRouter, Route, Routes, Outlet, Navigate, useNavigate } from "react-router";
 import routerProvider, { UnsavedChangesNotifier, DocumentTitleHandler } from "@refinedev/react-router";
 import { LogoutOutlined, SettingOutlined } from "@ant-design/icons";
 
 import { ColorModeContextProvider } from "./contexts/color-mode";
 import { dataProvider } from "./providers/data";
-import { authProvider } from "./providers/auth";
-import { apiGet, getToken, TOKEN_KEY, USER_KEY } from "./providers/api";
+import { authProvider, hasAdminSession } from "./providers/auth";
+import { apiGet, hasPortalSession, clearPortalSession, USER_KEY } from "./providers/api";
 import Sidebar from "./components/sidebar";
 
 import LoginPage from "./pages/login";
@@ -139,9 +139,24 @@ const applyFavicon = (rawUrl: string) => {
   }
 };
 
+function AdminLayoutGate() {
+  const [allowed, setAllowed] = useState<boolean | null>(null);
+  useEffect(() => {
+    let active = true;
+    void hasAdminSession().then(result => {
+      if (active) setAllowed(result);
+    });
+    return () => { active = false; };
+  }, []);
+
+  if (allowed === null) return <Spin fullscreen />;
+  if (!allowed) return <Navigate to="/login" replace />;
+  return <MainLayout />;
+}
+
 const MainLayout: React.FC = () => {
   const navigate = useNavigate();
-  const token = getToken();
+  const token = hasPortalSession();
   const user = getUser();
   const [brandLogo, setBrandLogo] = useState<string>("");
   const [brandName, setBrandName] = useState<string>("MaxxPixels");
@@ -172,8 +187,7 @@ const MainLayout: React.FC = () => {
   }
 
   const handleLogout = () => {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
+    void clearPortalSession();
     navigate("/login", { replace: true });
   };
 
@@ -328,7 +342,7 @@ function App() {
                 <Route path="/login" element={<LoginPage />} />
                 <Route path="/producer/login" element={<ProducerLoginPage />} />
                 <Route path="/producer/dashboard" element={<ProducerDashboardPage />} />
-                <Route element={<MainLayout />}>
+                <Route element={<AdminLayoutGate />}>
                   <Route index element={<Navigate to="/admin/dashboard" replace />} />
                   <Route path="dashboard" element={<DashboardPage />} />
                   <Route path="analytics" element={<AnalyticsPage />} />

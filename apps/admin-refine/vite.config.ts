@@ -6,10 +6,7 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      "/api/gdrive": { target: "http://127.0.0.1:8085", changeOrigin: true },
-      "/api/stream-gdrive": { target: "http://127.0.0.1:8085", changeOrigin: true },
-      "/api/jobs": { target: "http://127.0.0.1:8085", changeOrigin: true },
-      "/api": { target: "http://127.0.0.1:8081", changeOrigin: true },
+      "/api": { target: "http://127.0.0.1:8081" },
       "/uploads": { target: "http://127.0.0.1:8081", changeOrigin: true },
     },
   },
