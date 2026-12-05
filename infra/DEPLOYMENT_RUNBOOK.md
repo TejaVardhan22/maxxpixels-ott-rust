@@ -183,7 +183,7 @@ Expect HTTP `200` for API, Games, Web, and Admin. Games health also reports `"ga
 | --- | --- |
 | Admin and Producer | A valid sign-in reaches the appropriate dashboard. An enrolled Admin uses a fresh Google Authenticator code. A first-time Producer with MFA required receives an SMS and sees the QR. |
 | OTT | The Web catalog loads and a permitted test title starts playback. |
-| Games | The mobile Games screen opens PlayforFun's public game catalog. Selecting a game requests a signed launch from Go Games. The **Open arena** control opens the signed tenant arena, and the coin wallet stays available from the Games toolbar. For a sandbox recharge, check the PlayforFun grant log as well as the local balance. |
+| Games | A signed-in test viewer can open the PlayforFun arena and see their gamer ID and coin balance. The arena lists games PlayforFun has published for the tenant. Its mobile refresh button requests a new signed arena URL, and direct links accept vendor game slugs. For a sandbox recharge, check the PlayforFun grant log as well as the local balance. |
 | Optional GlitchTip | The web container is healthy, and the worker is connected to Redis and processing jobs. |
 
 Inspect recent container logs or search for an API error reference.

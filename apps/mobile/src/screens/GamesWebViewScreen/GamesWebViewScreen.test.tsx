@@ -1,11 +1,13 @@
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { WebView } from 'react-native-webview';
-import { GamesService, PLAYFORFUN_CATALOG_URL } from '../../services/gamesService';
+import { GamesService } from '../../services/gamesService';
 import { GamesWebViewScreen } from './GamesWebViewScreen';
 
+const mockNavigate = jest.fn();
+
 jest.mock('@react-navigation/native', () => ({
-  useNavigation: () => ({ goBack: jest.fn(), navigate: jest.fn() }),
+  useNavigation: () => ({ goBack: jest.fn(), navigate: mockNavigate }),
   useRoute: () => ({ params: {} }),
 }));
 
@@ -23,39 +25,42 @@ jest.mock('../../services/authService', () => ({
 
 jest.mock('../SubscriptionScreen/SubscriptionScreen', () => ({ PFF_SUB_GRANT_KEY: 'test_coin_grant' }));
 
-it('loads the vendor catalog and opens each selected title through a signed Games API launch', async () => {
-  const launchGame = jest.spyOn(GamesService, 'launchGame').mockImplementation(async game => ({
-    launchUrl: `https://playforfun.in/play/${game}?tenant=maxxpixels&sig=fixture`,
-  }));
+it('opens the signed tenant arena, refreshes its launch, and links to the native coin wallet', async () => {
+  const firstUrl = 'https://playforfun.in/arena?tenant=maxxpixels&sig=first';
+  const nextUrl = 'https://playforfun.in/arena?tenant=maxxpixels&sig=next';
+  const launchGame = jest.spyOn(GamesService, 'launchGame')
+    .mockResolvedValueOnce({ launchUrl: firstUrl })
+    .mockResolvedValueOnce({ launchUrl: nextUrl });
   jest.spyOn(GamesService, 'claimSubscriptionCoins').mockResolvedValue({});
   let screen!: ReactTestRenderer;
 
   try {
     await act(async () => { screen = create(<GamesWebViewScreen />); });
     const webView = () => screen.root.findByType(WebView).props;
-    const requestNavigation = (url: string) => webView().onShouldStartLoadWithRequest({ url, isTopFrame: true });
+    const requestNavigation = (url: string) => webView().onShouldStartLoadWithRequest({ url, isTopFrame: false });
 
-    expect(webView().source.uri).toBe(PLAYFORFUN_CATALOG_URL);
-    expect(webView().javaScriptEnabled).toBe(false);
-    expect(launchGame).not.toHaveBeenCalled();
+    expect(webView().source.uri).toContain(firstUrl);
+    expect(webView().javaScriptEnabled).toBe(true);
+    expect(launchGame).toHaveBeenCalledWith(undefined);
     expect(requestNavigation('https://playforfun.in.example.test/play/pool')).toBe(false);
-    expect(requestNavigation('https://playforfun.in/console')).toBe(false);
+    expect(requestNavigation('https://playforfun.in/play/pool')).toBe(true);
 
-    for (const game of ['pool', 'rummy', 'future-title']) {
-      await act(async () => {
-        expect(requestNavigation(`https://playforfun.in/play/${game}`)).toBe(false);
+    await act(async () => {
+      webView().onNavigationStateChange({ url: firstUrl, canGoBack: false, loading: false });
+      webView().onMessage({
+        nativeEvent: {
+          url: firstUrl,
+          data: JSON.stringify({ type: 'PFF_BUY_COINS', tenant: 'maxxpixels', deficitCoins: 200 }),
+        },
       });
-      expect(launchGame).toHaveBeenLastCalledWith(game);
-      expect(webView().source.uri).toContain(`/play/${game}?tenant=maxxpixels&sig=fixture`);
-      expect(webView().javaScriptEnabled).toBe(true);
+    });
+    expect(mockNavigate).toHaveBeenCalledWith('GamesWallet', { recommendedCoins: 200 });
 
-      await act(async () => {
-        const allGames = screen.root.findAllByProps({ accessibilityLabel: 'All games' }).find(node => node.props.onPress);
-        allGames?.props.onPress();
-      });
-      expect(webView().source.uri).toBe(PLAYFORFUN_CATALOG_URL);
-    }
-    expect(launchGame).toHaveBeenCalledTimes(3);
+    const refresh = screen.root.findAllByProps({ accessibilityLabel: 'Refresh games' }).find(node => node.props.onPress);
+    expect(refresh).toBeDefined();
+    await act(async () => { refresh?.props.onPress(); });
+    expect(launchGame).toHaveBeenCalledTimes(2);
+    expect(webView().source.uri).toContain(nextUrl);
   } finally {
     await act(async () => { screen?.unmount(); });
     jest.restoreAllMocks();
