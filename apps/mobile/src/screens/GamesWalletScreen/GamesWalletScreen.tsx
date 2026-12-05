@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -10,13 +10,14 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useIsFocused, useNavigation, useRoute } from '@react-navigation/native';
 import RazorpayCheckout from 'react-native-razorpay';
 import { ArrowLeft, Coins, RefreshCw, ShieldCheck } from 'lucide-react-native';
 import { AppTheme } from '../../core/theme';
 import { AuthService } from '../../services/authService';
 import {
   CoinPack,
+  CoinPaymentVerification,
   GamesService,
   GamerRecord,
 } from '../../services/gamesService';
@@ -29,6 +30,7 @@ export const GamesWalletScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
+  const isFocused = useIsFocused();
 
   // Coming from the PFF arena's "+ Buy coins" event: highlight the pack that
   // covers the deficit (table stake they can't afford, or a generic top-up).
@@ -39,6 +41,11 @@ export const GamesWalletScreen: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [purchasingPackId, setPurchasingPackId] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<{ reference: string; coins: number; status: string } | null>(null);
+  const [verificationFailed, setVerificationFailed] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const pendingVerification = useRef<CoinPaymentVerification | null>(null);
+  const checkoutInFlight = useRef(false);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -81,9 +88,69 @@ export const GamesWalletScreen: React.FC = () => {
     }
   }, []);
 
+  const recentRecharges = gamer?.recentRecharges;
+  const activeRecharge = receipt
+    ? recentRecharges?.find((row) => row.reference === receipt.reference) ?? receipt
+    : recentRecharges?.find((row) => row.source === 'RAZORPAY' && row.status === 'PENDING_PFF_SYNC');
+  const grantStatus = activeRecharge?.status;
+
+  useEffect(() => {
+    if (!isFocused || (grantStatus !== 'PENDING_PFF_SYNC' && grantStatus !== 'VERIFYING')) return;
+    let attempts = 0;
+    let active = true;
+    const poll = async () => {
+      await refreshBalance();
+      if (active && ++attempts < 6) timer = setTimeout(poll, 5000);
+    };
+    let timer = setTimeout(poll, 5000);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [grantStatus, isFocused, refreshBalance, activeRecharge?.reference]);
+
+  useEffect(() => {
+    if ((grantStatus === 'PENDING_PFF_SYNC' || grantStatus === 'SYNCED') &&
+      pendingVerification.current?.razorpayPaymentId === activeRecharge?.reference) {
+      pendingVerification.current = null;
+    }
+  }, [grantStatus, activeRecharge?.reference]);
+
+  const verifyCheckout = useCallback(async (payment: CoinPaymentVerification, coins: number) => {
+    setVerifying(true);
+    setVerificationFailed(false);
+    try {
+      const result = await GamesService.verifyCoinPayment(payment);
+      const status = result.grantStatus || 'PENDING_PFF_SYNC';
+      const reference = result.paymentId || payment.razorpayPaymentId;
+      setReceipt({ reference, coins: result.coins ?? coins, status });
+      pendingVerification.current = null;
+      if (status === 'SYNCED') Toast.success('Coins credited on PlayForFun.', 'Recharge Complete');
+      else Toast.info('Payment verified. Your coins are being sent to PlayForFun.', 'Recharge Pending');
+    } catch {
+      setVerificationFailed(true);
+      Toast.info('Checkout completed. Check your payment again before making another purchase.', 'Verification Pending');
+    } finally {
+      setVerifying(false);
+      void refreshBalance();
+    }
+  }, [refreshBalance]);
+
+  const retryVerification = useCallback(async () => {
+    const payment = pendingVerification.current;
+    if (!payment || checkoutInFlight.current) return;
+    checkoutInFlight.current = true;
+    try {
+      await verifyCheckout(payment, receipt?.coins ?? 0);
+    } finally {
+      checkoutInFlight.current = false;
+    }
+  }, [receipt?.coins, verifyCheckout]);
+
   const buyPack = useCallback(
     async (pack: CoinPack) => {
-      if (purchasingPackId) return;
+      if (checkoutInFlight.current) return;
+      checkoutInFlight.current = true;
       setPurchasingPackId(pack.id);
       try {
         // 1. Backend creates a Razorpay order (settles + credits exactly once).
@@ -124,16 +191,14 @@ export const GamesWalletScreen: React.FC = () => {
           throw new Error('Payment did not complete. Please try again.');
         }
 
-        // 3. Verify HMAC/signature + credit coins (idempotent server-side).
-        const verifyRes = await GamesService.verifyCoinPayment({
+        const payment = {
           razorpayOrderId: checkoutData.razorpay_order_id || razorpayOrderId,
           razorpayPaymentId: checkoutData.razorpay_payment_id,
           razorpaySignature: checkoutData.razorpay_signature,
-        });
-
-        const coinsAdded = (verifyRes as any)?.coins ?? pack.coins;
-        Toast.success(`${Number(coinsAdded).toLocaleString()} coins added to your wallet!`, 'Recharge Successful');
-        await refreshBalance();
+        };
+        pendingVerification.current = payment;
+        setReceipt({ reference: payment.razorpayPaymentId, coins: order.coins ?? pack.coins, status: 'VERIFYING' });
+        await verifyCheckout(payment, order.coins ?? pack.coins);
       } catch (e: any) {
         const raw =
           e?.error?.description ||
@@ -154,16 +219,16 @@ export const GamesWalletScreen: React.FC = () => {
           const message =
             typeof raw === 'string'
               ? raw
-              : 'Recharge failed. If money was deducted it will be auto-refunded.';
-          console.log('Razorpay coin purchase error', e);
+              : 'Recharge could not be completed. Check your payment status before trying again.';
           Toast.error(message, 'Recharge Failed');
           Alert.alert('Recharge Failed', message);
         }
       } finally {
+        checkoutInFlight.current = false;
         setPurchasingPackId(null);
       }
     },
-    [purchasingPackId, gamer, refreshBalance],
+    [gamer, verifyCheckout],
   );
 
   const coins = Number(gamer?.coins ?? 0);
@@ -248,7 +313,7 @@ export const GamesWalletScreen: React.FC = () => {
           <ArrowLeft size={22} color="#FFFFFF" />
         </TouchableOpacity>
         <Text style={styles.headerTitle} numberOfLines={1}>Game Coins</Text>
-        <TouchableOpacity style={styles.iconBtn} onPress={refreshBalance}>
+        <TouchableOpacity style={styles.iconBtn} onPress={refreshBalance} accessibilityRole="button" accessibilityLabel="Refresh coin balance">
           <RefreshCw size={18} color="#FFFFFF" />
         </TouchableOpacity>
       </View>
@@ -263,11 +328,30 @@ export const GamesWalletScreen: React.FC = () => {
             <Coins size={34} color={COIN} />
             <Text style={styles.balanceValue}>{coins.toLocaleString()}</Text>
           </View>
-          <Text style={styles.balanceLabel}>CURRENT COINS</Text>
+          <Text style={styles.balanceLabel}>MAXXPIXELS WALLET</Text>
           {gamer?.gamerUid ? (
             <Text style={styles.balanceSub}>Gamer ID · {gamer.gamerUid}</Text>
           ) : null}
         </View>
+
+        {activeRecharge && (
+          <View accessibilityLiveRegion="polite" style={styles.deficitBanner}>
+            <View style={styles.rechargeNotice}>
+              <Text style={styles.deficitText}>
+                {grantStatus === 'SYNCED'
+                  ? `${activeRecharge.coins.toLocaleString()} coins credited on PlayForFun.`
+                  : grantStatus === 'VERIFYING'
+                  ? 'Waiting for payment verification.'
+                  : 'Payment verified. Waiting for PlayForFun to credit your coins.'}
+              </Text>
+              {verificationFailed && grantStatus === 'VERIFYING' && (
+                <TouchableOpacity onPress={retryVerification} disabled={verifying} accessibilityRole="button" accessibilityLabel="Check this payment again">
+                  <Text style={styles.deficitText}>{verifying ? 'Checking…' : 'Check this payment again'}</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+        )}
 
         <Text style={styles.sectionHeading}>RECHARGE PACKS</Text>
 
@@ -298,7 +382,9 @@ export const GamesWalletScreen: React.FC = () => {
               </View>
               <TouchableOpacity
                 style={[styles.buyBtn, busy && styles.buyBtnBusy]}
-                disabled={busy || purchasingPackId !== null}
+                disabled={busy || purchasingPackId !== null || grantStatus === 'VERIFYING'}
+                accessibilityRole="button"
+                accessibilityLabel={`Buy ${pack.coins} game coins`}
                 onPress={() => buyPack(pack)}
               >
                 {busy ? (
@@ -314,7 +400,7 @@ export const GamesWalletScreen: React.FC = () => {
         <View style={styles.footnote}>
           <ShieldCheck size={14} color="#64748B" />
           <Text style={styles.footnoteText}>
-            Secure payment via Razorpay. Coins are credited instantly and never expire.
+            Secure payment via Razorpay. Coins become playable after PlayForFun confirms the credit.
           </Text>
         </View>
       </ScrollView>
@@ -325,6 +411,7 @@ export const GamesWalletScreen: React.FC = () => {
 export default GamesWalletScreen;
 
 const styles = StyleSheet.create({
+  rechargeNotice: { flex: 1, gap: 8 },
   container: {
     flex: 1,
     backgroundColor: '#050A15',

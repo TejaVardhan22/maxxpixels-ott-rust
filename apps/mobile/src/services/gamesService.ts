@@ -62,7 +62,20 @@ export interface GamerRecord {
   stats?: any[];
   recentSessions?: any[];
   recentTransactions?: any[];
-  recentRecharges?: any[];
+  recentRecharges?: CoinRecharge[];
+}
+
+export interface CoinRecharge {
+  reference: string;
+  source: string;
+  status: string;
+  coins: number;
+}
+
+export interface CoinPaymentVerification {
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  razorpaySignature: string;
 }
 
 export interface CoinPack {
@@ -98,6 +111,8 @@ export interface CoinVerifyResult {
   alreadyProcessed?: boolean;
   received?: boolean;
   orderId?: string;
+  paymentId?: string;
+  grantStatus?: string;
   via?: string;
 }
 
@@ -161,12 +176,8 @@ export class GamesService {
     return unwrap(res);
   }
 
-  /** Checkout callback: verify HMAC and credit coins exactly once. */
-  static async verifyCoinPayment(params: {
-    razorpayOrderId: string;
-    razorpayPaymentId: string;
-    razorpaySignature: string;
-  }): Promise<CoinVerifyResult> {
+  /** Verify this Razorpay payment and return the current PlayForFun grant status. */
+  static async verifyCoinPayment(params: CoinPaymentVerification): Promise<CoinVerifyResult> {
     const res = await ApiClient.postApi('games/coins/verify', {
       razorpayOrderId: params.razorpayOrderId,
       razorpayPaymentId: params.razorpayPaymentId,

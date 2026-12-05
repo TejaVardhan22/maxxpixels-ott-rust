@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -14,6 +15,8 @@ import (
 const (
 	razorpayAPI  = "https://api.razorpay.com/v1"
 	pffGrantPath = "/api/public/coins/grant"
+	grantPending = "PENDING_PFF_SYNC"
+	grantSynced  = "SYNCED"
 )
 
 // Request DTOs (accept both camelCase and snake_case keys)
@@ -457,11 +460,10 @@ func (s *Service) grantPFFCoins(ctx context.Context, client *http.Client, userID
 	if s.Config.PFFTenant == "" || s.Config.PFFSecret == "" {
 		return nil, errInternal("PFF coins/grant not configured: set PLAYFORFUN_TENANT_ID / PLAYFORFUN_SECRET on the games service")
 	}
-	body, _ := json.Marshal(map[string]any{
-		"userId": userID,
-		"amount": amount,
-		"reason": reason,
-	})
+	if userID == "" || amount <= 0 || idempotencyKey == "" {
+		return nil, errInternal("PlayForFun grant is missing a gamer ID, coin amount, or payment reference")
+	}
+	body, _ := json.Marshal(map[string]any{"userId": userID, "amount": amount, "reason": reason})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, PlayForFunBaseURL+pffGrantPath, bytes.NewReader(body))
 	if err != nil {
 		return nil, errInternal("Failed building PFF coins/grant request: " + err.Error())
@@ -469,24 +471,24 @@ func (s *Service) grantPFFCoins(ctx context.Context, client *http.Client, userID
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-pff-tenant", s.Config.PFFTenant)
 	req.Header.Set("x-pff-secret", s.Config.PFFSecret)
-	if idempotencyKey != "" {
-		req.Header.Set("Idempotency-Key", idempotencyKey)
-	}
+	req.Header.Set("Idempotency-Key", idempotencyKey)
 
-	resp, err := client.Do(req)
+	grantClient := *client
+	grantClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := grantClient.Do(req)
 	if err != nil {
 		return nil, errInternal("Failed reaching PlayforFun coins/grant: " + err.Error())
 	}
 	defer resp.Body.Close()
-
-	var respBody any
-	_ = json.NewDecoder(resp.Body).Decode(&respBody)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		slog.Warn("PFF coins/grant failed", "status", resp.StatusCode, "userId", userID, "amount", amount, "body", respBody)
-		return nil, errInternal(fmt.Sprintf("PlayforFun coins/grant rejected (HTTP %d)", resp.StatusCode))
+		return nil, errInternal(fmt.Sprintf("PlayForFun coins/grant rejected (HTTP %d)", resp.StatusCode))
 	}
-	slog.Info("PFF coins/grant OK", "status", resp.StatusCode, "userId", userID, "amount", amount, "reason", reason)
-	return respBody, nil
+	var result map[string]any
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&result); err != nil || result["success"] != true {
+		return nil, errInternal(fmt.Sprintf("PlayForFun did not confirm the coin grant (HTTP %d)", resp.StatusCode))
+	}
+	slog.Info("PFF coins/grant OK", "status", resp.StatusCode, "ref", idempotencyKey, "amount", amount)
+	return result, nil
 }
 
 func (s *Service) notifyPFFGrantWorker() {
@@ -521,12 +523,15 @@ func (s *Service) retryPendingPFFGrants(ctx context.Context, client *http.Client
 	// after five minutes if the process stops before recording the outcome.
 	const claim = `
 		WITH candidate AS (
-			SELECT r.id, p.gamer_uid
+			SELECT r.id,
+				COALESCE(NULLIF(BTRIM(r.payload->>'pffGrantUserId'), ''),
+				         NULLIF(BTRIM(p.gamer_uid), ''), NULLIF(BTRIM(p.user_id), '')) AS grant_user_id
 			FROM recharges r
 			JOIN players p ON p.id = r.player_id
 			WHERE r.status = 'PENDING_PFF_SYNC'
 			  AND r.source IN ('RAZORPAY', 'SUBSCRIPTION')
-			  AND r.reference <> '' AND r.coins > 0 AND BTRIM(p.gamer_uid) <> ''
+			  AND r.reference <> '' AND r.coins > 0
+			  AND COALESCE(NULLIF(BTRIM(p.gamer_uid), ''), NULLIF(BTRIM(p.user_id), '')) IS NOT NULL
 			  AND COALESCE((r.payload->>'pffRetryCount')::int, 0) < 5
 			  AND COALESCE(NULLIF(r.payload->>'pffLastRetryAt', '')::timestamptz, '-infinity') < now() - interval '5 minutes'
 			ORDER BY r.id
@@ -534,12 +539,13 @@ func (s *Service) retryPendingPFFGrants(ctx context.Context, client *http.Client
 		), claimed AS (
 			UPDATE recharges r
 			SET payload = COALESCE(r.payload, '{}'::jsonb) || jsonb_build_object(
+				'pffGrantUserId', c.grant_user_id,
 				'pffRetryCount', COALESCE((r.payload->>'pffRetryCount')::int, 0) + 1,
 				'pffLastRetryAt', now()
 			)
 			FROM candidate c
 			WHERE c.id = r.id
-			RETURNING r.reference, r.source, r.coins, c.gamer_uid,
+			RETURNING r.reference, r.source, r.coins, c.grant_user_id,
 				(r.payload->>'pffRetryCount')::int AS attempt, r.payload->>'pffGrantError' AS previous_error
 		)
 		SELECT row_to_json(claimed) FROM claimed
@@ -559,30 +565,30 @@ func (s *Service) retryPendingPFFGrants(ctx context.Context, client *http.Client
 		}
 		ref := probeStr(row, "reference")
 		coins, _ := probeInt64(row, "coins")
-		reason := "purchase_" + ref
+		reason := "recharge_" + ref
 		if probeStr(row, "source") == "SUBSCRIPTION" {
 			reason = "monthly_subscription"
 		}
 		attempt, _ := probeInt64(row, "attempt")
 		retry := attempt > 1 || probeStr(row, "previous_error") != ""
-		slog.Info("PFF coin grant attempt", "ref", ref, "attempt", attempt, "retry", retry)
-		result, err := s.grantPFFCoins(ctx, client, probeStr(row, "gamer_uid"), coins, reason, ref)
+		slog.Info("PFF coin grant attempt", "ref", ref, "attempt", attempt, "retry", retry, "url", PlayForFunBaseURL+pffGrantPath)
+		result, err := s.grantPFFCoins(ctx, client, probeStr(row, "grant_user_id"), coins, reason, ref)
 		s.recordPFFGrantOutcome(ctx, ref, result, err, retry)
 	}
 }
 
 func (s *Service) recordPFFGrantOutcome(ctx context.Context, reference string, result any, grantErr error, retry bool) {
-	status := "SYNCED"
+	status := grantSynced
 	payload := map[string]any{"pffGrant": result, "pffGrantRetried": retry}
 	if grantErr != nil {
-		status = "PENDING_PFF_SYNC"
+		status = grantPending
 		payload = map[string]any{"pffGrantError": grantErr.Error()}
 	}
 
 	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	if err := s.DB.WithContext(dbCtx).Exec(
-		"UPDATE recharges SET status = ?, payload = COALESCE(payload, '{}'::jsonb) || ?::jsonb WHERE reference = ? AND status = 'PENDING_PFF_SYNC'",
+		"UPDATE recharges SET status = ?, payload = (COALESCE(payload, '{}'::jsonb) - 'pffGrantError') || ?::jsonb WHERE reference = ? AND status = 'PENDING_PFF_SYNC'",
 		status, mustJSON(payload), reference,
 	).Error; err != nil {
 		slog.Warn("PFF grant outcome could not be saved", "ref", reference, "err", err)
@@ -615,13 +621,13 @@ func (s *Service) settleOrder(ctx context.Context, orderRow map[string]any, paym
 	if tx.Error != nil {
 		return nil, errDatabase("Failed opening settlement transaction: " + tx.Error.Error())
 	}
+	defer tx.Rollback()
 
 	res := tx.Exec(`
 		UPDATE coin_orders SET status = 'PAID', payment_id = ?, signature_verified = TRUE, updated_at = now()
 		WHERE razorpay_order_id = ? AND status <> 'PAID'
 	`, paymentID, orderID)
 	if res.Error != nil {
-		tx.Rollback()
 		return nil, errDatabase(res.Error.Error())
 	}
 
@@ -630,42 +636,57 @@ func (s *Service) settleOrder(ctx context.Context, orderRow map[string]any, paym
 		ref := paymentID
 		balance, err := adjustCoins(ctx, tx, playerID, "RECHARGE", coins, nil, nil, &ref, orderRow)
 		if err != nil {
-			tx.Rollback()
 			return nil, err
 		}
-		if err := tx.Exec(`
+		if balance == nil {
+			return nil, errBadRequest("Payment reference is already linked to a recharge")
+		}
+		inserted := tx.Exec(`
 			INSERT INTO recharges (player_id, coins, money_inr, source, status, reference, payload)
 			VALUES (?::uuid, ?::bigint, ?::double precision, 'RAZORPAY', 'PENDING_PFF_SYNC', ?, ?::jsonb)
 			ON CONFLICT (reference) DO NOTHING
-		`, playerID, coins, float64(amountPaise)/100.0, paymentID, mustJSON(orderRow)).Error; err != nil {
-			tx.Rollback()
-			return nil, errDatabase(err.Error())
+		`, playerID, coins, float64(amountPaise)/100.0, paymentID, mustJSON(orderRow))
+		if inserted.Error != nil {
+			return nil, errDatabase(inserted.Error.Error())
 		}
-		creditedCoins := int64(0)
-		if balance != nil {
-			creditedCoins = coins
+		if inserted.RowsAffected == 0 {
+			return nil, errBadRequest("Payment reference is already linked to a recharge")
 		}
 		slog.Info("Coin recharge settled", "via", via, "order", orderID, "payment", paymentID, "coins", coins)
 		out = map[string]any{
-			"credited": balance != nil,
-			"coins":    creditedCoins,
-			"balance":  balance,
+			"credited":    true,
+			"coins":       coins,
+			"balance":     balance,
+			"grantStatus": grantPending,
 		}
 	} else {
+		var settledPayment, grantStatus string
+		if err := tx.Raw(`
+			SELECT COALESCE(o.payment_id, ''), COALESCE(r.status, '')
+			FROM coin_orders o LEFT JOIN recharges r
+			ON r.reference = o.payment_id AND r.player_id = o.player_id
+			WHERE o.razorpay_order_id = ?
+		`, orderID).Row().Scan(&settledPayment, &grantStatus); err != nil {
+			return nil, errDatabase(err.Error())
+		}
+		if settledPayment != paymentID {
+			return nil, errBadRequest("Coin order is already settled with another payment")
+		}
 		slog.Info("Coin order already settled — replay ignored", "order", orderID)
-		out = map[string]any{"credited": false, "alreadyProcessed": true}
+		out = map[string]any{"credited": false, "alreadyProcessed": true, "grantStatus": grantStatus, "coins": coins}
 	}
 
 	if err := tx.Commit().Error; err != nil {
 		return nil, errDatabase("Settlement commit failed: " + err.Error())
 	}
 
-	if res.RowsAffected > 0 {
+	if out["grantStatus"] == grantPending {
 		s.notifyPFFGrantWorker()
 	}
 
 	out["received"] = true
 	out["orderId"] = orderID
+	out["paymentId"] = paymentID
 	out["via"] = via
 	return out, nil
 }
