@@ -5,9 +5,11 @@ import { ApiClient } from '../../services/apiClient';
 import { Toast } from '../../components/Toast';
 import { GamesWalletScreen } from './GamesWalletScreen';
 
+const mockDispatch = jest.fn();
 jest.mock('@react-navigation/native', () => ({
-  useNavigation: () => ({ goBack: jest.fn(), navigate: jest.fn() }),
-  useRoute: () => ({ params: {} }),
+  CommonActions: { setParams: (params: object) => ({ type: 'SET_PARAMS', payload: { params } }) },
+  useNavigation: () => ({ goBack: jest.fn(), navigate: jest.fn(), dispatch: mockDispatch }),
+  useRoute: () => ({ params: { arenaRouteKey: 'arena-test' } }),
   useIsFocused: () => true,
 }));
 jest.mock('react-native-safe-area-context', () => ({
@@ -18,7 +20,7 @@ jest.mock('../../services/authService', () => ({
 }));
 jest.mock('../../components/Toast', () => ({ Toast: { info: jest.fn(), success: jest.fn(), error: jest.fn() } }));
 
-test('checks the same Razorpay payment after a lost response and shows pending until the vendor confirms it', async () => {
+test('retries the same payment through capture and refreshes the arena after PlayForFun credits it', async () => {
   const payment = {
     razorpayOrderId: 'order_mock_wallet',
     razorpayPaymentId: 'pay_mock_wallet',
@@ -36,6 +38,7 @@ test('checks the same Razorpay payment after a lost response and shows pending u
   const post = jest.spyOn(ApiClient, 'postApi')
     .mockResolvedValueOnce({ razorpayOrderId: payment.razorpayOrderId, keyId: 'rzp_test_only', amount: 100, coins: 100 })
     .mockRejectedValueOnce(new Error('Verification response lost'))
+    .mockResolvedValueOnce({ received: true, paymentId: payment.razorpayPaymentId, paymentStatus: 'PENDING_CAPTURE' })
     .mockImplementationOnce(async () => {
       status = 'PENDING_PFF_SYNC';
       return { paymentId: payment.razorpayPaymentId, credited: true, coins: 100, grantStatus: status };
@@ -57,8 +60,12 @@ test('checks the same Razorpay payment after a lost response and shows pending u
     await press('Buy 100 game coins');
     expect(JSON.stringify(screen!.toJSON())).toContain('Waiting for payment verification');
     await press('Check this payment again');
+    expect(JSON.stringify(screen!.toJSON())).toContain('Waiting for Razorpay to capture your payment');
+    expect(mockDispatch).not.toHaveBeenCalled();
+    await press('Check this payment again');
     expect(post.mock.calls).toEqual([
       ['games/coins/order', { packId: 'starter' }],
+      ['games/coins/verify', payment],
       ['games/coins/verify', payment],
       ['games/coins/verify', payment],
     ]);
@@ -68,6 +75,11 @@ test('checks the same Razorpay payment after a lost response and shows pending u
     status = 'SYNCED';
     await press('Refresh coin balance');
     expect(JSON.stringify(screen!.toJSON())).toContain('100 coins credited on PlayForFun');
+    expect(mockDispatch).toHaveBeenCalledWith({
+      type: 'SET_PARAMS',
+      source: 'arena-test',
+      payload: { params: { rechargeReference: payment.razorpayPaymentId } },
+    });
     expect(read).toHaveBeenCalledWith('games/playforfun/me');
   } finally {
     await act(async () => { screen?.unmount(); });

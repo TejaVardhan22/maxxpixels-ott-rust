@@ -39,6 +39,6 @@ export type RootStackParamList = {
   HelpSupport: undefined;
   Notifications: undefined;
   ComingSoon: { portalType: 'ecommerce' | 'games' | 'ai_movies' | 'yellowboard'; title?: string };
-  GamesWebView: { launchUrl?: string; title?: string; game?: string };
-  GamesWallet: { recommendedCoins?: number } | undefined;
+  GamesWebView: { launchUrl?: string; title?: string; game?: string; rechargeReference?: string };
+  GamesWallet: { recommendedCoins?: number; arenaRouteKey?: string } | undefined;
 };

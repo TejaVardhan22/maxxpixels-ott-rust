@@ -112,6 +112,7 @@ export interface CoinVerifyResult {
   received?: boolean;
   orderId?: string;
   paymentId?: string;
+  paymentStatus?: 'CAPTURED' | 'PENDING_CAPTURE' | 'FAILED';
   grantStatus?: string;
   via?: string;
 }

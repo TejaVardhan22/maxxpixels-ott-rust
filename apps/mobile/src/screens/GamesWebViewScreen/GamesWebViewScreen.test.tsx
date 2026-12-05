@@ -5,10 +5,13 @@ import { GamesService } from '../../services/gamesService';
 import { GamesWebViewScreen } from './GamesWebViewScreen';
 
 const mockNavigate = jest.fn();
+let mockIsFocused = true;
+let mockRechargeReference: string | undefined;
 
 jest.mock('@react-navigation/native', () => ({
   useNavigation: () => ({ goBack: jest.fn(), navigate: mockNavigate }),
-  useRoute: () => ({ params: {} }),
+  useRoute: () => ({ key: 'arena-test', params: { rechargeReference: mockRechargeReference } }),
+  useIsFocused: () => mockIsFocused,
 }));
 
 jest.mock('react-native-safe-area-context', () => ({
@@ -28,9 +31,11 @@ jest.mock('../SubscriptionScreen/SubscriptionScreen', () => ({ PFF_SUB_GRANT_KEY
 it('opens the signed tenant arena, refreshes its launch, and links to the native coin wallet', async () => {
   const firstUrl = 'https://playforfun.in/arena?tenant=maxxpixels&sig=first';
   const nextUrl = 'https://playforfun.in/arena?tenant=maxxpixels&sig=next';
+  const rechargedUrl = 'https://playforfun.in/arena?tenant=maxxpixels&sig=recharged';
   const launchGame = jest.spyOn(GamesService, 'launchGame')
     .mockResolvedValueOnce({ launchUrl: firstUrl })
-    .mockResolvedValueOnce({ launchUrl: nextUrl });
+    .mockResolvedValueOnce({ launchUrl: nextUrl })
+    .mockResolvedValueOnce({ launchUrl: rechargedUrl });
   jest.spyOn(GamesService, 'claimSubscriptionCoins').mockResolvedValue({});
   let screen!: ReactTestRenderer;
 
@@ -54,13 +59,22 @@ it('opens the signed tenant arena, refreshes its launch, and links to the native
         },
       });
     });
-    expect(mockNavigate).toHaveBeenCalledWith('GamesWallet', { recommendedCoins: 200 });
+    expect(mockNavigate).toHaveBeenCalledWith('GamesWallet', { recommendedCoins: 200, arenaRouteKey: 'arena-test' });
 
     const refresh = screen.root.findAllByProps({ accessibilityLabel: 'Refresh games' }).find(node => node.props.onPress);
     expect(refresh).toBeDefined();
     await act(async () => { refresh?.props.onPress(); });
     expect(launchGame).toHaveBeenCalledTimes(2);
     expect(webView().source.uri).toContain(nextUrl);
+
+    mockIsFocused = false;
+    mockRechargeReference = 'pay_mock_wallet';
+    await act(async () => { screen.update(<GamesWebViewScreen />); });
+    expect(launchGame).toHaveBeenCalledTimes(2);
+    mockIsFocused = true;
+    await act(async () => { screen.update(<GamesWebViewScreen />); });
+    expect(launchGame).toHaveBeenCalledTimes(3);
+    expect(webView().source.uri).toContain(rechargedUrl);
   } finally {
     await act(async () => { screen?.unmount(); });
     jest.restoreAllMocks();

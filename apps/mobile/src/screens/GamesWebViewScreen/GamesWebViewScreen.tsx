@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useIsFocused, useNavigation, useRoute } from '@react-navigation/native';
 import { WebView } from 'react-native-webview';
 import type { ShouldStartLoadRequest, WebViewMessageEvent, WebViewNavigation } from 'react-native-webview';
 import { ArrowLeft, Coins, RefreshCw, X } from 'lucide-react-native';
@@ -25,7 +25,9 @@ export const GamesWebViewScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
+  const isFocused = useIsFocused();
   const webViewRef = useRef<WebView>(null);
+  const lastRefreshedRecharge = useRef<string>(undefined);
 
   const initialUrl: string | undefined = route.params?.launchUrl;
   const title: string = route.params?.title || 'MAXX GAMES';
@@ -102,8 +104,14 @@ export const GamesWebViewScreen: React.FC = () => {
     fetchLaunchUrl();
   }, [fetchLaunchUrl]);
 
-  // ---- Games payments stay SEPARATE from the OTT subscription flow -------
-  // When the arena opens, the Rust games service is asked for any pending
+  const rechargeReference: string | undefined = route.params?.rechargeReference;
+  useEffect(() => {
+    if (!isFocused || !rechargeReference || lastRefreshedRecharge.current === rechargeReference) return;
+    lastRefreshedRecharge.current = rechargeReference;
+    void fetchLaunchUrl(true);
+  }, [fetchLaunchUrl, isFocused, rechargeReference]);
+
+  // When the arena opens, the Games service is asked for any pending
   // subscription coin benefit — it Razorpay-verifies the payment itself:
   //   • Purchase grant: +1000 coins once, from the memo the subscription
   //     screen wrote after a verified paid purchase.
@@ -191,12 +199,12 @@ export const GamesWebViewScreen: React.FC = () => {
 
         const requestedCoins = data.deficitCoins ?? data.requiredCoins;
         if (requestedCoins != null && (!Number.isSafeInteger(requestedCoins) || requestedCoins < 0)) return;
-        navigation.navigate('GamesWallet', { recommendedCoins: requestedCoins || 500 });
+        navigation.navigate('GamesWallet', { recommendedCoins: requestedCoins || 500, arenaRouteKey: route.key });
       } catch {
         // Ignore other non-JSON messages
       }
     },
-    [navigation],
+    [navigation, route.key],
   );
 
   if (error) {
@@ -275,7 +283,7 @@ export const GamesWebViewScreen: React.FC = () => {
           )}
           <TouchableOpacity
             style={styles.iconBtn}
-            onPress={() => navigation.navigate('GamesWallet')}
+            onPress={() => navigation.navigate('GamesWallet', { arenaRouteKey: route.key })}
           >
             <Coins size={19} color="#FBBF24" />
           </TouchableOpacity>

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -366,7 +367,60 @@ func (s *Service) VerifyPayment(ctx context.Context, bearer string, req CoinsVer
 		return nil, errUnauthorized("Invalid Razorpay payment signature")
 	}
 
-	return s.settleOrder(ctx, orderRow, paymentID, "checkout")
+	return s.settleVerifiedCheckout(ctx, orderRow, paymentID, "checkout")
+}
+
+func (s *Service) settleVerifiedCheckout(ctx context.Context, orderRow map[string]any, paymentID, via string) (map[string]any, error) {
+	orderID := probeStr(orderRow, "razorpay_order_id")
+	if !strings.HasPrefix(paymentID, "pay_") || paymentID == "pay_" {
+		return nil, errBadRequest("Invalid Razorpay payment ID")
+	}
+	ctxFetch, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctxFetch, http.MethodGet, razorpayAPI+"/payments/"+url.PathEscape(paymentID), nil)
+	if err != nil {
+		return nil, errInternal("Could not build Razorpay payment check")
+	}
+	req.SetBasicAuth(s.Config.RazorpayKeyID, s.Config.RazorpayKeySecret)
+	req.Header.Set("Accept", "application/json")
+	client := *s.HTTP
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, errInternal("Could not confirm the Razorpay payment")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errInternal(fmt.Sprintf("Razorpay payment check returned HTTP %d", resp.StatusCode))
+	}
+	var payment map[string]any
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&payment); err != nil {
+		return nil, errInternal("Invalid Razorpay payment response")
+	}
+	if probeStr(payment, "id") != paymentID || !matchesCoinOrderPayment(orderRow, payment) {
+		return nil, errBadRequest("Captured payment does not match the coin order")
+	}
+	refunded, _ := probeInt64(payment, "amount_refunded")
+	status := strings.ToLower(probeStr(payment, "status"))
+	if status == "captured" && refunded == 0 {
+		return s.settleOrder(ctx, orderRow, paymentID, via)
+	}
+	if refunded > 0 || status == "failed" || status == "refunded" {
+		status = "FAILED"
+	} else if status == "created" || status == "authorized" {
+		status = "PENDING_CAPTURE"
+	} else {
+		return nil, errInternal("Razorpay returned an unknown payment state")
+	}
+	return map[string]any{"received": true, "credited": false, "orderId": orderID, "paymentId": paymentID, "paymentStatus": status, "via": via}, nil
+}
+
+func matchesCoinOrderPayment(orderRow, payment map[string]any) bool {
+	paid, hasAmount := probeInt64(payment, "amount")
+	ordered, hasOrderAmount := probeInt64(orderRow, "amount_paise")
+	return probeStr(payment, "order_id") == probeStr(orderRow, "razorpay_order_id") &&
+		hasAmount && hasOrderAmount && paid == ordered &&
+		strings.EqualFold(probeStr(payment, "currency"), probeStr(orderRow, "currency"))
 }
 
 // HandleCoinWebhook handles Razorpay server webhooks (`payment.captured`, `order.paid`, `payment.failed`).
@@ -448,22 +502,27 @@ func (s *Service) HandleCoinWebhook(ctx context.Context, rawBody, signature stri
 		}
 	}
 	paymentID = probeStr(entity, "id")
-	paid, hasAmount := probeInt64(entity, "amount")
-	ordered, _ := probeInt64(orderRow, "amount_paise")
-	if paymentID == "" || !hasAmount || paid != ordered || !strings.EqualFold(probeStr(entity, "currency"), probeStr(orderRow, "currency")) {
+	if !strings.HasPrefix(paymentID, "pay_") || paymentID == "pay_" || !matchesCoinOrderPayment(orderRow, entity) {
 		return nil, errBadRequest("Captured payment does not match the coin order")
 	}
 	return s.settleOrder(ctx, orderRow, paymentID, event)
 }
 
-func (s *Service) grantPFFCoins(ctx context.Context, client *http.Client, userID string, amount int64, reason, idempotencyKey string) (any, error) {
+type pffCoinGrant struct {
+	Amount      int64  `json:"amount"`
+	DisplayName string `json:"displayName,omitempty"`
+	Reason      string `json:"reason"`
+	UserID      string `json:"userId"`
+}
+
+func (s *Service) grantPFFCoins(ctx context.Context, client *http.Client, grant pffCoinGrant, idempotencyKey string) (any, error) {
 	if s.Config.PFFTenant == "" || s.Config.PFFSecret == "" {
 		return nil, errInternal("PFF coins/grant not configured: set PLAYFORFUN_TENANT_ID / PLAYFORFUN_SECRET on the games service")
 	}
-	if userID == "" || amount <= 0 || idempotencyKey == "" {
+	if grant.UserID == "" || grant.Amount <= 0 || idempotencyKey == "" {
 		return nil, errInternal("PlayForFun grant is missing a gamer ID, coin amount, or payment reference")
 	}
-	body, _ := json.Marshal(map[string]any{"userId": userID, "amount": amount, "reason": reason})
+	body, _ := json.Marshal(grant)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, PlayForFunBaseURL+pffGrantPath, bytes.NewReader(body))
 	if err != nil {
 		return nil, errInternal("Failed building PFF coins/grant request: " + err.Error())
@@ -487,7 +546,7 @@ func (s *Service) grantPFFCoins(ctx context.Context, client *http.Client, userID
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&result); err != nil || result["success"] != true {
 		return nil, errInternal(fmt.Sprintf("PlayForFun did not confirm the coin grant (HTTP %d)", resp.StatusCode))
 	}
-	slog.Info("PFF coins/grant OK", "status", resp.StatusCode, "ref", idempotencyKey, "amount", amount)
+	slog.Info("PFF coins/grant OK", "status", resp.StatusCode, "ref", idempotencyKey, "amount", grant.Amount)
 	return result, nil
 }
 
@@ -521,11 +580,25 @@ func (s *Service) StartPFFRetryWorker(ctx context.Context) {
 func (s *Service) retryPendingPFFGrants(ctx context.Context, client *http.Client) {
 	// Claim one grant at a time. The retry timestamp also releases the claim
 	// after five minutes if the process stops before recording the outcome.
+	// Existing attempts with a stored gamer ID and no stored reason used recharge_.
+	// Older attempts used purchase_ without a display name.
 	const claim = `
 		WITH candidate AS (
 			SELECT r.id,
 				COALESCE(NULLIF(BTRIM(r.payload->>'pffGrantUserId'), ''),
-				         NULLIF(BTRIM(p.gamer_uid), ''), NULLIF(BTRIM(p.user_id), '')) AS grant_user_id
+				         NULLIF(BTRIM(p.gamer_uid), ''), NULLIF(BTRIM(p.user_id), '')) AS grant_user_id,
+				COALESCE(r.payload->>'pffGrantReason', CASE
+					WHEN r.source = 'SUBSCRIPTION' THEN 'monthly_subscription'
+					WHEN r.payload->>'pffGrantUserId' IS NOT NULL THEN 'recharge_' || r.reference
+					ELSE 'purchase_' || r.reference
+				END) AS grant_reason,
+				CASE
+					WHEN r.payload->>'pffGrantReason' IS NOT NULL THEN r.payload->>'pffGrantDisplayName'
+					WHEN r.source = 'RAZORPAY' AND r.payload->>'pffGrantUserId' IS NULL
+					 AND COALESCE((r.payload->>'pffRetryCount')::int, 0) = 0
+					 AND COALESCE(r.payload->>'pffGrantError', '') = '' THEN
+						COALESCE(NULLIF(BTRIM(REPLACE(p.name, ':', ' ')), ''), NULLIF(p.display_name, ''), 'maxpx_player')
+				END AS grant_display_name
 			FROM recharges r
 			JOIN players p ON p.id = r.player_id
 			WHERE r.status = 'PENDING_PFF_SYNC'
@@ -540,12 +613,14 @@ func (s *Service) retryPendingPFFGrants(ctx context.Context, client *http.Client
 			UPDATE recharges r
 			SET payload = COALESCE(r.payload, '{}'::jsonb) || jsonb_build_object(
 				'pffGrantUserId', c.grant_user_id,
+				'pffGrantReason', c.grant_reason,
+				'pffGrantDisplayName', c.grant_display_name,
 				'pffRetryCount', COALESCE((r.payload->>'pffRetryCount')::int, 0) + 1,
 				'pffLastRetryAt', now()
 			)
 			FROM candidate c
 			WHERE c.id = r.id
-			RETURNING r.reference, r.source, r.coins, c.grant_user_id,
+			RETURNING r.reference, r.coins, c.grant_user_id, c.grant_reason, c.grant_display_name,
 				(r.payload->>'pffRetryCount')::int AS attempt, r.payload->>'pffGrantError' AS previous_error
 		)
 		SELECT row_to_json(claimed) FROM claimed
@@ -565,14 +640,16 @@ func (s *Service) retryPendingPFFGrants(ctx context.Context, client *http.Client
 		}
 		ref := probeStr(row, "reference")
 		coins, _ := probeInt64(row, "coins")
-		reason := "recharge_" + ref
-		if probeStr(row, "source") == "SUBSCRIPTION" {
-			reason = "monthly_subscription"
+		grant := pffCoinGrant{
+			UserID:      probeStr(row, "grant_user_id"),
+			Amount:      coins,
+			Reason:      probeStr(row, "grant_reason"),
+			DisplayName: probeStr(row, "grant_display_name"),
 		}
 		attempt, _ := probeInt64(row, "attempt")
 		retry := attempt > 1 || probeStr(row, "previous_error") != ""
 		slog.Info("PFF coin grant attempt", "ref", ref, "attempt", attempt, "retry", retry, "url", PlayForFunBaseURL+pffGrantPath)
-		result, err := s.grantPFFCoins(ctx, client, probeStr(row, "grant_user_id"), coins, reason, ref)
+		result, err := s.grantPFFCoins(ctx, client, grant, ref)
 		s.recordPFFGrantOutcome(ctx, ref, result, err, retry)
 	}
 }
@@ -672,6 +749,21 @@ func (s *Service) settleOrder(ctx context.Context, orderRow map[string]any, paym
 		if settledPayment != paymentID {
 			return nil, errBadRequest("Coin order is already settled with another payment")
 		}
+		if grantStatus == "CREDITED" {
+			// Rust credited the local ledger before calling PlayForFun. Capture
+			// has now been confirmed, so recover the original grant only.
+			recovered := tx.Exec(`
+				UPDATE recharges SET status = 'PENDING_PFF_SYNC',
+					payload = COALESCE(payload, '{}'::jsonb) || jsonb_build_object('pffGrantReason', ?::text)
+				WHERE reference = ? AND player_id = ?::uuid AND source = 'RAZORPAY' AND status = 'CREDITED'
+			`, "purchase_"+paymentID, paymentID, playerID)
+			if recovered.Error != nil {
+				return nil, errDatabase(recovered.Error.Error())
+			}
+			if recovered.RowsAffected > 0 {
+				grantStatus = grantPending
+			}
+		}
 		slog.Info("Coin order already settled — replay ignored", "order", orderID)
 		out = map[string]any{"credited": false, "alreadyProcessed": true, "grantStatus": grantStatus, "coins": coins}
 	}
@@ -687,6 +779,7 @@ func (s *Service) settleOrder(ctx context.Context, orderRow map[string]any, paym
 	out["received"] = true
 	out["orderId"] = orderID
 	out["paymentId"] = paymentID
+	out["paymentStatus"] = "CAPTURED"
 	out["via"] = via
 	return out, nil
 }
@@ -963,5 +1056,5 @@ func (s *Service) WalletVerify(ctx context.Context, identifier, orderID, payment
 		_ = s.DB.WithContext(ctx).Exec("UPDATE coin_orders SET status = 'FAILED', updated_at = now() WHERE razorpay_order_id = ? AND status = 'CREATED'", orderID).Error
 		return nil, errUnauthorized("Invalid Razorpay payment signature")
 	}
-	return s.settleOrder(ctx, orderRow, paymentID, "wallet")
+	return s.settleVerifiedCheckout(ctx, orderRow, paymentID, "wallet")
 }
