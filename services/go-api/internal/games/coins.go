@@ -586,7 +586,7 @@ func (s *Service) retryPendingPFFGrants(ctx context.Context, client *http.Client
 		WITH candidate AS (
 			SELECT r.id,
 				COALESCE(NULLIF(BTRIM(r.payload->>'pffGrantUserId'), ''),
-				         NULLIF(BTRIM(p.gamer_uid), ''), NULLIF(BTRIM(p.user_id), '')) AS grant_user_id,
+				         NULLIF(BTRIM(p.gamer_uid), '')) AS grant_user_id,
 				COALESCE(r.payload->>'pffGrantReason', CASE
 					WHEN r.source = 'SUBSCRIPTION' THEN 'monthly_subscription'
 					WHEN r.payload->>'pffGrantUserId' IS NOT NULL THEN 'recharge_' || r.reference
@@ -604,7 +604,7 @@ func (s *Service) retryPendingPFFGrants(ctx context.Context, client *http.Client
 			WHERE r.status = 'PENDING_PFF_SYNC'
 			  AND r.source IN ('RAZORPAY', 'SUBSCRIPTION')
 			  AND r.reference <> '' AND r.coins > 0
-			  AND COALESCE(NULLIF(BTRIM(p.gamer_uid), ''), NULLIF(BTRIM(p.user_id), '')) IS NOT NULL
+			  AND NULLIF(BTRIM(p.gamer_uid), '') IS NOT NULL
 			  AND COALESCE((r.payload->>'pffRetryCount')::int, 0) < 5
 			  AND COALESCE(NULLIF(r.payload->>'pffLastRetryAt', '')::timestamptz, '-infinity') < now() - interval '5 minutes'
 			ORDER BY r.id
@@ -718,11 +718,21 @@ func (s *Service) settleOrder(ctx context.Context, orderRow map[string]any, paym
 		if balance == nil {
 			return nil, errBadRequest("Payment reference is already linked to a recharge")
 		}
+		var gamerID string
+		if prow, err := queryRowJSON(ctx, tx, "SELECT row_to_json(p) AS row FROM players p WHERE p.id = ?::uuid", playerID); err == nil && prow != nil {
+			gamerID = probeStr(prow, "gamer_uid")
+		}
+		grantPayload := map[string]any{
+			"pffGrantUserId": gamerID,
+		}
+		for k, v := range orderRow {
+			grantPayload[k] = v
+		}
 		inserted := tx.Exec(`
 			INSERT INTO recharges (player_id, coins, money_inr, source, status, reference, payload)
 			VALUES (?::uuid, ?::bigint, ?::double precision, 'RAZORPAY', 'PENDING_PFF_SYNC', ?, ?::jsonb)
 			ON CONFLICT (reference) DO NOTHING
-		`, playerID, coins, float64(amountPaise)/100.0, paymentID, mustJSON(orderRow))
+		`, playerID, coins, float64(amountPaise)/100.0, paymentID, mustJSON(grantPayload))
 		if inserted.Error != nil {
 			return nil, errDatabase(inserted.Error.Error())
 		}
@@ -836,8 +846,12 @@ func (s *Service) GrantSubscription(ctx context.Context, bearer string, req Subs
 		if tx.Error != nil {
 			return nil, errDatabase("Failed opening grant transaction: " + tx.Error.Error())
 		}
+		var gamerID string
+		if prow, err := queryRowJSON(ctx, tx, "SELECT row_to_json(p) AS row FROM players p WHERE p.id = ?::uuid", playerID); err == nil && prow != nil {
+			gamerID = probeStr(prow, "gamer_uid")
+		}
 		balance, err := adjustCoins(ctx, tx, playerID, "RECHARGE", coins, nil, nil, &reference, map[string]any{
-			"source": "SUBSCRIPTION", "userId": player.UserID,
+			"source": "SUBSCRIPTION", "gamer_uid": gamerID,
 		})
 		if err != nil {
 			tx.Rollback()
@@ -848,7 +862,7 @@ func (s *Service) GrantSubscription(ctx context.Context, bearer string, req Subs
 			VALUES (?::uuid, ?::bigint, 0, 'SUBSCRIPTION', 'PENDING_PFF_SYNC', ?, ?::jsonb)
 			ON CONFLICT (reference) DO NOTHING
 		`, playerID, coins, reference, mustJSON(map[string]any{
-			"userId":         player.UserID,
+			"pffGrantUserId": gamerID,
 			"paymentId":      paymentID,
 			"subscriptionId": req.ResolvedSubscriptionID(),
 			"validUntil":     req.ResolvedValidUntil(),
@@ -914,8 +928,12 @@ func (s *Service) GrantSubscription(ctx context.Context, bearer string, req Subs
 	if tx.Error != nil {
 		return nil, errDatabase("Failed opening grant transaction: " + tx.Error.Error())
 	}
+	var gamerID string
+	if prow, err := queryRowJSON(ctx, tx, "SELECT row_to_json(p) AS row FROM players p WHERE p.id = ?::uuid", playerID); err == nil && prow != nil {
+		gamerID = probeStr(prow, "gamer_uid")
+	}
 	balance, err := adjustCoins(ctx, tx, playerID, "RECHARGE", coins, nil, nil, &reference, map[string]any{
-		"source": "SUBSCRIPTION", "userId": player.UserID,
+		"source": "SUBSCRIPTION", "gamer_uid": gamerID,
 	})
 	if err != nil {
 		tx.Rollback()
@@ -926,9 +944,9 @@ func (s *Service) GrantSubscription(ctx context.Context, bearer string, req Subs
 		VALUES (?::uuid, ?::bigint, 0, 'SUBSCRIPTION', 'PENDING_PFF_SYNC', ?, ?::jsonb)
 		ON CONFLICT (reference) DO NOTHING
 	`, playerID, coins, reference, mustJSON(map[string]any{
-		"userId":  player.UserID,
-		"monthly": true,
-		"month":   monthKey,
+		"pffGrantUserId": gamerID,
+		"monthly":        true,
+		"month":          monthKey,
 	})).Error; err != nil {
 		tx.Rollback()
 		return nil, errDatabase(err.Error())
