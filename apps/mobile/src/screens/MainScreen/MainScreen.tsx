@@ -2,14 +2,29 @@ import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Home, Search, Flame, User as UserIcon } from 'lucide-react-native';
+import { Bookmark, Home, Search, Flame, User as UserIcon } from 'lucide-react-native';
 import { AppTheme } from '../../core/theme';
 import { HomeScreen } from '../HomeScreen/HomeScreen';
 import { ExploreScreen } from '../ExploreScreen/ExploreScreen';
 import { NewHotScreen } from '../NewHotScreen/NewHotScreen';
 import { ProfileScreen } from '../ProfileScreen/ProfileScreen';
+import WishlistScreen from '../WishlistScreen/WishlistScreen';
 
 const Tab = createBottomTabNavigator();
+
+function renderTabIcon(Icon: typeof Home) {
+  return ({ color, focused }: { color: string; focused: boolean }) => (
+    <View style={[styles.icon, focused && styles.activeIcon]}>
+      <Icon size={23} color={color} strokeWidth={focused ? 2.5 : 1.8} />
+    </View>
+  );
+}
+
+const homeIcon = renderTabIcon(Home);
+const searchIcon = renderTabIcon(Search);
+const hotIcon = renderTabIcon(Flame);
+const wishlistIcon = renderTabIcon(Bookmark);
+const profileIcon = renderTabIcon(UserIcon);
 
 interface MainScreenProps {
   route?: {
@@ -25,42 +40,42 @@ export const MainScreen: React.FC<MainScreenProps> = ({ route }) => {
   const insets = useSafeAreaInsets();
   const initialTypeId = route?.params?.initialTypeId ?? 0;
   const initialLang = route?.params?.initialLang || route?.params?.lang;
-  const bottomInset = Math.max(insets.bottom, 12);
+  const bottomInset = Math.max(insets.bottom, 6);
 
   return (
     <View style={styles.container}>
       <Tab.Navigator
         screenOptions={{
           headerShown: false,
+          tabBarShowLabel: false,
+          tabBarHideOnKeyboard: true,
           tabBarStyle: [
             styles.tabBar,
             {
-              height: 60 + bottomInset,
+              height: 52 + bottomInset,
               paddingBottom: bottomInset,
             },
           ],
-          tabBarActiveTintColor: AppTheme.primary,
-          tabBarInactiveTintColor: '#8E8E93',
-          tabBarLabelStyle: styles.tabBarLabel,
-          tabBarItemStyle: styles.tabBarItem,
+          tabBarActiveTintColor: '#FFFFFF',
+          tabBarInactiveTintColor: '#A1A7B1',
         }}
       >
         <Tab.Screen
           name="HomeTab"
-          component={HomeScreen}
-          initialParams={{ initialTypeId, initialLang }}
           options={{
-            tabBarLabel: 'Home',
-            tabBarIcon: ({ color, size }) => <Home size={22} color={color} />,
+            tabBarAccessibilityLabel: 'Home',
+            tabBarIcon: homeIcon,
           }}
-        />
+        >
+          {() => <HomeScreen initialTypeId={initialTypeId} initialLang={initialLang} />}
+        </Tab.Screen>
 
         <Tab.Screen
           name="SearchTab"
           component={ExploreScreen}
           options={{
-            tabBarLabel: 'Search',
-            tabBarIcon: ({ color, size }) => <Search size={22} color={color} />,
+            tabBarAccessibilityLabel: 'Search',
+            tabBarIcon: searchIcon,
           }}
         />
 
@@ -68,17 +83,23 @@ export const MainScreen: React.FC<MainScreenProps> = ({ route }) => {
           name="NewHotTab"
           component={NewHotScreen}
           options={{
-            tabBarLabel: 'New & Hot',
-            tabBarIcon: ({ color, size }) => <Flame size={22} color={color} />,
+            tabBarAccessibilityLabel: 'New & Hot',
+            tabBarIcon: hotIcon,
           }}
+        />
+
+        <Tab.Screen
+          name="WishlistTab"
+          component={WishlistScreen}
+          options={{ tabBarAccessibilityLabel: 'Wishlist', tabBarIcon: wishlistIcon }}
         />
 
         <Tab.Screen
           name="ProfileTab"
           component={ProfileScreen}
           options={{
-            tabBarLabel: 'My Space',
-            tabBarIcon: ({ color, size }) => <UserIcon size={22} color={color} />,
+            tabBarAccessibilityLabel: 'My Space',
+            tabBarIcon: profileIcon,
           }}
         />
       </Tab.Navigator>
@@ -94,22 +115,21 @@ const styles = StyleSheet.create({
     backgroundColor: AppTheme.background,
   },
   tabBar: {
-    backgroundColor: AppTheme.card,
+    backgroundColor: AppTheme.background,
     borderTopWidth: 1,
     borderTopColor: 'rgba(255, 255, 255, 0.08)',
-    paddingTop: 8,
-    elevation: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
+    paddingTop: 4,
   },
-  tabBarItem: {
-    paddingVertical: 2,
+  icon: {
+    width: 44,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 12,
   },
-  tabBarLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    marginTop: 2,
+  activeIcon: {
+    backgroundColor: 'rgba(229, 9, 20, 0.24)',
+    borderBottomWidth: 2,
+    borderBottomColor: AppTheme.primary,
   },
 });

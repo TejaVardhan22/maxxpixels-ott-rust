@@ -167,11 +167,6 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
   useEffect(() => {
     if (portalMode === 'kannada') {
       dispatch(fetchLanguageContentThunk('kannada'));
-    } else if (portalMode === 'all_indian') {
-      dispatch(fetchLanguageContentThunk('telugu'));
-      dispatch(fetchLanguageContentThunk('tamil'));
-      dispatch(fetchLanguageContentThunk('hindi'));
-      dispatch(fetchLanguageContentThunk('malayalam'));
     }
   }, [portalMode, dispatch]);
 
@@ -203,10 +198,18 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
 
   const setSelectedIndianLanguage = useCallback(
     (lang: string) => {
-      dispatch(setSelectedIndianLanguageAction(lang));
+      const pill = indianLanguagePills.find((item) => item.langKey === lang || item.label.toLowerCase() === lang);
+      dispatch(setSelectedIndianLanguageAction(pill?.langKey ?? lang));
     },
-    [dispatch]
+    [dispatch, indianLanguagePills]
   );
+
+  useEffect(() => {
+    if (portalMode !== 'all_indian' || selectedIndianLanguage === 'all' || languages.length === 0) return;
+    const active = indianLanguagePills.find((item) => item.langKey === selectedIndianLanguage || item.label.toLowerCase() === selectedIndianLanguage);
+    const key = active?.langKey ?? 'all';
+    if (key !== selectedIndianLanguage) dispatch(setSelectedIndianLanguageAction(key));
+  }, [dispatch, indianLanguagePills, languages.length, portalMode, selectedIndianLanguage]);
 
   const fetchLanguageContent = useCallback(
     (langName: string) => {
@@ -219,12 +222,10 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
     (pill: PortalPill) => {
       if (pill.kind === 'all') {
         dispatch(setSelectedTypeIdAction(MAIN_TYPE_IDS.ALL));
-        dispatch(setSelectedIndianLanguageAction('all'));
       } else if (pill.kind === 'language') {
         const langKey = (pill.langKey || String(pill.id).replace('lang_', '')).toLowerCase().trim();
         dispatch(setSelectedIndianLanguageAction(langKey));
-        dispatch(setSelectedTypeIdAction(MAIN_TYPE_IDS.ALL));
-        dispatch(fetchLanguageContentThunk(langKey));
+        if (langKey !== 'all') dispatch(fetchLanguageContentThunk(langKey));
       } else if (pill.kind === 'main_type') {
         const tId = pill.mainTypeId ?? MAIN_TYPE_IDS.ALL;
         dispatch(setSelectedTypeIdAction(tId));
@@ -241,10 +242,6 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
       dispatch(fetchLanguageContentThunk({ language: 'kannada', force: true }));
     } else if (selectedIndianLanguage !== 'all') {
       dispatch(fetchLanguageContentThunk({ language: selectedIndianLanguage, force: true }));
-    } else {
-      for (const language of ['telugu', 'tamil', 'hindi', 'malayalam']) {
-        dispatch(fetchLanguageContentThunk({ language, force: true }));
-      }
     }
   }, [portalMode, selectedIndianLanguage, dispatch]);
 
@@ -262,11 +259,7 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
 
   // Active pill ID helper
   const activePillId =
-    selectedTypeId !== MAIN_TYPE_IDS.ALL
-      ? `type_${selectedTypeId}`
-      : portalMode === 'all_indian' && selectedIndianLanguage !== 'all'
-      ? `lang_${selectedIndianLanguage}`
-      : 'all';
+    selectedTypeId !== MAIN_TYPE_IDS.ALL ? `type_${selectedTypeId}` : 'all';
 
   return {
     portalMode,

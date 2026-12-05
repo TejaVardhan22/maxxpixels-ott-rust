@@ -7,7 +7,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation, useFocusEffect } from '@react-navigation/native';
+import { useNavigation, useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { AppTheme } from '../../core/theme';
 import { FilterPillBar } from '../../components/FilterPillBar';
 import { OttTopBar } from '../../components/OttTopBar';
@@ -45,6 +45,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const initialLang = propLang ?? route?.params?.initialLang ?? route?.params?.lang;
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
+  const isFocused = useIsFocused();
 
   const {
     portalMode,
@@ -55,6 +56,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     selectedIndianLanguage,
     setSelectedIndianLanguage,
     portalPills,
+    indianLanguagePills,
     activePillId,
     handlePillSelect,
     heroBanners,
@@ -119,16 +121,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     }
 
     // All Indian Languages Portal
-    const langName =
-      selectedIndianLanguage !== 'all'
-        ? selectedIndianLanguage.charAt(0).toUpperCase() + selectedIndianLanguage.slice(1)
-        : '';
+    const langName = selectedIndianLanguage === 'all' ? '' :
+      indianLanguagePills.find((pill) => pill.langKey === selectedIndianLanguage)?.label || selectedIndianLanguage;
 
     if (selectedTypeId === MAIN_TYPE_IDS.ALL) {
       return langName ? `${langName} Entertainment` : 'All Indian Cinema & Shows';
     }
     return langName ? `${langName} ${typeName}` : `Indian ${typeName}`;
-  }, [portalMode, selectedTypeId, selectedIndianLanguage, activeHomeType.label]);
+  }, [portalMode, selectedTypeId, selectedIndianLanguage, activeHomeType.label, indianLanguagePills]);
 
   return (
     <View style={styles.container}>
@@ -158,7 +158,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           />
         }
       >
-        {/* 1. PRIMARY FILTER PILL BAR (In All-Indian: For You -> Languages -> Main Types; in Kannada: pure Kannada) */}
         <FilterPillBar<PortalPill>
           items={portalPills}
           selectedId={activePillId}
@@ -167,6 +166,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           containerStyle={styles.topHubContainer}
           isItemSelected={(item, selId) => String(item.id) === String(selId)}
         />
+        {portalMode === 'all_indian' && (
+          <FilterPillBar<PortalPill>
+            items={indianLanguagePills}
+            selectedId={`lang_${selectedIndianLanguage}`}
+            onSelect={handlePillSelect}
+            size="small"
+            variant="subFilter"
+          />
+        )}
 
         {/* 2. HEADING & UPGRADE ROW */}
         <FeaturedHeadingRow
@@ -181,6 +189,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           onWatchlistToggle={toggleWatchlist}
           onItemPress={(item) => navigation.navigate('Details', { movie: item })}
           loading={loading}
+          autoPlayIntervalMs={isFocused ? 5000 : 0}
         />
 
         {/* Top AdMob Banner below Hero Carousel */}
@@ -261,7 +270,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             onTypeSelect={(typeId) => setSelectedTypeId(typeId)}
             onLanguageSelect={(langKey) => {
               setSelectedIndianLanguage(langKey);
-              setSelectedTypeId(MAIN_TYPE_IDS.ALL);
               fetchLanguageContent(langKey);
             }}
           />

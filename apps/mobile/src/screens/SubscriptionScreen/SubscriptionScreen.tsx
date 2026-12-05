@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  ScrollView,
+  FlatList,
   StyleSheet,
   Text,
   TextInput,
@@ -14,7 +14,7 @@ import { useNavigation } from '@react-navigation/native';
 import { ArrowLeft, CheckCircle2, Crown, RefreshCw, ShieldCheck, Tag, X } from 'lucide-react-native';
 import { AppTheme } from '../../core/theme';
 import { PaymentService } from '../../services/paymentService';
-import { SubscriptionPlan, parseSubscriptionPlan, formatBillingCycle } from '../../types';
+import { SubscriptionPlan, formatBillingCycle } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { AuthService } from '../../services/authService';
 import { Toast } from '../../components/Toast';
@@ -61,23 +61,26 @@ export const SubscriptionScreen: React.FC = () => {
   const [couponMessage, setCouponMessage] = useState('');
   const [couponLoading, setCouponLoading] = useState(false);
 
-  const fetchPackages = async () => {
+  const planRequestId = useRef(0);
+  const fetchPackages = useCallback(async () => {
+    const requestId = ++planRequestId.current;
     setLoading(true);
     setLoadError('');
     try {
-      if (isLoggedIn) {
+      if (isLoggedIn && user?.id) {
         const [fetched, subscription, usedPlanIds] = await Promise.all([
           PaymentService.getPlans(),
           PaymentService.getCurrentSubscription(),
           PaymentService.getUsedPlanIds(),
         ]);
+        if (requestId !== planRequestId.current) return;
         const active = Number(subscription?.is_buy) === 1;
         setCurrentPlanId(active ? String(subscription.package_id) : null);
         if (active) {
-          await setSubscribedPlan(
+          void setSubscribedPlan(
             subscription.package_name || (subscription as any).plan_name || 'VIP',
             subscription.expire_date || (subscription as any).expiry_date
-          );
+          ).catch(() => {});
         }
         const visiblePlans = fetched.filter((p) => {
           if (!p.singleUseOnly) return true;
@@ -88,21 +91,24 @@ export const SubscriptionScreen: React.FC = () => {
         setPlans(visiblePlans);
       } else {
         const fetched = await PaymentService.getPlans();
+        if (requestId !== planRequestId.current) return;
         setPlans(fetched);
         setCurrentPlanId(null);
       }
     } catch (e) {
+      if (requestId !== planRequestId.current) return;
       console.warn('SubscriptionScreen fetchPackages error:', e);
       setPlans([]);
       setLoadError(formatFriendlyErrorMessage(e, 'Unable to load subscription plans at the moment. Please try again shortly.'));
     } finally {
-      setLoading(false);
+      if (requestId === planRequestId.current) setLoading(false);
     }
-  };
+  }, [isLoggedIn, setSubscribedPlan, user?.id]);
 
   useEffect(() => {
-    fetchPackages();
-  }, [isLoggedIn]);
+    void fetchPackages();
+    return () => { planRequestId.current++; };
+  }, [fetchPackages]);
 
   const handleApplyCoupon = async () => {
     const code = couponCode.trim().toUpperCase();
@@ -132,7 +138,7 @@ export const SubscriptionScreen: React.FC = () => {
     }
   };
 
-  const handleSubscribe = async (plan: SubscriptionPlan) => {
+  const handleSubscribe = useCallback(async (plan: SubscriptionPlan) => {
     if (purchasingPlanId) return;
     if (!isLoggedIn) {
       navigation.navigate('Login');
@@ -314,7 +320,17 @@ export const SubscriptionScreen: React.FC = () => {
     } finally {
       setPurchasingPlanId(null);
     }
-  };
+  }, [appliedCoupon, isLoggedIn, navigation, purchasingPlanId, setSubscribedPlan, user]);
+
+  const renderPlan = useCallback(({ item }: { item: SubscriptionPlan }) => (
+    <PlanCard
+      plan={item}
+      isCurrent={currentPlanId === item.id}
+      isPurchasing={purchasingPlanId === item.id}
+      discount={appliedCoupon ? Number(appliedDiscounts[item.id] || 0) : 0}
+      onSubscribe={handleSubscribe}
+    />
+  ), [appliedCoupon, appliedDiscounts, currentPlanId, handleSubscribe, purchasingPlanId]);
 
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
@@ -330,157 +346,167 @@ export const SubscriptionScreen: React.FC = () => {
         <Text style={styles.headerTitle}>Choose Your Plan</Text>
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
+      <FlatList
+        data={loading ? [] : plans}
+        renderItem={renderPlan}
+        keyExtractor={(plan) => plan.id}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 24 }]}
         showsVerticalScrollIndicator={false}
-      >
-        <Text style={styles.heroHeading}>Unlock Premium Content</Text>
-        <Text style={styles.heroSub}>
-          Upgrade your plan to enjoy movies and shows in high definition without limits.
-        </Text>
+        keyboardShouldPersistTaps="handled"
+        initialNumToRender={3}
+        maxToRenderPerBatch={3}
+        windowSize={5}
+        ItemSeparatorComponent={PlanSeparator}
+        ListHeaderComponent={
+          <>
+            <Text style={styles.heroHeading}>Unlock Premium Content</Text>
+            <Text style={styles.heroSub}>
+              Upgrade your plan to enjoy movies and shows in high definition without limits.
+            </Text>
 
-        <View style={styles.couponCard}>
-          <View style={styles.couponTitleRow}>
-            <Tag size={16} color={AppTheme.primary} />
-            <Text style={styles.couponTitle}>Have a coupon?</Text>
-          </View>
-          {appliedCoupon ? (
-            <View style={styles.appliedCouponRow}>
-              <Text style={styles.appliedCouponText}>{appliedCoupon}</Text>
-              <TouchableOpacity onPress={() => { setAppliedCoupon(''); setAppliedDiscounts({}); setCouponMessage(''); }}>
-                <X size={18} color="#94A3B8" />
-              </TouchableOpacity>
-            </View>
-          ) : (
-            <View style={styles.couponInputRow}>
-              <TextInput
-                value={couponCode}
-                onChangeText={(value) => { setCouponCode(value.toUpperCase()); setCouponMessage(''); }}
-                placeholder="COUPON CODE"
-                placeholderTextColor="#64748B"
-                autoCapitalize="characters"
-                style={styles.couponInput}
-              />
-              <TouchableOpacity
-                onPress={handleApplyCoupon}
-                disabled={!couponCode.trim() || couponLoading}
-                style={[styles.applyCouponButton, (!couponCode.trim() || couponLoading) && styles.disabledButton]}
-              >
-                {couponLoading ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text style={styles.applyCouponText}>Apply</Text>}
-              </TouchableOpacity>
-            </View>
-          )}
-          {!!couponMessage && <Text style={styles.couponMessage}>{couponMessage}</Text>}
-        </View>
-
-        {!!loadError && <View style={{ padding: 16 }}><Text style={{ color: '#FF7070' }}>{loadError}</Text><TouchableOpacity onPress={fetchPackages}><Text style={{ color: '#FFFFFF', paddingVertical: 12 }}>Retry</Text></TouchableOpacity></View>}
-        {loading ? (
-          <View style={styles.centerLoading}>
-            <ActivityIndicator size="large" color={AppTheme.primary} />
-          </View>
-        ) : (
-          <View style={styles.plansContainer}>
-            {plans.length === 0 && <Text style={{ color: '#CBD5E1', padding: 16 }}>Subscription plans are currently unavailable. Please try again later.</Text>}
-            {plans.map((plan) => {
-              const isCurrent = currentPlanId === plan.id;
-              const isPurchasing = purchasingPlanId === plan.id;
-              const priceInRupees = (Number(plan.priceInPaise) || 0) / 100;
-              const planDiscount = appliedCoupon ? Number(appliedDiscounts[String(plan.id)] || 0) : 0;
-              const finalPrice = planDiscount > 0 ? Math.max(0, priceInRupees - planDiscount) : priceInRupees;
-
-              return (
-                <View
-                  key={plan.id}
-                  style={[
-                    styles.planCard,
-                    isCurrent && styles.activePlanCard,
-                  ]}
-                >
-                  <View style={styles.cardHeader}>
-                    <View>
-                      <Text style={styles.planTitle}>{plan.name}</Text>
-                      {planDiscount > 0 ? (
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                          <Text style={[styles.planPrice, { color: AppTheme.primary, fontWeight: '900' }]}>
-                            ₹{Number.isFinite(finalPrice) ? finalPrice.toFixed(0) : '0'}
-                          </Text>
-                          <Text style={{ color: '#94A3B8', textDecorationLine: 'line-through', fontSize: 13 }}>
-                            ₹{priceInRupees}
-                          </Text>
-                          <Text style={{ color: '#94A3B8', fontSize: 11 }}>
-                            / {formatBillingCycle(plan.billingCycle)}
-                          </Text>
-                        </View>
-                      ) : (
-                        <Text style={styles.planPrice}>
-                          ₹{priceInRupees} / {formatBillingCycle(plan.billingCycle)}
-                        </Text>
-                      )}
-                    </View>
-                    {isCurrent && (
-                      <View style={styles.activeTag}>
-                        <Crown size={12} color={AppTheme.success} />
-                        <Text style={styles.activeTagText}>Active Plan</Text>
-                      </View>
-                    )}
-                  </View>
-
-                  {typeof plan.description === 'string' &&
-                  plan.description.trim() &&
-                  !/updated\s+from\s+admin\s+portal/i.test(plan.description) ? (
-                    <View style={styles.featureList}>
-                      {plan.description
-                        .split('•')
-                        .map((feat) => String(feat || '').trim())
-                        .filter((feat) => feat && !/updated\s+from\s+admin\s+portal/i.test(feat))
-                        .map((feat, idx) => (
-                          <View key={idx} style={styles.featureRow}>
-                            <CheckCircle2 size={16} color={AppTheme.primary} />
-                            <Text style={styles.featureText}>{feat}</Text>
-                          </View>
-                        ))}
-                    </View>
-                  ) : null}
-
-                  <TouchableOpacity
-                    activeOpacity={0.85}
-                    onPress={() => handleSubscribe(plan)}
-                    disabled={isCurrent || isPurchasing}
-                    style={[
-                      styles.subscribeButton,
-                      isCurrent && styles.activeSubBtn,
-                    ]}
-                  >
-                    {isPurchasing ? (
-                      <ActivityIndicator size="small" color="#FFFFFF" />
-                    ) : (
-                      <Text
-                        style={[
-                          styles.subscribeBtnText,
-                          isCurrent && styles.activeSubBtnText,
-                        ]}
-                      >
-                        {isCurrent ? 'Current Active Plan' : `Subscribe ₹${finalPrice.toFixed(0)}`}
-                      </Text>
-                    )}
+            <View style={styles.couponCard}>
+              <View style={styles.couponTitleRow}>
+                <Tag size={16} color={AppTheme.primary} />
+                <Text style={styles.couponTitle}>Have a coupon?</Text>
+              </View>
+              {appliedCoupon ? (
+                <View style={styles.appliedCouponRow}>
+                  <Text style={styles.appliedCouponText}>{appliedCoupon}</Text>
+                  <TouchableOpacity onPress={() => { setAppliedCoupon(''); setAppliedDiscounts({}); setCouponMessage(''); }}>
+                    <X size={18} color="#94A3B8" />
                   </TouchableOpacity>
                 </View>
-              );
-            })}
-          </View>
-        )}
+              ) : (
+                <View style={styles.couponInputRow}>
+                  <TextInput
+                    value={couponCode}
+                    onChangeText={(value) => { setCouponCode(value.toUpperCase()); setCouponMessage(''); }}
+                    placeholder="COUPON CODE"
+                    placeholderTextColor="#64748B"
+                    autoCapitalize="characters"
+                    style={styles.couponInput}
+                  />
+                  <TouchableOpacity
+                    onPress={handleApplyCoupon}
+                    disabled={!couponCode.trim() || couponLoading}
+                    style={[styles.applyCouponButton, (!couponCode.trim() || couponLoading) && styles.disabledButton]}
+                  >
+                    {couponLoading ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text style={styles.applyCouponText}>Apply</Text>}
+                  </TouchableOpacity>
+                </View>
+              )}
+              {!!couponMessage && <Text style={styles.couponMessage}>{couponMessage}</Text>}
+            </View>
 
-        {/* Security badge */}
-        <View style={styles.securityRow}>
-          <ShieldCheck size={16} color="#64748B" />
-          <Text style={styles.securityText}>Secured by Razorpay • Cancel anytime</Text>
-        </View>
-      </ScrollView>
+            {!!loadError && <View style={{ padding: 16 }}><Text style={{ color: '#FF7070' }}>{loadError}</Text><TouchableOpacity onPress={fetchPackages}><Text style={{ color: '#FFFFFF', paddingVertical: 12 }}>Retry</Text></TouchableOpacity></View>}
+          </>
+        }
+        ListEmptyComponent={loading ? (
+          <View style={styles.centerLoading}><ActivityIndicator size="large" color={AppTheme.primary} /></View>
+        ) : !loadError ? (
+          <Text style={styles.emptyPlans}>Subscription plans are currently unavailable.</Text>
+        ) : undefined}
+        ListFooterComponent={
+          <View style={styles.securityRow}>
+            <ShieldCheck size={16} color="#64748B" />
+            <Text style={styles.securityText}>Secured by Razorpay • Cancel anytime</Text>
+          </View>
+        }
+      />
     </View>
   );
 };
 
 export default SubscriptionScreen;
+
+const PlanSeparator = () => <View style={styles.planSpacing} />;
+
+const PlanCard = React.memo(({ plan, isCurrent, isPurchasing, discount: planDiscount, onSubscribe }: {
+  plan: SubscriptionPlan;
+  isCurrent: boolean;
+  isPurchasing: boolean;
+  discount: number;
+  onSubscribe: (plan: SubscriptionPlan) => void;
+}) => {
+  const priceInRupees = (Number(plan.priceInPaise) || 0) / 100;
+  const finalPrice = Math.max(0, priceInRupees - planDiscount);
+  const features = useMemo(() => {
+    const description = plan.description;
+    if (typeof description !== 'string' || /updated\s+from\s+admin\s+portal/i.test(description)) return [];
+    return description.split('•').map((feature) => feature.trim()).filter(Boolean);
+  }, [plan.description]);
+  return (
+    <View
+      style={[
+        styles.planCard,
+        isCurrent && styles.activePlanCard,
+      ]}
+    >
+      <View style={styles.cardHeader}>
+        <View>
+          <Text style={styles.planTitle}>{plan.name}</Text>
+          {planDiscount > 0 ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text style={[styles.planPrice, { color: AppTheme.primary, fontWeight: '900' }]}>
+                ₹{Number.isFinite(finalPrice) ? finalPrice.toFixed(0) : '0'}
+              </Text>
+              <Text style={{ color: '#94A3B8', textDecorationLine: 'line-through', fontSize: 13 }}>
+                ₹{priceInRupees}
+              </Text>
+              <Text style={{ color: '#94A3B8', fontSize: 11 }}>
+                / {formatBillingCycle(plan.billingCycle)}
+              </Text>
+            </View>
+          ) : (
+            <Text style={styles.planPrice}>
+              ₹{priceInRupees} / {formatBillingCycle(plan.billingCycle)}
+            </Text>
+          )}
+        </View>
+        {isCurrent && (
+          <View style={styles.activeTag}>
+            <Crown size={12} color={AppTheme.success} />
+            <Text style={styles.activeTagText}>Active Plan</Text>
+          </View>
+        )}
+      </View>
+
+      {features.length > 0 && (
+        <View style={styles.featureList}>
+          {features.map((feature, index) => (
+            <View key={index} style={styles.featureRow}>
+              <CheckCircle2 size={16} color={AppTheme.primary} />
+              <Text style={styles.featureText}>{feature}</Text>
+            </View>
+          ))}
+        </View>
+      )}
+
+      <TouchableOpacity
+        activeOpacity={0.85}
+        onPress={() => onSubscribe(plan)}
+        disabled={isCurrent || isPurchasing}
+        style={[
+          styles.subscribeButton,
+          isCurrent && styles.activeSubBtn,
+        ]}
+      >
+        {isPurchasing ? (
+          <ActivityIndicator size="small" color="#FFFFFF" />
+        ) : (
+          <Text
+            style={[
+              styles.subscribeBtnText,
+              isCurrent && styles.activeSubBtnText,
+            ]}
+          >
+            {isCurrent ? 'Current Active Plan' : `Subscribe ₹${finalPrice.toFixed(0)}`}
+          </Text>
+        )}
+      </TouchableOpacity>
+    </View>
+  );
+});
 
 const styles = StyleSheet.create({
   container: {
@@ -552,9 +578,8 @@ const styles = StyleSheet.create({
     paddingVertical: 60,
     alignItems: 'center',
   },
-  plansContainer: {
-    gap: 16,
-  },
+  planSpacing: { height: 16 },
+  emptyPlans: { color: '#CBD5E1', padding: 16 },
   planCard: {
     backgroundColor: AppTheme.card,
     borderRadius: 18,

@@ -1,10 +1,11 @@
 import { MAIN_TYPE_IDS } from '../../constants/catalogConstants';
 import { ApiClient } from '../../services/apiClient';
 import { CatalogService } from '../../services/catalogService';
+import { EngagementService } from '../../services/engagementService';
 import { CatalogItem, HomeBanner } from '../../types';
 import type { RootState } from '../index';
 import type { CatalogState } from '../slices/catalogSlice';
-import { selectFilteredAllItems, selectHeroBanners, selectHomeRails, selectPortalPills } from './catalogSelectors';
+import { selectFilteredAllItems, selectHeroBanners, selectHomeRails, selectIndianLanguagePills, selectPortalPills } from './catalogSelectors';
 
 jest.mock('../../services/authService', () => ({ AuthService: {} }));
 
@@ -108,6 +109,46 @@ test('loads ordered backend types and usable mobile banners from the catalog API
     expect(result.banners).toHaveLength(1);
     expect(result.banners[0]).toMatchObject({ id: 11, slug: 'film-11', contentTypeId: 3, landscape: 'https://media.example.com/phone.jpg' });
     expect(read).toHaveBeenCalledWith('cms/banners', { queryParams: { language: 'kannada', platform: 'MOBILE' } });
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test('uses active backend languages for pills and groups filtered All Indian rails by actual language', () => {
+  const telugu = { ...movie, id: 21, originalLanguageCode: 'te', languageId: 11, description: 'Available with Hindi subtitles' };
+  const urdu = { ...movie, id: 22, originalLanguageCode: 'ur' };
+  const state = makeState({
+    portalMode: 'all_indian',
+    selectedTypeId: MAIN_TYPE_IDS.MOVIES,
+    latest: [telugu, urdu, movie],
+    languages: [
+      { id: 6, code: 'kn', name: 'Kannada', isActive: true },
+      { id: 4, code: 'hi', name: 'Hindi', isActive: true },
+      { id: 11, code: 'te', name: 'Telugu', isActive: true },
+      { id: 12, code: 'ml', name: 'Malayalam', isActive: false },
+      { id: 13, code: 'ur', name: 'Urdu', isActive: true },
+    ],
+  });
+  expect(selectIndianLanguagePills(state).map((pill) => pill.label)).toEqual(['All Indian', 'Hindi', 'Telugu', 'Urdu']);
+  expect(selectPortalPills(state).map((pill) => pill.label)).toContain('Short Films');
+  expect(selectHomeRails(state, false).map((rail) => [rail.title, rail.items.map((item) => item.id)])).toEqual([
+    ['Telugu Films', [21]], ['Urdu Films', [22]],
+  ]);
+  const teluguView = makeState({ ...state.catalog, selectedIndianLanguage: 'te' });
+  expect(selectFilteredAllItems(teluguView).map((item) => item.id)).toEqual([21]);
+});
+
+test('reads wishlist titles using their content IDs and keeps errors distinct from an empty list', async () => {
+  const read = jest.spyOn(ApiClient, 'getApi').mockResolvedValue({ watchlist: [
+    { id: 101, content_id: 21, title: 'Saved film' },
+    { id: 102, contentId: 21, title: 'Duplicate row' },
+  ] });
+  try {
+    const items = await EngagementService.getSavedTitles();
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ id: 21, name: 'Saved film' });
+    read.mockRejectedValueOnce(new Error('Network unavailable'));
+    await expect(EngagementService.getSavedTitles()).rejects.toThrow('Network unavailable');
   } finally {
     read.mockRestore();
   }

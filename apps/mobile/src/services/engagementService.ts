@@ -1,5 +1,6 @@
 import { ApiClient } from './apiClient';
 import { AuthService } from './authService';
+import { CatalogItem, parseCatalogItem } from '../types';
 
 export class EngagementService {
   public static async addWatchlist(contentId: number | string, _videoType?: number): Promise<boolean> {
@@ -33,14 +34,33 @@ export class EngagementService {
 
   public static async getWatchlist(profileId?: number): Promise<any[]> {
     try {
-      const result = await ApiClient.getApi('watchlist', {
-        queryParams: { profileId },
-        userToken: AuthService.authToken || undefined,
-      });
-      return Array.isArray(result) ? result : [];
+      return await this.readWatchlist(profileId);
     } catch {
       return [];
     }
+  }
+
+  public static async getSavedTitles(): Promise<CatalogItem[]> {
+    const rows = await this.readWatchlist();
+    const saved = new Map<string, CatalogItem>();
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const item = parseCatalogItem({ ...row, id: row.contentId ?? row.content_id ?? row.id });
+      if (item.id && item.name && !saved.has(String(item.id))) saved.set(String(item.id), item);
+    }
+    return Array.from(saved.values());
+  }
+
+  private static async readWatchlist(profileId?: number): Promise<any[]> {
+    const result = await ApiClient.getApi('watchlist', {
+      queryParams: { profileId },
+      userToken: AuthService.authToken || undefined,
+    });
+    if (Array.isArray(result)) return result;
+    for (const key of ['data', 'result', 'watchlist', 'items']) {
+      if (Array.isArray(result?.[key])) return result[key];
+    }
+    return [];
   }
 
   public static async addContinueWatching(

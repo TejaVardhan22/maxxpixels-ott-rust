@@ -335,14 +335,14 @@ export class CatalogService {
   public static async getLanguages(): Promise<CatalogLanguage[]> {
     try {
       const result = await ApiClient.getApi('languages');
-      if (Array.isArray(result) && result.length > 0) {
-        return result.map((l: any) => ({
-          id: l.id || l.code || 0,
-          name: l.name || l.code || '',
-          code: l.code || '',
-          image: l.iconUrl || l.imageUrl || l.image || '',
-        }));
-      }
+      const rows: any[] = Array.isArray(result?.languages) ? result.languages : this.unwrapContentList(result);
+      return rows.filter((row) => row?.name || row?.code).map((row) => ({
+        id: Number(row.id) || 0,
+        name: String(row.name || row.code).trim(),
+        code: String(row.code || '').trim().toLowerCase(),
+        image: row.iconUrl || row.icon_url || row.imageUrl || row.image_url || row.image || '',
+        isActive: row.isActive !== false && row.is_active !== false && row.isActive !== 0 && row.is_active !== 0,
+      }));
     } catch {}
     return [];
   }

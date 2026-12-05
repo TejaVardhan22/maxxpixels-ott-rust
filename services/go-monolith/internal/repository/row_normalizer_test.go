@@ -80,9 +80,11 @@ func TestLanguageWhere(t *testing.T) {
 		t.Fatalf("non-kannada where = (%q, %#v)", w, args)
 	}
 
-	w, args = LanguageWhere("hindi")
-	if !strings.Contains(w, "IN (?,?)") || !reflect.DeepEqual(args, []interface{}{"hindi", "hi"}) {
-		t.Fatalf("hindi where = (%q, %#v)", w, args)
+	for _, key := range []string{"hindi", "hi"} {
+		w, args = LanguageWhere(key)
+		if !strings.Contains(w, "IN (?,?)") || !reflect.DeepEqual(args, []interface{}{"hindi", "hi"}) {
+			t.Fatalf("%s where = (%q, %#v)", key, w, args)
+		}
 	}
 
 	w, args = LanguageWhere("all")
@@ -128,11 +130,11 @@ func TestNormalizeContentWriteBody(t *testing.T) {
 
 func TestNormalizePlanBody(t *testing.T) {
 	in := map[string]interface{}{
-		"name":          "Gold",
+		"name":           "Gold",
 		"autopayEnabled": true,
-		"active":        true,
-		"maxStreams":    4,
-		"maxResolution": "4K",
+		"active":         true,
+		"maxStreams":     4,
+		"maxResolution":  "4K",
 	}
 	got := NormalizePlanBody(in)
 

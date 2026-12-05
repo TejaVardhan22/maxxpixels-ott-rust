@@ -1,7 +1,7 @@
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
 import { CatalogService } from '../../services/catalogService';
 import { CatalogContentType, CatalogItem, CatalogLanguage, HomeBanner, HomeSection, HomeTypeId } from '../../types';
-import { MAIN_TYPE_IDS } from '../../constants/catalogConstants';
+import { BASE_INDIAN_LANGUAGES, MAIN_TYPE_IDS } from '../../constants/catalogConstants';
 
 export interface CatalogState {
   portalMode: 'kannada' | 'all_indian';
@@ -91,7 +91,8 @@ export const fetchLanguageContent = createAsyncThunk(
       const matched = languages.find(
         (l) => l.name.toLowerCase() === key || (l.code && l.code.toLowerCase() === key)
       );
-      const queryParam = matched ? (matched.code || matched.name || matched.id) : key;
+      const standard = BASE_INDIAN_LANGUAGES.find((language) => language.code === key || language.code === matched?.code);
+      const queryParam = standard?.name || matched?.code || matched?.name || key;
       const items = await CatalogService.getContentByLanguage(queryParam);
       return { key, items: Array.isArray(items) ? items : [] };
     } catch (e: any) {

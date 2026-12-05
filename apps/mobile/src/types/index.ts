@@ -434,6 +434,7 @@ export interface CatalogLanguage {
   name: string;
   code?: string;
   image?: string;
+  isActive?: boolean;
 }
 
 export interface HomeSection {

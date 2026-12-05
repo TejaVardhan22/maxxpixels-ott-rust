@@ -471,6 +471,11 @@ func LanguageWhere(lang string) (string, []interface{}) {
 		if vals, ok := alias[l]; ok {
 			return matchAny(vals)
 		}
+		for _, vals := range alias {
+			if l == vals[1] {
+				return matchAny(vals)
+			}
+		}
 		return "LOWER(COALESCE(original_language_code,'')) = ?", []interface{}{l}
 	}
 }

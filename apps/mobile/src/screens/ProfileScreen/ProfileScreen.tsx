@@ -28,6 +28,7 @@ import {
   DownloadCloud,
   Camera,
   AlertCircle,
+  Bookmark,
 } from 'lucide-react-native';
 import { AppTheme } from '../../core/theme';
 import { AppConfig } from '../../core/config';
@@ -43,24 +44,17 @@ export const ProfileScreen: React.FC = () => {
 
   useFocusEffect(
     React.useCallback(() => {
-      let isMounted = true;
-      if (isLoggedIn) {
-        syncSubscription()
-          .then(() => {
-            if (isMounted) refreshProfile().catch(() => {});
-          })
-          .catch(() => {});
-      }
-      return () => {
-        isMounted = false;
-      };
-    }, [isLoggedIn, syncSubscription, refreshProfile])
+      if (!isLoggedIn) return;
+      const frame = requestAnimationFrame(() => { void syncSubscription().catch(() => {}); });
+      return () => cancelAnimationFrame(frame);
+    }, [isLoggedIn, syncSubscription])
   );
 
   const onRefresh = async () => {
     setRefreshing(true);
     try {
-      await Promise.all([refreshProfile(), syncSubscription()]);
+      await syncSubscription();
+      await refreshProfile();
     } catch {}
     finally {
       setRefreshing(false);
@@ -156,7 +150,7 @@ export const ProfileScreen: React.FC = () => {
           >
             <View style={styles.avatarWrap}>
               {user?.image ? (
-                <Image source={{ uri: user.image }} style={styles.avatar} />
+                <Image source={{ uri: user.image }} style={styles.avatar} resizeMethod="resize" />
               ) : (
                 <View style={styles.avatarPlaceholder}>
                   <UserIcon size={32} color="#FFFFFF" />
@@ -214,6 +208,12 @@ export const ProfileScreen: React.FC = () => {
         {/* Section 1: Subscriptions & Content */}
         <Text style={styles.sectionHeading}>SUBSCRIPTION & PURCHASES</Text>
         <View style={styles.menuBox}>
+          <MenuItem
+            icon={<Bookmark size={20} color={AppTheme.primary} />}
+            title="Wishlist"
+            subtitle="Watch or remove your saved titles"
+            onPress={() => navigation.navigate('Wishlist')}
+          />
           <MenuItem
             icon={<Crown size={20} color={isVip ? '#FBBF24' : '#94A3B8'} />}
             title={isVip ? `Plan: ${planName}` : 'Subscription'}

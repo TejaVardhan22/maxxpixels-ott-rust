@@ -11,6 +11,7 @@ import HomeScreen from '../screens/HomeScreen/HomeScreen';
 import ExploreScreen from '../screens/ExploreScreen/ExploreScreen';
 import NewHotScreen from '../screens/NewHotScreen/NewHotScreen';
 import ProfileScreen from '../screens/ProfileScreen/ProfileScreen';
+import WishlistScreen from '../screens/WishlistScreen/WishlistScreen';
 import DetailsScreen from '../screens/DetailsScreen/DetailsScreen';
 import PlayerScreen from '../screens/PlayerScreen/PlayerScreen';
 import LoginScreen from '../screens/LoginScreen/LoginScreen';
@@ -51,6 +52,7 @@ export const RootNavigator: React.FC = () => {
       <Stack.Screen name="Explore" component={ExploreScreen} />
       <Stack.Screen name="NewHot" component={NewHotScreen} />
       <Stack.Screen name="Profile" component={ProfileScreen} />
+      <Stack.Screen name="Wishlist" component={WishlistScreen} />
       <Stack.Screen name="Details" component={DetailsScreen} />
       <Stack.Screen
         name="Player"

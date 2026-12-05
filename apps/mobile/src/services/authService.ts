@@ -185,10 +185,12 @@ class AuthServiceClass {
   }
 
   private async saveSession(user: User, accessToken?: string, refreshToken?: string): Promise<void> {
-    const version = ++this.sessionVersion;
     const sameAccount = this._user?.id === user.id;
     const nextAccess = accessToken ?? (sameAccount ? this._authToken : null);
     const nextRefresh = refreshToken ?? (sameAccount ? this._refreshToken : null);
+    const credentialsChanged = !sameAccount || nextAccess !== this._authToken || nextRefresh !== this._refreshToken;
+    if (!credentialsChanged && JSON.stringify(this._user) === JSON.stringify(user)) return;
+    const version = ++this.sessionVersion;
     await this.queueStorage(async () => {
       await this.writeCredentials(JSON.stringify({ user, authToken: nextAccess, refreshToken: nextRefresh }));
       await AsyncStorage.setItem(LAST_ACTIVE_KEY, new Date().toISOString());
@@ -197,8 +199,10 @@ class AuthServiceClass {
     this._user = user;
     this._authToken = nextAccess;
     this._refreshToken = nextRefresh;
-    registerCurrentDevice(nextAccess || undefined).catch(() => {});
-    setupPushNotifications(nextAccess || undefined).catch(() => {});
+    if (credentialsChanged) {
+      registerCurrentDevice(nextAccess || undefined).catch(() => {});
+      setupPushNotifications(nextAccess || undefined).catch(() => {});
+    }
     this.notify();
   }
 

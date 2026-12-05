@@ -8,6 +8,7 @@ export type RootStackParamList = {
   Explore: undefined;
   NewHot: undefined;
   Profile: undefined;
+  Wishlist: undefined;
   Details: { movie: CatalogItem };
   Player: {
     videoId: number | string;

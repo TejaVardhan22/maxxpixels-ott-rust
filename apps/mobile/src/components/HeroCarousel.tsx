@@ -47,7 +47,7 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
 
   // Auto-advance
   useEffect(() => {
-    if (items.length <= 1) return;
+    if (items.length <= 1 || autoPlayIntervalMs <= 0) return;
     const interval = setInterval(() => {
       setCurrentIndex((prev) => {
         const next = (prev + 1) % items.length;

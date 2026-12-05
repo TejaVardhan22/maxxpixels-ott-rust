@@ -1,5 +1,5 @@
 import { CatalogItem, CatalogLanguage } from '../types';
-import { MAIN_TYPE_IDS } from '../constants/catalogConstants';
+import { BASE_INDIAN_LANGUAGES, MAIN_TYPE_IDS } from '../constants/catalogConstants';
 
 /**
  * Determine the Main Type ID of any CatalogItem
@@ -154,11 +154,15 @@ const KANNADA_WORD_REGEX = /\b(kannada|kannad)\b/i;
 /**
  * Checks if a catalog item is strictly Kannada content (High-Performance O(1) fast-path)
  */
-export function isKannadaCatalogItem(item: CatalogItem): boolean {
+export function isKannadaCatalogItem(item: CatalogItem, languages: CatalogLanguage[] = []): boolean {
   if (!item) return false;
 
   const code = String(item.originalLanguageCode || (item as any).original_language_code || (item as any).language_code || '').toLowerCase().trim();
   if (['kn', 'kan', 'kannada'].includes(code)) return true;
+  const label = extractLanguageString(item);
+  const value = code || label;
+  const language = languages.find((entry) => value === entry.code || value === entry.name.toLowerCase());
+  if (language) return language.code === 'kn' || language.name.toLowerCase() === 'kannada';
   if (NON_KANNADA_CODES.has(code)) return false;
 
   // Use descriptive tags for older items without a recognized language code.
@@ -174,7 +178,7 @@ export function isKannadaCatalogItem(item: CatalogItem): boolean {
   }
 
   // 3. Language String check
-  const langStr = extractLanguageString(item);
+  const langStr = label;
   if (
     langStr.includes('telugu') || langStr.includes('tamil') ||
     langStr.includes('hindi') || langStr.includes('malayalam') ||
@@ -210,9 +214,8 @@ export function isKannadaCatalogItem(item: CatalogItem): boolean {
 /**
  * Checks if a catalog item is strictly Non-Kannada Indian content
  */
-export function isNonKannadaCatalogItem(item: CatalogItem): boolean {
-  if (!item) return false;
-  return !isKannadaCatalogItem(item);
+export function isNonKannadaCatalogItem(item: CatalogItem, languages: CatalogLanguage[] = []): boolean {
+  return Boolean(item) && !isKannadaCatalogItem(item, languages);
 }
 
 /**
@@ -223,42 +226,22 @@ export function matchesIndianSubLanguage(
   targetLang: string,
   languagesList: CatalogLanguage[] = []
 ): boolean {
-  if (!targetLang || targetLang === 'all' || targetLang === 'all_indian') {
-    return isNonKannadaCatalogItem(item);
+  if (!targetLang || ['all', 'all_indian', 'all-indian'].includes(targetLang)) {
+    return isNonKannadaCatalogItem(item, languagesList);
   }
   const target = targetLang.toLowerCase().trim();
   const itemLang = extractLanguageString(item);
   const itemCode = (item.originalLanguageCode || '').toLowerCase().trim();
   const itemLangId = Number(item.languageId || item.language_id || (item as any).language?.id || 0);
-  const title = String(item.name || (item as any).title || '').toLowerCase();
-  const desc = String(item.description || '').toLowerCase();
-  const text = `${title} ${desc}`;
-
-  // Word-boundary check for target language in title or description
-  const targetRegex = new RegExp(`\\b${target}\\b`, 'i');
-  if (targetRegex.test(text)) {
-    return true;
-  }
-
   const matchedLang = languagesList.find(
     (l) => l.name.toLowerCase() === target || (l.code && l.code.toLowerCase() === target)
   );
-  const targetLangId = matchedLang ? matchedLang.id : 0;
-  if (targetLangId > 0 && itemLangId === targetLangId) return true;
-
-  if (itemLang === target || itemLang.includes(target) || itemCode === target) return true;
-
-  if (target === 'telugu' && (itemCode === 'te' || itemLang === 'te' || itemLang.includes('telugu') || itemLangId === 8)) return true;
-  if (target === 'tamil' && (itemCode === 'ta' || itemLang === 'ta' || itemLang.includes('tamil') || itemLangId === 2 || itemLangId === 7)) return true;
-  if (target === 'hindi' && (itemCode === 'hi' || itemLang === 'hi' || itemLang.includes('hindi') || itemLangId === 3 || itemLangId === 4)) return true;
-  if (target === 'malayalam' && (itemCode === 'ml' || itemLang === 'ml' || itemLang.includes('malayalam') || itemLangId === 5)) return true;
-  if (target === 'bengali' && (itemCode === 'bn' || itemLang === 'bn' || itemLang.includes('bengali') || itemLangId === 9)) return true;
-  if (target === 'marathi' && (itemCode === 'mr' || itemLang === 'mr' || itemLang.includes('marathi') || itemLangId === 10)) return true;
-  if (target === 'punjabi' && (itemCode === 'pa' || itemLang === 'pa' || itemLang.includes('punjabi') || itemLangId === 11)) return true;
-  if (target === 'gujarati' && (itemCode === 'gu' || itemLang === 'gu' || itemLang.includes('gujarati') || itemLangId === 12)) return true;
-  if (target === 'odia' && (itemCode === 'or' || itemLang === 'or' || itemLang.includes('odia') || itemLangId === 13)) return true;
-  if (target === 'assamese' && (itemCode === 'as' || itemLang === 'as' || itemLang.includes('assamese'))) return true;
-  return false;
+  const fallback = BASE_INDIAN_LANGUAGES.find((language) => language.name.toLowerCase() === target || language.code === target);
+  const name = (matchedLang?.name || fallback?.name || target).toLowerCase();
+  const code = matchedLang?.code || fallback?.code || target;
+  if (itemCode) return itemCode === code || itemCode === name || itemCode === target;
+  if (itemLang) return itemLang === code || itemLang === name || itemLang === target;
+  return Boolean(matchedLang?.id && itemLangId === matchedLang.id);
 }
 
 /**
