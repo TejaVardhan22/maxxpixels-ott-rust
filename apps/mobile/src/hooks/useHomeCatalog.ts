@@ -196,14 +196,6 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
     [dispatch]
   );
 
-  const setSelectedIndianLanguage = useCallback(
-    (lang: string) => {
-      const pill = indianLanguagePills.find((item) => item.langKey === lang || item.label.toLowerCase() === lang);
-      dispatch(setSelectedIndianLanguageAction(pill?.langKey ?? lang));
-    },
-    [dispatch, indianLanguagePills]
-  );
-
   useEffect(() => {
     if (portalMode !== 'all_indian' || selectedIndianLanguage === 'all' || languages.length === 0) return;
     const active = indianLanguagePills.find((item) => item.langKey === selectedIndianLanguage || item.label.toLowerCase() === selectedIndianLanguage);
@@ -211,21 +203,10 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
     if (key !== selectedIndianLanguage) dispatch(setSelectedIndianLanguageAction(key));
   }, [dispatch, indianLanguagePills, languages.length, portalMode, selectedIndianLanguage]);
 
-  const fetchLanguageContent = useCallback(
-    (langName: string) => {
-      dispatch(fetchLanguageContentThunk(langName));
-    },
-    [dispatch]
-  );
-
   const handlePillSelect = useCallback(
     (pill: PortalPill) => {
       if (pill.kind === 'all') {
         dispatch(setSelectedTypeIdAction(MAIN_TYPE_IDS.ALL));
-      } else if (pill.kind === 'language') {
-        const langKey = (pill.langKey || String(pill.id).replace('lang_', '')).toLowerCase().trim();
-        dispatch(setSelectedIndianLanguageAction(langKey));
-        if (langKey !== 'all') dispatch(fetchLanguageContentThunk(langKey));
       } else if (pill.kind === 'main_type') {
         const tId = pill.mainTypeId ?? MAIN_TYPE_IDS.ALL;
         dispatch(setSelectedTypeIdAction(tId));
@@ -269,7 +250,6 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
     homeRails,
     setSelectedTypeId,
     selectedIndianLanguage,
-    setSelectedIndianLanguage,
     availableMainTypes,
     indianLanguagePills,
     portalPills,
@@ -316,7 +296,6 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
     error,
     watchlistMap,
     onRefresh,
-    fetchLanguageContent,
     refreshWatchlist,
     toggleWatchlist,
   };

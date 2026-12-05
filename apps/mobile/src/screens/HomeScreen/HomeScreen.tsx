@@ -54,7 +54,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     homeRails,
     setSelectedTypeId,
     selectedIndianLanguage,
-    setSelectedIndianLanguage,
     portalPills,
     indianLanguagePills,
     activePillId,
@@ -98,7 +97,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     loadingLanguage,
     watchlistMap,
     onRefresh,
-    fetchLanguageContent,
     refreshWatchlist,
     toggleWatchlist,
   } = useHomeCatalog(initialTypeId, initialLang);
@@ -166,16 +164,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           containerStyle={styles.topHubContainer}
           isItemSelected={(item, selId) => String(item.id) === String(selId)}
         />
-        {portalMode === 'all_indian' && (
-          <FilterPillBar<PortalPill>
-            items={indianLanguagePills}
-            selectedId={`lang_${selectedIndianLanguage}`}
-            onSelect={handlePillSelect}
-            size="small"
-            variant="subFilter"
-          />
-        )}
-
         {/* 2. HEADING & UPGRADE ROW */}
         <FeaturedHeadingRow
           title={featuredTitle}
@@ -268,10 +256,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             onItemPress={(item) => navigation.navigate('Details', { movie: item })}
             onSeeAllPress={(params) => navigation.navigate('CategoryContent', params)}
             onTypeSelect={(typeId) => setSelectedTypeId(typeId)}
-            onLanguageSelect={(langKey) => {
-              setSelectedIndianLanguage(langKey);
-              fetchLanguageContent(langKey);
-            }}
           />
         )}
 

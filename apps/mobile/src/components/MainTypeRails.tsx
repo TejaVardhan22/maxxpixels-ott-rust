@@ -43,7 +43,6 @@ export interface MainTypeRailsProps {
   onItemPress: (item: CatalogItem) => void;
   onSeeAllPress: (params: { categoryId?: number; videoType?: number; title: string; initialItems?: CatalogItem[] }) => void;
   onTypeSelect?: (typeId: number) => void;
-  onLanguageSelect?: (langKey: string) => void;
 }
 
 export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
@@ -86,7 +85,6 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
   onItemPress,
   onSeeAllPress,
   onTypeSelect,
-  onLanguageSelect,
 }) => {
   const isKannada = portalMode === 'kannada';
   const isAllLanguages = selectedIndianLanguage === 'all';
@@ -141,7 +139,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={teluguMovies}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('telugu')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Blockbuster Telugu Movies", initialItems: teluguMovies })}
               />
             )}
             {tamilMovies.length > 0 && (
@@ -150,7 +148,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={tamilMovies}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('tamil')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Superhit Tamil Movies", initialItems: tamilMovies })}
               />
             )}
             {hindiMovies.length > 0 && (
@@ -159,7 +157,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={hindiMovies}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('hindi')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Popular Hindi Cinema Hits", initialItems: hindiMovies })}
               />
             )}
             {malayalamMovies.length > 0 && (
@@ -168,7 +166,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={malayalamMovies}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('malayalam')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Acclaimed Malayalam Cinema", initialItems: malayalamMovies })}
               />
             )}
             {otherIndianMovies.length > 0 && (
@@ -265,7 +263,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={teluguPodcasts}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('telugu')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Telugu Podcasts & Talk Shows", initialItems: teluguPodcasts })}
               />
             )}
             {tamilPodcasts.length > 0 && (
@@ -274,7 +272,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={tamilPodcasts}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('tamil')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Tamil Podcasts & Conversations", initialItems: tamilPodcasts })}
               />
             )}
             {hindiPodcasts.length > 0 && (
@@ -283,7 +281,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={hindiPodcasts}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('hindi')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Hindi Celebrity Podcasts & Talks", initialItems: hindiPodcasts })}
               />
             )}
             {malayalamPodcasts.length > 0 && (
@@ -292,7 +290,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={malayalamPodcasts}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('malayalam')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Malayalam Podcasts", initialItems: malayalamPodcasts })}
               />
             )}
           </>
@@ -359,7 +357,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={teluguSongs}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('telugu')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Telugu Hit Songs & Soundtracks", initialItems: teluguSongs })}
               />
             )}
             {tamilSongs.length > 0 && (
@@ -368,7 +366,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={tamilSongs}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('tamil')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Tamil Chartbusters & Melody Hits", initialItems: tamilSongs })}
               />
             )}
             {hindiSongs.length > 0 && (
@@ -377,7 +375,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={hindiSongs}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('hindi')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Hindi Bollywood Hits & Soundtracks", initialItems: hindiSongs })}
               />
             )}
             {malayalamSongs.length > 0 && (
@@ -386,7 +384,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={malayalamSongs}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('malayalam')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Malayalam Superhit Songs", initialItems: malayalamSongs })}
               />
             )}
             {otherIndianSongs.length > 0 && (
@@ -483,7 +481,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={teluguSeries}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('telugu')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Trending Telugu Web Series", initialItems: teluguSeries })}
               />
             )}
             {tamilSeries.length > 0 && (
@@ -492,7 +490,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={tamilSeries}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('tamil')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Popular Tamil Series & Dramas", initialItems: tamilSeries })}
               />
             )}
             {hindiSeries.length > 0 && (
@@ -501,7 +499,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={hindiSeries}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('hindi')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Binge-Worthy Hindi Web Series", initialItems: hindiSeries })}
               />
             )}
             {malayalamSeries.length > 0 && (
@@ -510,7 +508,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
                 items={malayalamSeries}
                 variant={RailVariant.standard}
                 onItemPress={onItemPress}
-                onSeeAllPress={() => onLanguageSelect?.('malayalam')}
+                onSeeAllPress={() => onSeeAllPress({ title: "Malayalam Web Series & Shows", initialItems: malayalamSeries })}
               />
             )}
           </>
@@ -750,7 +748,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
               items={teluguPool}
               variant={RailVariant.standard}
               onItemPress={onItemPress}
-              onSeeAllPress={() => onLanguageSelect?.('telugu')}
+              onSeeAllPress={() => onSeeAllPress({ title: "Trending Telugu Cinema & Shows", initialItems: teluguPool })}
             />
           )}
 
@@ -760,7 +758,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
               items={tamilPool}
               variant={RailVariant.standard}
               onItemPress={onItemPress}
-              onSeeAllPress={() => onLanguageSelect?.('tamil')}
+              onSeeAllPress={() => onSeeAllPress({ title: "Blockbuster Tamil Cinema & Hits", initialItems: tamilPool })}
             />
           )}
 
@@ -770,7 +768,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
               items={hindiPool}
               variant={RailVariant.standard}
               onItemPress={onItemPress}
-              onSeeAllPress={() => onLanguageSelect?.('hindi')}
+              onSeeAllPress={() => onSeeAllPress({ title: "Popular Hindi Movies & Originals", initialItems: hindiPool })}
             />
           )}
 
@@ -780,7 +778,7 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
               items={malayalamPool}
               variant={RailVariant.standard}
               onItemPress={onItemPress}
-              onSeeAllPress={() => onLanguageSelect?.('malayalam')}
+              onSeeAllPress={() => onSeeAllPress({ title: "Superhit Malayalam Cinema", initialItems: malayalamPool })}
             />
           )}
 
