@@ -308,6 +308,7 @@ class AuthServiceClass {
       otp: otp.trim(),
       mode: extra?.isRegistration ? 'register' : 'login',
       isRegister: extra?.isRegistration === true,
+      supportsDeviceReplacement: !extra?.isRegistration,
       ...deviceMeta,
     };
     const fn = (fullName || '').trim();
@@ -323,6 +324,17 @@ class AuthServiceClass {
 
     const result = await ApiClient.postApi('auth/verify-otp', payload);
 
+    const { user, accessToken, refreshToken } = this.parseAuthResponse(result);
+    await this.saveSession(user, accessToken, refreshToken);
+    return user;
+  }
+
+  public async replaceLoginDevice(deviceReplacementToken: string, replaceDeviceId: string): Promise<User> {
+    const result = await ApiClient.postApi('auth/verify-otp', {
+      deviceReplacementToken,
+      replaceDeviceId,
+      deviceId: await this.getDeviceId(),
+    });
     const { user, accessToken, refreshToken } = this.parseAuthResponse(result);
     await this.saveSession(user, accessToken, refreshToken);
     return user;

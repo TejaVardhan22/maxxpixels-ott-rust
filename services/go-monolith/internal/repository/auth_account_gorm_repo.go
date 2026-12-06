@@ -244,6 +244,16 @@ func (r *authAccountGormRepo) UpdateUserLogin(ctx context.Context, userID int64,
 	return r.db.WithContext(ctx).Table("users").Where("id=?", userID).Updates(upd).Error
 }
 
+func (r *authAccountGormRepo) WithUserDeviceLock(ctx context.Context, userID int64, run func(repositories.AuthAccountRepository) error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var id int64
+		if err := tx.Raw("SELECT id FROM users WHERE id = ? FOR UPDATE", userID).Row().Scan(&id); err != nil {
+			return err
+		}
+		return run(&authAccountGormRepo{db: tx, schema: r.schema})
+	})
+}
+
 func (r *authAccountGormRepo) UpsertUserDevice(ctx context.Context, userID int64, input repositories.DeviceUpsertInput, now time.Time) error {
 	deviceID := strings.TrimSpace(input.DeviceID)
 	if deviceID == "" || r.db == nil {

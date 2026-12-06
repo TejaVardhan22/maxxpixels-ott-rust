@@ -79,6 +79,18 @@ func (s *Store) Get(ctx context.Context, key string) (string, bool) {
 	return v, true
 }
 
+// GetDel retrieves and consumes an expiring value in one operation.
+func (s *Store) GetDel(ctx context.Context, key string) (string, error) {
+	if s == nil || s.client == nil {
+		return "", errors.New("redis unavailable")
+	}
+	value, err := s.client.GetDel(ctx, key).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
+	}
+	return value, err
+}
+
 func (s *Store) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
 	if s == nil || s.client == nil {
 		return nil

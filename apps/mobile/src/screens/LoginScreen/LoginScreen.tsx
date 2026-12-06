@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  Keyboard,
   Image,
   KeyboardAvoidingView,
   Linking,
@@ -20,7 +22,6 @@ import {
   Phone,
   User as UserIcon,
   KeyRound,
-  LogIn,
   UserPlus,
   ShieldCheck,
   CheckSquare,
@@ -35,6 +36,19 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { OtpCaptchaModal } from './OtpCaptchaModal';
 
 type ScreenMode = 'signin' | 'signup';
+
+interface LoginDevice {
+  deviceId: string;
+  deviceName?: string;
+  deviceModel?: string;
+  platform?: string;
+  lastActiveAt?: string;
+}
+
+interface DeviceReplacement {
+  deviceReplacementToken: string;
+  devices: LoginDevice[];
+}
 
 export const LoginScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
@@ -59,6 +73,10 @@ export const LoginScreen: React.FC = () => {
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [otpLoading, setOtpLoading] = useState(false);
+  const loginInFlight = useRef(false);
+  const [deviceReplacement, setDeviceReplacement] = useState<DeviceReplacement | null>(null);
+  const [replacingDeviceId, setReplacingDeviceId] = useState<string | null>(null);
+  const [replacementError, setReplacementError] = useState('');
 
   // ---------- Sign Up State ----------
   const [signupFirstName, setSignupFirstName] = useState('');
@@ -157,12 +175,14 @@ export const LoginScreen: React.FC = () => {
   };
 
   const handleVerifyOtp = async (codeToVerify?: string) => {
+    if (loginInFlight.current) return;
     const code = (codeToVerify || otpCode).trim();
     if (!/^\d{6}$/.test(code)) {
       Toast.warning('Please enter the 6-digit verification code.', 'Validation Error');
       return;
     }
 
+    loginInFlight.current = true;
     setOtpLoading(true);
     try {
       const loggedInUser = await AuthService.loginWithMobileOtp(`${countryCode}${mobileNumber}`, code, undefined, {
@@ -171,6 +191,18 @@ export const LoginScreen: React.FC = () => {
       Toast.success('Signed in successfully to MaxxPixels.', 'Welcome!');
       await navigatePostAuth(loggedInUser);
     } catch (e: any) {
+      const limit = e?.payload;
+      if (limit?.code === 'DEVICE_LIMIT_REACHED' &&
+          typeof limit.deviceReplacementToken === 'string' && Array.isArray(limit.devices)) {
+        const devices = limit.devices.filter((device: LoginDevice | null) => typeof device?.deviceId === 'string' && device.deviceId);
+        if (devices.length > 0) {
+          Keyboard.dismiss();
+          setOtpCode('');
+          setReplacementError('');
+          setDeviceReplacement({ deviceReplacementToken: limit.deviceReplacementToken, devices });
+          return;
+        }
+      }
       if (e?.message && /not registered|register first|user_not_registered/i.test(e.message)) {
         Toast.warning('This mobile number is not registered. Please register to continue.', 'Registration Required');
         setSignupMobile(mobileNumber);
@@ -189,8 +221,45 @@ export const LoginScreen: React.FC = () => {
       }
       Toast.error(e.message || 'Invalid verification code. Please try again.', 'Verification Failed');
     } finally {
+      loginInFlight.current = false;
       setOtpLoading(false);
     }
+  };
+
+  const resetDeviceReplacement = () => {
+    setDeviceReplacement(null);
+    setOtpSent(false);
+    setOtpCode('');
+    setReplacementError('');
+  };
+
+  const replaceDevice = async (deviceId: string) => {
+    if (!deviceReplacement || loginInFlight.current) return;
+    loginInFlight.current = true;
+    setReplacingDeviceId(deviceId);
+    setReplacementError('');
+    try {
+      const user = await AuthService.replaceLoginDevice(deviceReplacement.deviceReplacementToken, deviceId);
+      Toast.success('Signed in successfully to MaxxPixels.', 'Welcome!');
+      await navigatePostAuth(user);
+    } catch (e: any) {
+      if (e?.payload?.code === 'DEVICE_REPLACEMENT_EXPIRED') {
+        resetDeviceReplacement();
+        Toast.warning('Request a new verification code to continue.', 'Verification expired');
+      } else {
+        setReplacementError(e?.message || 'Could not sign out that device. Try again.');
+      }
+    } finally {
+      loginInFlight.current = false;
+      setReplacingDeviceId(null);
+    }
+  };
+
+  const promptDeviceReplacement = (device: LoginDevice, name: string) => {
+    Alert.alert('Sign out this device?', `Sign out ${name} and sign in on this device.`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Sign out & continue', style: 'destructive', onPress: () => replaceDevice(device.deviceId) },
+    ]);
   };
 
   const handleOtpChange = (value: string) => {
@@ -348,7 +417,51 @@ export const LoginScreen: React.FC = () => {
         </View>
 
         {/* ================= SIGN IN VIEW ================= */}
-        {mode === 'signin' ? (
+        {deviceReplacement ? (
+          <View style={styles.signinCard}>
+            <Text style={styles.eyebrow}>Phone verified</Text>
+            <Text style={styles.heading}>Device limit reached</Text>
+            <Text style={styles.description}>
+              Choose a signed-in device to sign out, then continue on this device.
+            </Text>
+            {deviceReplacement.devices.map(device => {
+              const name = device.deviceName || device.deviceModel || device.platform || 'Unknown device';
+              const lastActive = device.lastActiveAt ? new Date(device.lastActiveAt) : null;
+              const lastSeen = lastActive && Number.isFinite(lastActive.getTime())
+                ? `Last active ${lastActive.toLocaleDateString()}`
+                : undefined;
+              return (
+                <TouchableOpacity
+                  key={device.deviceId}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Sign out ${name}`}
+                  disabled={replacingDeviceId !== null}
+                  onPress={() => promptDeviceReplacement(device, name)}
+                  style={styles.deviceRow}
+                >
+                  <View style={styles.deviceDetails}>
+                    <Text style={styles.deviceName}>{name}</Text>
+                    {lastSeen && <Text style={styles.deviceMeta}>{lastSeen}</Text>}
+                  </View>
+                  {replacingDeviceId === device.deviceId
+                    ? <ActivityIndicator color={AppTheme.primaryLight} />
+                    : <Text style={styles.deviceAction}>Sign out</Text>}
+                </TouchableOpacity>
+              );
+            })}
+            {replacementError ? (
+              <Text accessibilityLiveRegion="polite" style={styles.deviceAction}>{replacementError}</Text>
+            ) : null}
+            <TouchableOpacity
+              accessibilityRole="button"
+              disabled={replacingDeviceId !== null}
+              onPress={resetDeviceReplacement}
+              style={styles.deviceCancel}
+            >
+              <Text style={styles.deviceMeta}>Cancel sign-in</Text>
+            </TouchableOpacity>
+          </View>
+        ) : mode === 'signin' ? (
           <>
             <View style={styles.signinCard}>
               <Text style={styles.eyebrow}>Welcome back</Text>
@@ -720,6 +833,23 @@ export const LoginScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+  deviceRow: {
+    backgroundColor: AppTheme.surfaceElevated,
+    borderColor: AppTheme.border,
+    borderWidth: 1,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    minHeight: 54,
+    marginBottom: 8,
+  },
+  deviceDetails: { flex: 1 },
+  deviceName: { color: AppTheme.textPrimary, fontSize: 15, fontWeight: '700' },
+  deviceMeta: { color: AppTheme.textSecondary, fontSize: 13, marginTop: 3 },
+  deviceAction: { color: AppTheme.primaryLight, fontWeight: '700' },
+  deviceCancel: { paddingVertical: 12, alignItems: 'center' },
   container: {
     flex: 1,
     backgroundColor: AppTheme.background,

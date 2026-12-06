@@ -63,6 +63,7 @@ func (c *AuthController) VerifyOTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	body, _ := DecodeJSONMap(r, true)
 	browser, _ := body["browserSession"].(bool)
 	if browser && !httpx.PortalOrigin(r) {

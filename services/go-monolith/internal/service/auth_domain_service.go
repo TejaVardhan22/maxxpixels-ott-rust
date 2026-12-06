@@ -53,6 +53,7 @@ type AuthDomainService struct {
 	tokenManager        *auth.TokenManager
 	redis               *cache.Store
 	otpStore            loginOTPStore
+	deviceLoginStore    deviceLoginStore
 	portalEmail         *notification.EmailSender
 	portalAuthenticator *portalAuthenticator
 	portalPolicy        func(context.Context, int64) SecurityPolicy
@@ -84,15 +85,16 @@ func NewAuthDomainService(
 		repo.EnsureDevicesSchema()
 	}
 	return &AuthDomainService{
-		repo:         repo,
-		tokenManager: tokenManager,
-		redis:        redis,
-		otpStore:     redis,
-		allowRate:    httpx.NewRateLimiter(redis),
-		uploader:     uploader,
-		async:        asyncDispatcher,
-		httpClient:   &http.Client{Timeout: 20 * time.Second},
-		tvCodes:      make(map[string]*tvPairSession),
+		repo:             repo,
+		tokenManager:     tokenManager,
+		redis:            redis,
+		otpStore:         redis,
+		deviceLoginStore: redis,
+		allowRate:        httpx.NewRateLimiter(redis),
+		uploader:         uploader,
+		async:            asyncDispatcher,
+		httpClient:       &http.Client{Timeout: 20 * time.Second},
+		tvCodes:          make(map[string]*tvPairSession),
 	}
 }
 
@@ -326,6 +328,9 @@ func (s *AuthDomainService) SendOTP(ctx context.Context, body map[string]interfa
 
 // VerifyOTP verifies the submitted OTP, creates or updates the user, registers device, and issues JWT tokens.
 func (s *AuthDomainService) VerifyOTP(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
+	if token := bodyStr(body, "deviceReplacementToken"); token != "" {
+		return s.completeOTPDeviceReplacement(ctx, token, body)
+	}
 	rawPhone := bodyStr(body, "mobileNumber", "mobile_number", "phone", "mobile", "phoneNumber", "phone_number", "identifier")
 	submitted := bodyStr(body, "otp", "code")
 	plus, _, ok := NormalizeIndianPhone(rawPhone)
@@ -413,10 +418,18 @@ func (s *AuthDomainService) VerifyOTP(ctx context.Context, body map[string]inter
 	devIn := extractDeviceUpsertInput(body, "ANDROID")
 	if devIn.DeviceID != "" {
 		if devErr := s.checkAndUpsertDevice(ctx, userID, devIn, now, true); devErr != nil {
+			supportsReplacement, _ := body["supportsDeviceReplacement"].(bool)
+			if supportsReplacement && !isReg {
+				return nil, s.offerOTPDeviceReplacement(ctx, userID, devIn, devErr)
+			}
 			return nil, devErr
 		}
 	}
 
+	return s.issueViewerOTPSession(ctx, userID, devIn.DeviceID, isNew, userRoleActivated)
+}
+
+func (s *AuthDomainService) issueViewerOTPSession(ctx context.Context, userID int64, deviceID string, isNew, userRoleActivated bool) (map[string]interface{}, error) {
 	roleNames, _ := s.repo.GetUserRoleNames(ctx, userID)
 	u, err := s.repo.GetUserSummaryByID(ctx, userID)
 	if err != nil {
@@ -440,8 +453,11 @@ func (s *AuthDomainService) VerifyOTP(ctx context.Context, body map[string]inter
 		}
 	}
 
-	access, _ := s.tokenManager.SignDeviceAccessToken(userID, uEmail, uPhone, ViewerLoginRoles(roleNames), devIn.DeviceID, 0)
-	refresh, err := s.tokenManager.IssueDeviceRefreshToken(ctx, userID, devIn.DeviceID, 0)
+	access, err := s.tokenManager.SignDeviceAccessToken(userID, uEmail, uPhone, ViewerLoginRoles(roleNames), deviceID, 0)
+	if err != nil {
+		return nil, fmt.Errorf("sign viewer access token: %w", err)
+	}
+	refresh, err := s.tokenManager.IssueDeviceRefreshToken(ctx, userID, deviceID, 0)
 	if err != nil {
 		return nil, fmt.Errorf("issue refresh session: %w", err)
 	}
@@ -961,22 +977,42 @@ func (s *AuthDomainService) checkAndUpsertDevice(ctx context.Context, userID int
 	if strings.TrimSpace(input.DeviceID) == "" || s.repo == nil {
 		return nil
 	}
-	exists, isActive, err := s.repo.GetUserDeviceByDeviceID(ctx, userID, input.DeviceID)
+	return s.repo.WithUserDeviceLock(ctx, userID, func(repo repositories.AuthAccountRepository) error {
+		return upsertLoginDevice(ctx, repo, userID, input, now, freshLogin, "")
+	})
+}
+
+func upsertLoginDevice(ctx context.Context, repo repositories.AuthAccountRepository, userID int64, input repositories.DeviceUpsertInput, now time.Time, freshLogin bool, replaceID string) error {
+	exists, isActive, err := repo.GetUserDeviceByDeviceID(ctx, userID, input.DeviceID)
 	if err != nil {
 		return err
 	}
 	if exists && !isActive && !freshLogin {
 		return ForbiddenErr("This device has been signed out. Sign in again.")
 	}
-	if !(exists && isActive) && !s.repo.IsAdminOrProducerUser(ctx, userID) {
-		plan := s.repo.GetUserActivePlanLimits(ctx, userID)
+	if !(exists && isActive) && !repo.IsAdminOrProducerUser(ctx, userID) {
+		plan := repo.GetUserActivePlanLimits(ctx, userID)
 		maxDevices := plan.MaxDevices
 		if maxDevices <= 0 {
 			maxDevices = 1
 		}
-		activeCnt, cntErr := s.repo.CountActiveUserDevices(ctx, userID)
-		if cntErr == nil && activeCnt >= int64(maxDevices) {
-			rows, _ := s.repo.ListUserDevices(ctx, userID)
+		activeCnt, cntErr := repo.CountActiveUserDevices(ctx, userID)
+		if cntErr != nil {
+			return cntErr
+		}
+		if activeCnt == int64(maxDevices) && replaceID != "" {
+			_, active, err := repo.GetUserDeviceByDeviceID(ctx, userID, replaceID)
+			if err != nil {
+				return err
+			}
+			if !active {
+				return expiredDeviceReplacement()
+			}
+			if err := repo.RevokeUserDevice(ctx, userID, replaceID); err != nil {
+				return err
+			}
+		} else if activeCnt >= int64(maxDevices) {
+			rows, _ := repo.ListUserDevices(ctx, userID)
 			activeDevs := make([]map[string]interface{}, 0, len(rows))
 			for _, row := range rows {
 				if act, _ := row["isActive"].(bool); act {
@@ -1011,7 +1047,7 @@ func (s *AuthDomainService) checkAndUpsertDevice(ctx context.Context, userID int
 		}
 	}
 	input.AllowReactivate = freshLogin
-	return s.repo.UpsertUserDevice(ctx, userID, input, now)
+	return repo.UpsertUserDevice(ctx, userID, input, now)
 }
 
 func (s *AuthDomainService) RegisterLoginDevice(ctx context.Context, userID int64, deviceID, platform string) error {

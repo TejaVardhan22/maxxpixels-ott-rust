@@ -735,6 +735,10 @@ type stubDeviceAuthRepo struct {
 
 func (s *stubDeviceAuthRepo) EnsureDevicesSchema() {}
 
+func (s *stubDeviceAuthRepo) WithUserDeviceLock(_ context.Context, _ int64, run func(repositories.AuthAccountRepository) error) error {
+	return run(s)
+}
+
 func (s *stubDeviceAuthRepo) GetUserDeviceByDeviceID(_ context.Context, _ int64, deviceID string) (bool, bool, error) {
 	if s.existingDevs == nil {
 		return false, false, nil

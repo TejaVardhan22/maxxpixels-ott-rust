@@ -101,6 +101,7 @@ type AuthAccountRepository interface {
 	GrantUserRoleAndProfile(ctx context.Context, userID int64, fullName, email, plusPhone string, now time.Time) error
 	CreateOTPUser(ctx context.Context, uuid, email, plusPhone, fullName string, now time.Time) (int64, error)
 	UpdateUserLogin(ctx context.Context, userID int64, email string, now time.Time) error
+	WithUserDeviceLock(ctx context.Context, userID int64, run func(AuthAccountRepository) error) error
 	GetUserDeviceByDeviceID(ctx context.Context, userID int64, deviceID string) (exists bool, isActive bool, err error)
 	DeviceAllowsCredential(ctx context.Context, userID int64, deviceID string, authenticatedAt time.Time) (bool, error)
 	CountActiveUserDevices(ctx context.Context, userID int64) (int64, error)
