@@ -38,8 +38,10 @@ type GDriveStreamInfo struct {
 
 // oauthDesktopClient holds OAuth desktop app credentials.
 type oauthDesktopClient struct {
-	ClientID     string `json:"client_id"`
-	ClientSecret string `json:"client_secret"`
+	ClientID     string   `json:"client_id"`
+	ClientSecret string   `json:"client_secret"`
+	RedirectURIs []string `json:"redirect_uris"`
+	web          bool
 }
 
 // cachedOAuthToken holds a cached OAuth token.
@@ -216,7 +218,7 @@ func obtainDesktopOAuthToken(c *config.AppConfig) (string, error) {
 }
 
 func refreshDesktopToken(client oauthDesktopClient, refreshToken string) (cachedOAuthToken, error) {
-	resp, err := http.PostForm("https://oauth2.googleapis.com/token", url.Values{
+	resp, err := googleTokenClient.PostForm("https://oauth2.googleapis.com/token", url.Values{
 		"client_id":     {client.ClientID},
 		"client_secret": {client.ClientSecret},
 		"refresh_token": {refreshToken},

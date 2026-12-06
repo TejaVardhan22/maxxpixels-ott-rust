@@ -169,6 +169,18 @@ for host in maxxpixels.com www.maxxpixels.com; do
 done
 ```
 
+### Admin Google Drive
+
+Use a Google OAuth **Web application** client with the Drive API enabled. Register `https://admin.maxxpixels.com/api/gdrive/callback` as an authorized redirect URI, then download the updated client JSON to `services/go-monolith/credentials.json` on the VPS. The mounted credentials must be readable by the API container user (UID 10001), and `services/go-monolith/data` must be writable by that user. Keep the credentials and the cached refresh token on the VPS.
+
+`deploy.sh` runs the Google Drive check after starting the services. For manual Compose deploys, run the same check after recreating API or Admin:
+
+```bash
+bash scripts/check-admin-drive.sh
+```
+
+The check verifies the mounted Web client, callback URL, token storage permissions, and public OAuth routes. To confirm Google account access, sign in once from `https://admin.maxxpixels.com` and browse Drive in Admin.
+
 ### Services and end-to-end flows
 
 ```bash

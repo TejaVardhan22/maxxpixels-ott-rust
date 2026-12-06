@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { openGoogleDriveSignIn } from "../providers/googleDrive";
 import { Button, Input, Space, Modal, Segmented, List, Tag, message, Spin, Image } from "antd";
 import { UploadOutlined, CloudOutlined, LinkOutlined, SearchOutlined } from "@ant-design/icons";
 import { apiUpload, authHeaders } from "../providers/api";
@@ -52,16 +53,10 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
 
   const handleConnectDrive = async () => {
     try {
-      const res = await fetch("/api/gdrive/auth-url", { headers: authHeaders() });
-      const data = await res.json();
-      if (data?.authUrl) {
-        window.open(data.authUrl, "_blank", "width=600,height=700");
-        message.info("Complete Google sign-in in the popup, then click Refresh.");
-      } else {
-        message.error(data?.error || "Google Drive OAuth not configured");
-      }
-    } catch (e: any) {
-      message.error(e?.message || "Failed to start Google Drive OAuth");
+      await openGoogleDriveSignIn();
+      message.info("Complete Google sign-in in the popup, then click Refresh.");
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : "Could not start Google Drive sign-in.");
     }
   };
 

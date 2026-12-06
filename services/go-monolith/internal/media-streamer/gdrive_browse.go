@@ -20,6 +20,8 @@ func GetValidGDriveAccessToken() (string, error) { return getValidGDriveAccessTo
 
 // getValidGDriveAccessToken returns a valid Google Drive access token.
 func getValidGDriveAccessToken() (string, error) {
+	driveTokenMu.Lock()
+	defer driveTokenMu.Unlock()
 	cfg, err := loadOAuthClientConfig()
 	if err != nil {
 		return "", err
@@ -41,6 +43,9 @@ func getValidGDriveAccessToken() (string, error) {
 	fresh, err := refreshDesktopToken(cfg, cached.RefreshToken)
 	if err != nil {
 		return "", err
+	}
+	if err := writeDriveToken(fresh); err != nil {
+		return "", fmt.Errorf("persist refreshed Google Drive token: %w", err)
 	}
 	return fresh.AccessToken, nil
 }

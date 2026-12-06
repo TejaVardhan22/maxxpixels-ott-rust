@@ -132,6 +132,9 @@ wait_for "Games (Go)" "http://127.0.0.1:${GAMES_PORT}/healthz" || wait_for "Game
 wait_for "Web (Next.js)" "http://127.0.0.1:${WEB_PORT}/" || true
 wait_for "Admin (Refine)" "http://127.0.0.1:${ADMIN_PORT}/" || true
 
+echo "==> Checking Admin Google Drive OAuth..."
+bash scripts/check-admin-drive.sh
+
 echo ""
 echo "==> Container status:"
 docker compose "${PROFILE_ARGS[@]}" ps

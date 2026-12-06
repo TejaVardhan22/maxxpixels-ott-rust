@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { openGoogleDriveSignIn } from "../../providers/googleDrive";
 import { useNavigate, useParams } from "react-router";
 import {
   Card,
@@ -539,17 +540,10 @@ export const MovieFormPage: React.FC = () => {
 
   const connectGoogleDrive = async () => {
     try {
-      const res = await fetch("/api/gdrive/auth-url", { headers: authHeaders() });
-      const json = await res.json();
-      const authUrl = json?.authUrl || json?.url;
-      if (authUrl) {
-        window.open(authUrl, "_blank", "noopener,noreferrer");
-        message.info("Complete Google Drive sign-in in the opened tab, then click Browse.");
-      } else {
-        message.error(json?.error || "Could not get Google Drive auth URL");
-      }
-    } catch (e: any) {
-      message.error(e.message || "Failed to contact media-streamer");
+      await openGoogleDriveSignIn();
+      message.info("Complete Google sign-in in the popup, then click Browse.");
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : "Could not start Google Drive sign-in.");
     }
   };
 
@@ -562,7 +556,7 @@ export const MovieFormPage: React.FC = () => {
       if (gdriveSearch.trim()) qs.set("q", gdriveSearch.trim());
       const res = await fetch(`/api/gdrive/files?${qs.toString()}`, { headers: authHeaders() });
       const json = await res.json();
-      setGdriveConnected(Boolean(json?.connected ?? true));
+      setGdriveConnected(res.ok && json?.connected !== false && !json?.error);
       setGdriveFiles(Array.isArray(json?.files) ? json.files : []);
     } catch (e: any) {
       message.error(e.message || "Failed to browse Google Drive");

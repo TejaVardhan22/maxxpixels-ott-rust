@@ -7,17 +7,30 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/maxxpixels/go-monolith/pkg/config"
+)
+
+var googleTokenClient = &http.Client{Timeout: 15 * time.Second}
+var driveTokenMu sync.Mutex
+
+var (
+	errDriveCodeRejected = errors.New("Google rejected or expired the authorization code")
+	errDriveOfflineGrant = errors.New("Google did not issue an offline refresh token")
+	errDriveTokenStorage = errors.New("Google Drive token storage is unavailable")
 )
 
 // oauthInstalledConfig holds the installed app config from credentials.json.
@@ -55,22 +68,40 @@ func loadOAuthClientConfig() (oauthDesktopClient, error) {
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		return oauthDesktopClient{}, err
 	}
-	if cfg.Installed.ClientID != "" {
-		return cfg.Installed, nil
-	}
-	if cfg.Web.ClientID != "" {
+	if cfg.Web.ClientID != "" && cfg.Web.ClientSecret != "" {
+		cfg.Web.web = true
 		return cfg.Web, nil
 	}
-	return oauthDesktopClient{}, fmt.Errorf("no client_id in credentials.json")
+	if cfg.Installed.ClientID != "" && cfg.Installed.ClientSecret != "" {
+		return cfg.Installed, nil
+	}
+	return oauthDesktopClient{}, fmt.Errorf("Google Drive OAuth credentials are incomplete")
+}
+
+func validateDriveRedirect(client oauthDesktopClient, redirect *url.URL) error {
+	if redirect == nil {
+		return fmt.Errorf("Google Drive OAuth callback URL is invalid")
+	}
+	if redirect.Hostname() == "localhost" || redirect.Hostname() == "127.0.0.1" {
+		return nil
+	}
+	if !client.web {
+		return fmt.Errorf("Google Drive sign-in requires a Google OAuth Web application client")
+	}
+	if !slices.Contains(client.RedirectURIs, redirect.String()) {
+		return fmt.Errorf("Add the Admin callback to the Google OAuth client's authorized redirect URIs, then download its updated JSON")
+	}
+	return nil
 }
 
 // RegisterGDriveOAuthRoutes registers Google Drive OAuth routes on the mux.
 func RegisterGDriveOAuthRoutes(mux *http.ServeMux, c *config.AppConfig) {
 	SetConfig(c)
-	redirectURI, _ := url.Parse(strings.TrimSpace(os.Getenv("GDRIVE_REDIRECT_URI")))
-	if redirectURI == nil || redirectURI.Host == "" {
-		redirectURI, _ = url.Parse(strings.TrimRight(c.PublicBaseURL, "/") + "/api/gdrive/callback")
+	rawRedirect := strings.TrimSpace(os.Getenv("GDRIVE_REDIRECT_URI"))
+	if rawRedirect == "" {
+		rawRedirect = strings.TrimRight(c.PublicBaseURL, "/") + "/api/gdrive/callback"
 	}
+	redirectURI, _ := url.Parse(rawRedirect)
 	if redirectURI == nil || redirectURI.Hostname() == "" || redirectURI.User != nil ||
 		redirectURI.Path != "/api/gdrive/callback" || redirectURI.RawQuery != "" || redirectURI.Fragment != "" ||
 		(redirectURI.Scheme != "https" && (redirectURI.Scheme != "http" ||
@@ -79,52 +110,46 @@ func RegisterGDriveOAuthRoutes(mux *http.ServeMux, c *config.AppConfig) {
 	}
 	stateKey := sha256.Sum256([]byte("maxxpixels gdrive oauth state:" + c.JWTSecret))
 
-	// Check whether credentials.json & a valid refreshable token exist.
-	mux.HandleFunc("/api/gdrive/status", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		cfg, err := loadOAuthClientConfig()
+	configuredClient := func() (oauthDesktopClient, error) {
+		client, err := loadOAuthClientConfig()
 		if err != nil {
-			json.NewEncoder(w).Encode(map[string]any{
-				"configured": false,
-				"connected":  false,
-				"message":    "credentials.json not mounted",
-			})
+			return client, err
+		}
+		if strings.TrimSpace(c.JWTSecret) == "" {
+			return client, fmt.Errorf("Google Drive OAuth requires a server signing key")
+		}
+		return client, validateDriveRedirect(client, redirectURI)
+	}
+
+	mux.HandleFunc("GET /api/gdrive/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if _, err := configuredClient(); err != nil {
+			json.NewEncoder(w).Encode(map[string]any{"configured": false, "connected": false, "message": err.Error()})
 			return
 		}
-		connected := false
-		if tokBytes, err := os.ReadFile(tokenFilePath()); err == nil {
-			var cached cachedOAuthToken
-			if json.Unmarshal(tokBytes, &cached) == nil {
-				if cached.AccessToken != "" && time.Now().Add(1*time.Minute).Before(cached.Expiry) {
-					connected = true
-				} else if cached.RefreshToken != "" {
-					if _, rerr := refreshDesktopToken(cfg, cached.RefreshToken); rerr == nil {
-						connected = true
-					}
-				}
-			}
-		}
-		json.NewEncoder(w).Encode(map[string]any{
-			"configured": true,
-			"connected":  connected,
-		})
+		_, err := getValidGDriveAccessToken()
+		json.NewEncoder(w).Encode(map[string]any{"configured": true, "connected": err == nil})
 	})
 
 	// Generate Google OAuth consent URL for Admin browser login.
 	mux.HandleFunc("/api/gdrive/auth-url", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		cfg, err := loadOAuthClientConfig()
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
-			return
-		}
+		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if redirectURI == nil || strings.TrimSpace(c.JWTSecret) == "" {
-			http.Error(w, "Google Drive OAuth is not configured", http.StatusServiceUnavailable)
+		cfg, err := configuredClient()
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+			return
+		}
+		if err := checkDriveTokenStorage(); err != nil {
+			slog.Warn("Google Drive OAuth cannot write tokens", "error", err)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			json.NewEncoder(w).Encode(map[string]any{"error": "Google Drive token storage is not writable. Ask the VPS administrator to check API permissions."})
 			return
 		}
 		var nonceBytes [32]byte
@@ -141,7 +166,6 @@ func RegisterGDriveOAuthRoutes(mux *http.ServeMux, c *config.AppConfig) {
 			return
 		}
 		http.SetCookie(w, driveOAuthCookie(state, 600, redirectURI.Scheme == "https"))
-		w.Header().Set("Cache-Control", "no-store")
 		params := url.Values{
 			"client_id":     {cfg.ClientID},
 			"redirect_uri":  {redirectURI.String()},
@@ -161,13 +185,14 @@ func RegisterGDriveOAuthRoutes(mux *http.ServeMux, c *config.AppConfig) {
 	// Direct OAuth callback handler.
 	mux.HandleFunc("/api/gdrive/callback", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		if r.Method != http.MethodGet {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		cookie, err := r.Cookie("gdrive_oauth_state")
 		if err != nil || redirectURI == nil || strings.TrimSpace(c.JWTSecret) == "" {
-			http.Error(w, "Google Drive sign-in session is missing or expired", http.StatusForbidden)
+			http.Error(w, "Google Drive sign-in session is missing or expired. Start Connect Google Drive again from Admin in the same browser.", http.StatusForbidden)
 			return
 		}
 		claims := &jwt.RegisteredClaims{}
@@ -176,7 +201,7 @@ func RegisterGDriveOAuthRoutes(mux *http.ServeMux, c *config.AppConfig) {
 		}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
 		nonce := r.URL.Query().Get("state")
 		if err != nil || !state.Valid || nonce == "" || subtle.ConstantTimeCompare([]byte(nonce), []byte(claims.ID)) != 1 {
-			http.Error(w, "Google Drive sign-in session is invalid or expired", http.StatusForbidden)
+			http.Error(w, "Google Drive sign-in session is invalid or expired. Start Connect Google Drive again from Admin in the same browser.", http.StatusForbidden)
 			return
 		}
 		http.SetCookie(w, driveOAuthCookie("", -1, redirectURI.Scheme == "https"))
@@ -189,13 +214,15 @@ func RegisterGDriveOAuthRoutes(mux *http.ServeMux, c *config.AppConfig) {
 			http.Error(w, "Missing OAuth authorization code", http.StatusBadRequest)
 			return
 		}
-		cfg, err := loadOAuthClientConfig()
+		cfg, err := configuredClient()
 		if err != nil {
 			http.Error(w, "Google Drive OAuth is not configured", http.StatusServiceUnavailable)
 			return
 		}
 		if err := exchangeAndSaveGDriveCode(cfg, code, redirectURI.String()); err != nil {
-			http.Error(w, "Failed connecting Google Drive", http.StatusBadGateway)
+			slog.Warn("Google Drive token exchange failed", "error", err)
+			status, message := driveExchangeFailure(err)
+			http.Error(w, message, status)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -210,9 +237,9 @@ func RegisterGDriveOAuthRoutes(mux *http.ServeMux, c *config.AppConfig) {
 			json.NewEncoder(w).Encode(map[string]any{"error": "Method not allowed"})
 			return
 		}
-		cfg, err := loadOAuthClientConfig()
+		cfg, err := configuredClient()
 		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
+			w.WriteHeader(http.StatusServiceUnavailable)
 			json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
 			return
 		}
@@ -242,7 +269,9 @@ func RegisterGDriveOAuthRoutes(mux *http.ServeMux, c *config.AppConfig) {
 			return
 		}
 		if err := exchangeAndSaveGDriveCode(cfg, code, redirectURI.String()); err != nil {
-			http.Error(w, "Failed connecting Google Drive", http.StatusBadGateway)
+			slog.Warn("Google Drive token exchange failed", "error", err)
+			status, message := driveExchangeFailure(err)
+			http.Error(w, message, status)
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{
@@ -263,7 +292,7 @@ func driveOAuthCookie(value string, maxAge int, secure bool) *http.Cookie {
 
 // exchangeAndSaveGDriveCode exchanges an authorization code for tokens and saves them.
 func exchangeAndSaveGDriveCode(cfg oauthDesktopClient, code, redirectURI string) error {
-	resp, err := http.PostForm("https://oauth2.googleapis.com/token", url.Values{
+	resp, err := googleTokenClient.PostForm("https://oauth2.googleapis.com/token", url.Values{
 		"client_id":     {cfg.ClientID},
 		"client_secret": {cfg.ClientSecret},
 		"code":          {code},
@@ -274,9 +303,18 @@ func exchangeAndSaveGDriveCode(cfg oauthDesktopClient, code, redirectURI string)
 		return fmt.Errorf("Google token request failed: %v", err)
 	}
 	defer resp.Body.Close()
-	respBytes, _ := io.ReadAll(resp.Body)
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return fmt.Errorf("read Google token response: %w", err)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Google rejected code (HTTP %d): %s", resp.StatusCode, string(respBytes))
+		var rejection struct {
+			Code string `json:"error"`
+		}
+		if json.Unmarshal(respBytes, &rejection) == nil && rejection.Code == "invalid_grant" {
+			return errDriveCodeRejected
+		}
+		return fmt.Errorf("Google token endpoint returned HTTP %d", resp.StatusCode)
 	}
 
 	var tok struct {
@@ -294,22 +332,60 @@ func exchangeAndSaveGDriveCode(cfg oauthDesktopClient, code, redirectURI string)
 		Expiry:       time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second),
 	}
 	if saved.RefreshToken == "" {
-		if oldBytes, err := os.ReadFile(tokenFilePath()); err == nil {
-			var old cachedOAuthToken
-			if json.Unmarshal(oldBytes, &old) == nil && old.RefreshToken != "" {
-				saved.RefreshToken = old.RefreshToken
-			}
-		}
+		return errDriveOfflineGrant
 	}
-
-	tPath := tokenFilePath()
-	_ = os.MkdirAll(filepath.Dir(tPath), 0755)
-	outBytes, _ := json.MarshalIndent(saved, "", "  ")
-	if err := os.WriteFile(tPath, outBytes, 0600); err != nil {
-		return fmt.Errorf("Failed to persist token: %v", err)
-	}
-	if tPath != "token.json" {
-		_ = os.WriteFile("token.json", outBytes, 0600)
+	driveTokenMu.Lock()
+	defer driveTokenMu.Unlock()
+	if err := writeDriveToken(saved); err != nil {
+		return fmt.Errorf("%w: %w", errDriveTokenStorage, err)
 	}
 	return nil
+}
+
+func driveExchangeFailure(err error) (int, string) {
+	switch {
+	case errors.Is(err, errDriveCodeRejected):
+		return http.StatusBadRequest, "Google rejected the sign-in code. Start Connect Google Drive again from Admin."
+	case errors.Is(err, errDriveOfflineGrant):
+		return http.StatusBadGateway, "Google did not grant offline access. Reconnect Google Drive and complete the consent screen."
+	case errors.Is(err, errDriveTokenStorage):
+		return http.StatusServiceUnavailable, "Google authorized Drive, but the API could not save the connection. Ask the VPS administrator to check token storage permissions."
+	default:
+		return http.StatusBadGateway, "Could not complete Google Drive sign-in. Check the API logs for the token exchange error."
+	}
+}
+
+func checkDriveTokenStorage() error {
+	dir := filepath.Dir(tokenFilePath())
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(dir, ".gdrive-check-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	return file.Close()
+}
+
+func writeDriveToken(token cachedOAuthToken) error {
+	path := tokenFilePath()
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(dir, ".gdrive-token-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	writeErr := json.NewEncoder(file).Encode(token)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(file.Name(), path)
 }
