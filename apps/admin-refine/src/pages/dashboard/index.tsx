@@ -63,6 +63,19 @@ interface TrendPoint {
   streams: number;
 }
 
+interface DashboardTopView {
+  id: number;
+  title: string;
+  contentType: string;
+  totalViews: number;
+  rating?: string;
+}
+
+interface DashboardContentRow extends DashboardTopView {
+  watchHours?: number;
+  totalRevenue?: number;
+}
+
 interface DashboardLive {
   metrics: {
     totalViews: number;
@@ -74,7 +87,7 @@ interface DashboardLive {
     failed: number;
     autopayRenewals: number;
     lastPaymentChange?: string;
-    topViews?: { id: number; title: string; contentType: string; totalViews: number; rating?: string }[];
+    topViews?: DashboardTopView[];
   };
   updatedAt: string;
   activeStreams?: any[];
@@ -120,7 +133,7 @@ const DashboardPage: React.FC = () => {
   const [trendsMap, setTrendsMap] = useState<Record<string, TrendPoint[]>>({});
   const [weeklyWatchHours, setWeeklyWatchHours] = useState<any[]>([]);
   const [portalEngagement, setPortalEngagement] = useState<any[]>([]);
-  const [topTrending, setTopTrending] = useState<any[]>([]);
+  const [topTrending, setTopTrending] = useState<DashboardContentRow[]>([]);
   const [liveStreams, setLiveStreams] = useState<any[]>([]);
   const [deviceBreakdown, setDeviceBreakdown] = useState<any[]>([]);
   const [infra, setInfra] = useState<any[]>([]);
@@ -284,9 +297,15 @@ const DashboardPage: React.FC = () => {
     `₹${Number(v || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   const currentTrends = trendsMap[timeframe] || [];
-  const contentRows = live?.metrics.topViews?.map((row) => ({
-    ...topTrending.find((item) => item.id === row.id), ...row,
-  })) ?? topTrending;
+  const contentRows: DashboardContentRow[] = live?.metrics.topViews?.map(({ id, title, contentType, totalViews, rating }) => {
+    const overview = topTrending.find((item) => item.id === id);
+    return {
+      id, title, contentType, totalViews,
+      rating: rating || overview?.rating,
+      watchHours: overview?.watchHours,
+      totalRevenue: overview?.totalRevenue,
+    };
+  }) ?? topTrending;
   const paymentSuccessRate = live
     ? (live.metrics.successful * 100) / Math.max(1, live.metrics.paymentCount)
     : Number(paymentMetrics?.successRate ?? 0);
@@ -510,7 +529,12 @@ const DashboardPage: React.FC = () => {
                 { title: "Title", dataIndex: "title", render: (v) => <strong>{v}</strong> },
                 { title: "Type", dataIndex: "contentType", render: (v) => <Tag color="blue">{v || "MOVIE"}</Tag> },
                 { title: "Views", dataIndex: "totalViews", render: (v) => Number(v || 0).toLocaleString() },
-                { title: "Watch Hrs", dataIndex: "watchHours", render: (v) => v == null ? "—" : `${Number(v).toFixed(2)} hrs` },
+                { title: "Watch Hrs", dataIndex: "watchHours", render: (v) => {
+                  if (v == null) return "—";
+                  const hours = Number(v);
+                  if (hours > 0 && hours < 0.01) return "<0.01 hrs";
+                  return `${hours.toFixed(2)} hrs`;
+                } },
                 { title: "Revenue", dataIndex: "totalRevenue", render: (v) => v == null ? "—" : <Text style={{ color: "#52c41a" }}>{fmtCurrency(v)}</Text> },
                 { title: "Rating", dataIndex: "rating", render: (v) => <Tag>{v || "U/A 13+"}</Tag> },
               ]}

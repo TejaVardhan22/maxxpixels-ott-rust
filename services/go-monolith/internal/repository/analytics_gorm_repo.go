@@ -133,13 +133,13 @@ func (r *analyticsGormRepo) GetDashboardTopContent(ctx context.Context) []reposi
 	r.db.WithContext(ctx).Raw(`
 		SELECT c.id, c.title, COALESCE(c.content_type,'MOVIE') as content_type,
 		       COALESCE(c.view_count,0) as total_views,
-		       ROUND(GREATEST(
+		       GREATEST(
 		           COALESCE((SELECT SUM(GREATEST(COALESCE(wh.watched_seconds,0), COALESCE(wh.watched_duration_seconds,0), COALESCE(wh.position_seconds,0)))/3600.0 FROM watch_history wh WHERE wh.content_id=c.id), 0),
 		           COALESCE((SELECT SUM(COALESCE(ps.current_position_seconds,0))/3600.0 FROM playback_sessions ps WHERE ps.content_id=c.id), 0)
-		       )::numeric, 2)::float as watch_hours,
+		       )::float as watch_hours,
 		       COALESCE((SELECT SUM(COALESCE(cp.amount_paid, cp.price, 0)) FROM content_purchases cp WHERE cp.content_id=c.id AND UPPER(COALESCE(cp.status,'ACTIVE')) IN ('ACTIVE','COMPLETED','PAID','SUCCESS')), 0)::float as total_revenue,
 		       COALESCE(c.age_rating, 'U/A 13+') as rating
-		FROM contents c ORDER BY c.view_count DESC NULLS LAST LIMIT 6`).Scan(&topContent)
+		FROM contents c ORDER BY c.view_count DESC NULLS LAST, c.id DESC LIMIT 6`).Scan(&topContent)
 	return topContent
 }
 

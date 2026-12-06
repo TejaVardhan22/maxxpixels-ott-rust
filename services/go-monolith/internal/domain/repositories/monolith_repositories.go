@@ -369,17 +369,26 @@ type AnalyticsAdminRepository interface {
 	GetExtraAnalyticsStats(ctx context.Context) (refunded int64, refundAmount float64, pendingPayments int64, failureReasons []map[string]interface{}, avgSessionMinutes float64, byContentType []map[string]interface{})
 }
 
+// DashboardTopView contains only the fields read by the live view-count query.
+type DashboardTopView struct {
+	ID          int64  `json:"id"`
+	Title       string `json:"title"`
+	ContentType string `json:"contentType"`
+	TotalViews  int64  `json:"totalViews"`
+	Rating      string `json:"rating,omitempty"`
+}
+
 type DashboardLiveMetrics struct {
-	TotalViews        int64            `json:"totalViews"`
-	UniqueViews24h    int64            `json:"uniqueViews24h"`
-	ConcurrentStreams int64            `json:"concurrentStreams"`
-	MonthlyRevenue    float64          `json:"monthlyRevenue"`
-	PaymentCount      int64            `json:"paymentCount"`
-	Successful        int64            `json:"successful"`
-	Failed            int64            `json:"failed"`
-	AutopayRenewals   int64            `json:"autopayRenewals"`
-	LastPaymentChange *time.Time       `json:"lastPaymentChange"`
-	TopViews          []TopContentItem `json:"topViews" gorm:"-"`
+	TotalViews        int64              `json:"totalViews"`
+	UniqueViews24h    int64              `json:"uniqueViews24h"`
+	ConcurrentStreams int64              `json:"concurrentStreams"`
+	MonthlyRevenue    float64            `json:"monthlyRevenue"`
+	PaymentCount      int64              `json:"paymentCount"`
+	Successful        int64              `json:"successful"`
+	Failed            int64              `json:"failed"`
+	AutopayRenewals   int64              `json:"autopayRenewals"`
+	LastPaymentChange *time.Time         `json:"lastPaymentChange"`
+	TopViews          []DashboardTopView `json:"topViews" gorm:"-"`
 }
 
 // SettingsAdminRepository manages system_settings reads, writes, and audit logs.
