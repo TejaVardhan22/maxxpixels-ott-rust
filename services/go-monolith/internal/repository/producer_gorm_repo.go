@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/pkg/fieldcrypto"
 	"gorm.io/gorm"
@@ -253,7 +254,7 @@ func (r *producerGormRepo) OnboardProducer(ctx context.Context, email, studioNam
 		return 0, 0, err
 	}
 	if userID == 0 {
-		userUUID := fmt.Sprintf("prod-%d-%d", now.UnixNano(), time.Now().UnixNano()%100000)
+		userUUID := uuid.NewString()
 		userRow := r.schema.FilterColumns("users", map[string]interface{}{
 			"uuid": userUUID, "email": email, "password_hash": passwordHash,
 			"full_name": producerName, "phone": NilIfEmpty(phone), "phone_number": NilIfEmpty(phone), "status": "ACTIVE",

@@ -151,9 +151,7 @@ func (r *playbackGormRepo) UpdatePlaybackSession(ctx context.Context, userID int
 	if len(clean) == 0 {
 		return 0, fmt.Errorf("playback session columns unavailable")
 	}
-	var updated map[string]interface{}
-	query := r.db.WithContext(ctx).Model(&updated).Table("playback_sessions").
-		Clauses(clause.Returning{Columns: []clause.Column{{Name: "content_id"}}}).
+	query := r.db.WithContext(ctx).Table("playback_sessions").
 		Where("(session_id = ? OR session_token = ?) AND COALESCE(user_id, 0) = ?", sessionTok, sessionTok, userID)
 	if clean["status"] == "ACTIVE" {
 		query = query.Where("UPPER(COALESCE(status,'')) = 'ACTIVE' AND COALESCE(is_active, true)")
@@ -165,7 +163,13 @@ func (r *playbackGormRepo) UpdatePlaybackSession(ctx context.Context, userID int
 	if result.RowsAffected == 0 {
 		return 0, gorm.ErrRecordNotFound
 	}
-	return ToInt64(updated["content_id"]), nil
+	var contentID int64
+	if err := r.db.WithContext(ctx).Table("playback_sessions").Select("content_id").
+		Where("(session_id = ? OR session_token = ?) AND COALESCE(user_id, 0) = ?", sessionTok, sessionTok, userID).
+		Limit(1).Scan(&contentID).Error; err != nil {
+		return 0, err
+	}
+	return contentID, nil
 }
 
 func (r *playbackGormRepo) GetUserActivePlanLimits(ctx context.Context, userID int64) repositories.DevicePlanLimits {

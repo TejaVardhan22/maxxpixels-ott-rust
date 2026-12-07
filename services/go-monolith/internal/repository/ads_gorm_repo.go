@@ -3,8 +3,10 @@ package repository
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"gorm.io/gorm"
 )
@@ -92,6 +94,9 @@ func (r *adsGormRepo) CreateAdEvent(ctx context.Context, body map[string]interfa
 		return fmt.Errorf("database unavailable")
 	}
 	delete(body, "id")
+	if sessionToken, _ := body["session_token"].(string); strings.TrimSpace(sessionToken) == "" {
+		body["session_token"] = "ad-event-" + uuid.NewString()
+	}
 	if _, ok := body["created_at"]; !ok {
 		body["created_at"] = time.Now().UTC()
 	}

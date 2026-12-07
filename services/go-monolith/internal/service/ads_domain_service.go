@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/internal/repository"
 )
@@ -226,6 +227,9 @@ func (s *AdsDomainService) CreateAdEvent(ctx context.Context, body map[string]in
 		"content_id": true, "producer_id": true, "dedup_key": true, "revenue_paise": true,
 		"metadata": true, "created_at": true,
 	})
+	if sessionToken, _ := clean["session_token"].(string); strings.TrimSpace(sessionToken) == "" {
+		clean["session_token"] = "ad-event-" + uuid.NewString()
+	}
 	if dk, ok := clean["dedup_key"].(string); !ok || strings.TrimSpace(dk) == "" {
 		clean["dedup_key"] = fmt.Sprintf("ad_%v_%d", clean["campaign_id"], time.Now().UnixNano())
 	}
