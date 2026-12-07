@@ -466,6 +466,9 @@ func (s *ProducerDomainService) GetProducerPortalAnalytics(ctx context.Context, 
 	}
 	totalSubmissions := int64(len(rows))
 	watchHours = math.Round(watchHours*100) / 100
+	now := time.Now().UTC()
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	monthlyViews := s.repo.GetProducerMonthlyViews(ctx, pid, monthStart, now.Add(time.Nanosecond))
 
 	if selectedID > 0 {
 		owned := false
@@ -509,7 +512,7 @@ func (s *ProducerDomainService) GetProducerPortalAnalytics(ctx context.Context, 
 		"success": true,
 		"profile": profile,
 		"summary": map[string]interface{}{
-			"totalSubmissions": totalSubmissions, "totalViews": totalViews, "uniqueViews": uniqueViews,
+			"totalSubmissions": totalSubmissions, "totalViews": totalViews, "monthlyViews": monthlyViews, "uniqueViews": uniqueViews,
 			"watchHours": watchHours, "totalAdImpressions": adImpressions, "vastAdsPlayed": vastAds,
 			"adsGateUniqueViews": 1000,
 		},

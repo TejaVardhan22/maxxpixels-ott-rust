@@ -84,6 +84,7 @@ export default function ProducerDashboardPage() {
         <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
           <Col xs={12} md={4}><Card ><Statistic title="Content" value={summary.totalSubmissions || 0} /></Card></Col>
           <Col xs={12} md={4}><Card ><Statistic title="Total Views" value={summary.totalViews || 0} /></Card></Col>
+          <Col xs={12} md={4}><Card ><Statistic title="Views This Month" value={summary.monthlyViews || 0} /></Card></Col>
           <Col xs={12} md={4}><Card ><Statistic title="Unique Views" value={summary.uniqueViews || 0} /></Card></Col>
           <Col xs={12} md={4}><Card ><Statistic title="Watch Hours" value={Number(summary.watchHours || 0).toFixed(2)} /></Card></Col>
           <Col xs={12} md={4}><Card ><Statistic title="Ads / VAST Played" value={summary.vastAdsPlayed || 0} /></Card></Col>

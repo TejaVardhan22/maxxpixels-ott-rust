@@ -326,6 +326,7 @@ type ProducerAdminRepository interface {
 	EmailExists(ctx context.Context, email string) bool
 	GetProducerByRequestUser(ctx context.Context, userID int64) (map[string]interface{}, int64, error)
 	ListProducerAnalyticsContent(ctx context.Context, producerID int64) ([]ProducerPerfItem, error)
+	GetProducerMonthlyViews(ctx context.Context, producerID int64, start, end time.Time) int64
 	GetProducerDailySeriesPoint(ctx context.Context, contentID int64, start, end time.Time) (views, uniq, ads int64, watchHours float64)
 	GetProducerContentPerformance(ctx context.Context, contentID int64) (totalViews, uniqueViews, adImpressions, adsRun int64, watchHours float64)
 	IsContentOwnedByProducer(ctx context.Context, producerID, contentID int64) bool

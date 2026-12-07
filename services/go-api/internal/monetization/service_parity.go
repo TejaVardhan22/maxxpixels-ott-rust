@@ -447,9 +447,17 @@ func (s *Service) ProducerAnalytics(ctx context.Context, producerID int64) (map[
 			totalImp += *r.TotalImpressions
 		}
 	}
+	now := time.Now().UTC()
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	var monthlyViews int64
+	_ = s.db.WithContext(ctx).Table("content_view_events cve").
+		Joins("JOIN contents c ON c.id = cve.content_id").
+		Where("c.producer_id = ? AND cve.event_type IN ('playback','start') AND cve.created_at >= ? AND cve.created_at < ?", producerID, monthStart, now.Add(time.Nanosecond)).
+		Count(&monthlyViews).Error
 	return map[string]any{
 		"totalTitles":      len(titles),
 		"totalViews":       totalViews,
+		"monthlyViews":     monthlyViews,
 		"totalImpressions": totalImp,
 		"totalRevenue":     totalRev,
 		"titles":           titles,

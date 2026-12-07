@@ -400,9 +400,13 @@ func (r *producerGormRepo) GetProducerByRequestUser(ctx context.Context, userID 
 
 func (r *producerGormRepo) ListProducerAnalyticsContent(ctx context.Context, producerID int64) ([]repositories.ProducerPerfItem, error) {
 	rows := make([]repositories.ProducerPerfItem, 0)
+	viewCountExpr := `COALESCE(c.view_count,0)`
+	if cols := r.schema.TableColumns("content_view_events"); cols["content_id"] && cols["created_at"] && cols["event_type"] {
+		viewCountExpr = `GREATEST(COALESCE(c.view_count,0), COALESCE((SELECT COUNT(*) FROM content_view_events cve WHERE cve.content_id=c.id AND cve.event_type IN ('playback','start')),0))`
+	}
 	err := r.db.WithContext(ctx).Raw(`
 		SELECT c.id, c.title, COALESCE(c.content_type,'MOVIE') as content_type, COALESCE(c.status,'') as status,
-		       GREATEST(COALESCE(c.view_count,0), COALESCE((SELECT COUNT(*) FROM watch_history wh WHERE wh.content_id=c.id),0)) as total_views,
+		       `+viewCountExpr+` as total_views,
 		       COALESCE((SELECT COUNT(DISTINCT COALESCE(NULLIF(wh.user_id::text,'0'), NULLIF(wh.profile_id::text,'0'), 'wh-'||wh.id::text)) FROM watch_history wh WHERE wh.content_id=c.id),0) as unique_views,
 		       COALESCE((SELECT SUM(GREATEST(COALESCE(wh.watched_seconds,0), COALESCE(wh.watched_duration_seconds,0), COALESCE(wh.position_seconds,0)))/3600.0 FROM watch_history wh WHERE wh.content_id=c.id),0) as watch_hours,
 		       COALESCE((SELECT COUNT(*) FROM ad_events ae WHERE ae.content_id=c.id AND UPPER(COALESCE(ae.event_type,'')) IN ('IMPRESSION','START','PLAY')),0) as ad_impressions,
@@ -412,17 +416,36 @@ func (r *producerGormRepo) ListProducerAnalyticsContent(ctx context.Context, pro
 	return rows, err
 }
 
+func (r *producerGormRepo) GetProducerMonthlyViews(ctx context.Context, producerID int64, start, end time.Time) int64 {
+	var views int64
+	if cols := r.schema.TableColumns("content_view_events"); cols["content_id"] && cols["created_at"] && cols["event_type"] {
+		r.db.WithContext(ctx).Raw(`
+			SELECT COUNT(*) FROM content_view_events cve
+			JOIN contents c ON c.id = cve.content_id
+			WHERE c.producer_id = ? AND cve.event_type IN ('playback','start') AND cve.created_at >= ? AND cve.created_at < ?`,
+			producerID, start, end).Scan(&views)
+		return views
+	}
+	return views
+}
+
 func (r *producerGormRepo) GetProducerDailySeriesPoint(ctx context.Context, contentID int64, start, end time.Time) (views, uniq, ads int64, watchHours float64) {
 	whTime := r.schema.WatchHistoryTimeExpr("")
-	r.db.WithContext(ctx).Table("watch_history").Where("content_id=? AND "+whTime+">=? AND "+whTime+"<?", contentID, start, end).Count(&views)
-	r.db.WithContext(ctx).Raw("SELECT COUNT(DISTINCT COALESCE(NULLIF(user_id::text,'0'), NULLIF(profile_id::text,'0'), 'wh-'||id::text)) FROM watch_history WHERE content_id=? AND "+whTime+">=? AND "+whTime+"<?", contentID, start, end).Scan(&uniq)
+	if cols := r.schema.TableColumns("content_view_events"); cols["content_id"] && cols["created_at"] && cols["event_type"] {
+		r.db.WithContext(ctx).Table("content_view_events").Where("content_id=? AND event_type IN ('playback','start') AND created_at>=? AND created_at<?", contentID, start, end).Count(&views)
+		r.db.WithContext(ctx).Raw("SELECT COUNT(DISTINCT viewer_key) FROM content_view_events WHERE content_id=? AND event_type IN ('playback','start') AND created_at>=? AND created_at<?", contentID, start, end).Scan(&uniq)
+	}
 	r.db.WithContext(ctx).Raw("SELECT COALESCE(SUM(GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0))),0)/3600.0 FROM watch_history WHERE content_id=? AND "+whTime+">=? AND "+whTime+"<?", contentID, start, end).Scan(&watchHours)
 	r.db.WithContext(ctx).Table("ad_events").Where("content_id=? AND created_at>=? AND created_at<?", contentID, start, end).Count(&ads)
 	return views, uniq, ads, math.Round(watchHours*100) / 100
 }
 
 func (r *producerGormRepo) GetProducerContentPerformance(ctx context.Context, contentID int64) (totalViews, uniqueViews, adImpressions, adsRun int64, watchHours float64) {
-	r.db.WithContext(ctx).Table("watch_history").Where("content_id=?", contentID).Count(&totalViews)
+	viewCountExpr := `COALESCE(c.view_count,0)`
+	if cols := r.schema.TableColumns("content_view_events"); cols["content_id"] && cols["event_type"] {
+		viewCountExpr = `GREATEST(COALESCE(c.view_count,0), COALESCE((SELECT COUNT(*) FROM content_view_events cve WHERE cve.content_id=c.id AND cve.event_type IN ('playback','start')),0))`
+	}
+	r.db.WithContext(ctx).Raw("SELECT "+viewCountExpr+" FROM contents c WHERE c.id = ?", contentID).Scan(&totalViews)
 	r.db.WithContext(ctx).Raw("SELECT COUNT(DISTINCT COALESCE(NULLIF(user_id::text,'0'), NULLIF(profile_id::text,'0'), 'wh-'||id::text)) FROM watch_history WHERE content_id=?", contentID).Scan(&uniqueViews)
 	r.db.WithContext(ctx).Raw("SELECT COALESCE(SUM(GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0))),0)/3600.0 FROM watch_history WHERE content_id=?", contentID).Scan(&watchHours)
 	r.db.WithContext(ctx).Table("ad_events").Where("content_id=? AND UPPER(COALESCE(event_type,'')) IN ('IMPRESSION','START','PLAY','VAST','VAST_START')", contentID).Count(&adImpressions)

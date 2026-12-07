@@ -16,6 +16,7 @@ import { AuthStore } from '../../core/auth/auth.store';
 interface ContentOverviewResponse {
   producerId: number | string | null;
   studioName: string;
+  monthlyViews?: number;
   watchingNow: number;
   adsAvailable: boolean;
   viewsDataAvailable: boolean;
@@ -91,6 +92,13 @@ Chart.register(...registerables);
           <div>
             <div class="tc-value">{{ overview?.totals?.totalViews ?? 0 | number }}</div>
             <div class="tc-label">Total Views</div>
+          </div>
+        </mat-card>
+        <mat-card class="total-card">
+          <mat-icon class="tc-icon teal">calendar_month</mat-icon>
+          <div>
+            <div class="tc-value">{{ overview?.monthlyViews ?? 0 | number }}</div>
+            <div class="tc-label">Views This Month</div>
           </div>
         </mat-card>
         <mat-card class="total-card">

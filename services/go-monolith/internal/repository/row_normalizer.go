@@ -362,7 +362,7 @@ func NormalizeContentWriteBody(body map[string]interface{}) map[string]interface
 		"subtitles_json": true, "audio_tracks_json": true, "cast_json": true, "content_warnings": true,
 		"quality_badges": true, "skip_intro_start": true, "skip_intro_end": true, "skip_outro_start": true,
 		"scheduled_publish_at": true, "expires_at": true, "duration_seconds": true, "original_language_code": true,
-		"is_premium": true, "is_featured": true, "is_trending": true, "is_original": true, "view_count": true,
+		"is_premium": true, "is_featured": true, "is_trending": true, "is_original": true,
 		"producer_id": true, "content_type_id": true, "production_name": true, "producer_contact_phone": true,
 		"producer_email": true, "google_drive_link": true, "one_line_brief": true, "submission_source": true,
 		"agreement_url": true, "agreement_status": true, "drm_rule_id": true, "created_at": true,
@@ -389,7 +389,7 @@ func NormalizeContentWriteBody(body map[string]interface{}) map[string]interface
 		}
 		if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
 			if sk == "rent_price" || sk == "validity_hours" || sk == "release_year" || sk == "duration_seconds" ||
-				sk == "view_count" || sk == "producer_id" || sk == "content_type_id" || sk == "drm_rule_id" ||
+				sk == "producer_id" || sk == "content_type_id" || sk == "drm_rule_id" ||
 				sk == "skip_intro_start" || sk == "skip_intro_end" || sk == "skip_outro_start" {
 				final[sk] = nil
 				continue
