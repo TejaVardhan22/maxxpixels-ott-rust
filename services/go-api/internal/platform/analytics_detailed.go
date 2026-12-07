@@ -87,6 +87,7 @@ func (s *Service) GetDetailedAnalytics(ctx context.Context, timeframe string) (m
 		byContentType     []map[string]any
 		timeSeriesTrends  map[string][]map[string]any
 	)
+	var monthlyViews int64
 
 	var g errgroup.Group
 
@@ -127,9 +128,21 @@ func (s *Service) GetDetailedAnalytics(ctx context.Context, timeframe string) (m
 		_ = s.db.WithContext(ctx).Model(&models.Content{}).
 			Where("UPPER(status) IN ('PENDING', 'PENDING_REVIEW', 'SUBMITTED', 'IN_REVIEW')").
 			Count(&cPend).Error
-		_ = s.db.WithContext(ctx).Model(&models.Content{}).
-			Select("COALESCE(SUM(COALESCE(view_count, 0)), 0)").
-			Scan(&sumViews).Error
+		if s.db.Migrator().HasTable("content_view_events") {
+			_ = s.db.WithContext(ctx).Raw(`
+				SELECT COALESCE(SUM(GREATEST(COALESCE(c.view_count,0), COALESCE(v.views,0))),0)
+				FROM contents c
+				LEFT JOIN (
+					SELECT content_id, COUNT(*) AS views FROM content_view_events
+					WHERE event_type IN ('playback','start') GROUP BY content_id
+				) v ON v.content_id = c.id`).Scan(&sumViews).Error
+			_ = s.db.WithContext(ctx).Table("content_view_events").
+				Where("event_type IN ('playback','start') AND created_at >= ? AND created_at < ?", monthStart, now.Add(time.Nanosecond)).
+				Count(&monthlyViews).Error
+		} else {
+			_ = s.db.WithContext(ctx).Model(&models.Content{}).
+				Select("COALESCE(SUM(COALESCE(view_count, 0)), 0)").Scan(&sumViews).Error
+		}
 		_ = s.db.WithContext(ctx).Model(&models.UserInteraction{}).Count(&interCnt).Error
 
 		type ctRow struct {
@@ -629,6 +642,7 @@ func (s *Service) GetDetailedAnalytics(ctx context.Context, timeframe string) (m
 		"failedPayments":        payFailed,
 		"concurrentStreams":     concurrentStreams,
 		"totalViews":            totalViews,
+		"monthlyViews":          monthlyViews,
 		"uniqueViews24h":        uniqueViews24h,
 		"watchEvents24h":        watchEvents24h,
 		"totalInteractions":     totalInteractions,

@@ -89,7 +89,7 @@ func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]in
 		totalUsers, totalContent, activeSubs, totalBanners, totalGenres, totalCategories int64
 		monthlyRevenue                                                                   float64
 		dailyActiveUsers, weeklyActiveUsers, monthlyActiveUsers                          int64
-		totalViews                                                                       int64
+		totalViews, monthlyViews                                                         int64
 		trends7d, trends30d, trends90d, trends12m                                        []repositories.TrendPoint
 		devRows                                                                          []repositories.DeviceBreakdownItem
 		topContent                                                                       []repositories.TopContentItem
@@ -122,6 +122,12 @@ func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]in
 	g.Go(func() error { weeklyActiveUsers = s.repo.CountActiveUsersSince(gctx, "7 days"); return nil })
 	g.Go(func() error { monthlyActiveUsers = s.repo.CountActiveUsersSince(gctx, "30 days"); return nil })
 	g.Go(func() error { totalViews = s.repo.SumContentViewCounts(gctx); return nil })
+	now := time.Now().UTC()
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	g.Go(func() error {
+		monthlyViews = s.repo.SumMonthlyContentViewCounts(gctx, monthStart, now.Add(time.Nanosecond))
+		return nil
+	})
 
 	g.Go(func() error { trends7d = s.buildTrendsParallel(gctx, paidStatuses, 7, 1, "Mon"); return nil })
 	g.Go(func() error { trends30d = s.buildTrendsParallel(gctx, paidStatuses, 30, 1, "02 Jan"); return nil })
@@ -260,6 +266,7 @@ func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]in
 		"monthlyActiveUsers":      monthlyActiveUsers,
 		"totalWatchHoursToday":    totalWatchHoursToday,
 		"totalViews":              totalViews,
+		"monthlyViews":            monthlyViews,
 		"uniqueViews24h":          uniqueViews24h,
 		"totalBanners":            totalBanners,
 		"totalGenres":             totalGenres,
@@ -329,7 +336,7 @@ func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) ma
 		totalUsers, activeSubs, totalContent                       int64
 		monthlyRevenue                                             float64
 		dailyActiveUsers, weeklyActiveUsers, monthlyActiveUsers    int64
-		totalViews                                                 int64
+		totalViews, monthlyViews                                   int64
 		uniqueViews24h, concurrentStreams                          int64
 		totalWatchHoursToday, avgCompletion                        float64
 		trends7d, trends30d, trends90d, trends12m                  []repositories.TrendPoint
@@ -356,6 +363,12 @@ func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) ma
 	g.Go(func() error { weeklyActiveUsers = s.repo.CountActiveUsersSince(gctx, "7 days"); return nil })
 	g.Go(func() error { monthlyActiveUsers = s.repo.CountActiveUsersSince(gctx, "30 days"); return nil })
 	g.Go(func() error { totalViews = s.repo.SumContentViewCounts(gctx); return nil })
+	now := time.Now().UTC()
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	g.Go(func() error {
+		monthlyViews = s.repo.SumMonthlyContentViewCounts(gctx, monthStart, now.Add(time.Nanosecond))
+		return nil
+	})
 	g.Go(func() error { uniqueViews24h = s.repo.CountUniqueViews24h(gctx); return nil })
 	g.Go(func() error { totalWatchHoursToday = s.repo.SumWatchHours24h(gctx); return nil })
 	g.Go(func() error { avgCompletion = s.repo.AvgWatchCompletion(gctx); return nil })
@@ -423,7 +436,7 @@ func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) ma
 		"totalUsers": totalUsers, "activeSubscribers": activeSubs, "totalContent": totalContent,
 		"monthlyRevenue": monthlyRevenue, "arpu": arpu, "arppu": arppu,
 		"dailyActiveUsers": dailyActiveUsers, "weeklyActiveUsers": weeklyActiveUsers, "monthlyActiveUsers": monthlyActiveUsers,
-		"totalViews": totalViews, "uniqueViews24h": uniqueViews24h, "totalWatchHoursToday": totalWatchHoursToday,
+		"totalViews": totalViews, "monthlyViews": monthlyViews, "uniqueViews24h": uniqueViews24h, "totalWatchHoursToday": totalWatchHoursToday,
 		"avgCompletionRate": avgCompletion, "concurrentStreams": concurrentStreams,
 		"timeSeriesTrends": map[string]interface{}{"7d": trends7d, "30d": trends30d, "90d": trends90d, "12m": trends12m},
 		"deviceBreakdown":  devRows, "topContent": topContent,

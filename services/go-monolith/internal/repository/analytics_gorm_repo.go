@@ -55,7 +55,30 @@ func (r *analyticsGormRepo) CountActiveUsersSince(ctx context.Context, interval 
 
 func (r *analyticsGormRepo) SumContentViewCounts(ctx context.Context) int64 {
 	var sum int64
+	cols := r.schema.TableColumns("content_view_events")
+	if cols["content_id"] && cols["event_type"] {
+		r.db.WithContext(ctx).Raw(`
+			SELECT COALESCE(SUM(GREATEST(COALESCE(c.view_count,0), COALESCE(v.events,0))),0)
+			FROM contents c
+			LEFT JOIN (
+				SELECT content_id, COUNT(*) AS events FROM content_view_events
+				WHERE event_type IN ('playback','start') GROUP BY content_id
+			) v ON v.content_id = c.id`).Scan(&sum)
+		return sum
+	}
 	r.db.WithContext(ctx).Table("contents").Select("COALESCE(SUM(COALESCE(view_count,0)),0)").Scan(&sum)
+	return sum
+}
+
+func (r *analyticsGormRepo) SumMonthlyContentViewCounts(ctx context.Context, start, end time.Time) int64 {
+	var sum int64
+	cols := r.schema.TableColumns("content_view_events")
+	if !cols["content_id"] || !cols["created_at"] || !cols["event_type"] {
+		return 0
+	}
+	r.db.WithContext(ctx).Table("content_view_events").
+		Where("event_type IN ('playback','start') AND created_at >= ? AND created_at < ?", start, end).
+		Count(&sum)
 	return sum
 }
 

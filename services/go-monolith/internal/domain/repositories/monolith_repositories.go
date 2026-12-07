@@ -343,6 +343,7 @@ type AnalyticsAdminRepository interface {
 	SumMonthlyPaidRevenue(ctx context.Context, paidStatuses []string) float64
 	CountActiveUsersSince(ctx context.Context, interval string) int64
 	SumContentViewCounts(ctx context.Context) int64
+	SumMonthlyContentViewCounts(ctx context.Context, start, end time.Time) int64
 	GetTrendPoint(ctx context.Context, paidStatuses []string, start, end time.Time, label string) TrendPoint
 	GetDeviceBreakdown(ctx context.Context) []DeviceBreakdownItem
 	GetDashboardTopContent(ctx context.Context) []TopContentItem

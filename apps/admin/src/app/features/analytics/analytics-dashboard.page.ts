@@ -49,6 +49,7 @@ export interface DetailedAnalytics {
   failedPayments: number;
   concurrentStreams?: number;
   totalViews?: number;
+  monthlyViews?: number;
   uniqueViews24h?: number;
   watchEvents24h?: number;
   topContent: ContentLeaderboardItem[];
@@ -117,6 +118,24 @@ export interface DetailedAnalytics {
             <span class="label">Daily Active Users (DAU)</span>
             <h2>{{ (analytics?.dailyActiveUsers || 0) | number }}</h2>
             <span class="sub-growth green"><mat-icon>trending_up</mat-icon> Real-time Active</span>
+          </div>
+        </div>
+
+        <div class="metric-card blue">
+          <div class="card-icon"><mat-icon>visibility</mat-icon></div>
+          <div>
+            <span class="label">Lifetime Views</span>
+            <h2>{{ (analytics?.totalViews || 0) | number }}</h2>
+            <span class="sub-growth green"><mat-icon>all_inclusive</mat-icon> All-time playback views</span>
+          </div>
+        </div>
+
+        <div class="metric-card cyan">
+          <div class="card-icon"><mat-icon>calendar_month</mat-icon></div>
+          <div>
+            <span class="label">Views This Month</span>
+            <h2>{{ (analytics?.monthlyViews || 0) | number }}</h2>
+            <span class="sub-growth green"><mat-icon>date_range</mat-icon> Month to date</span>
           </div>
         </div>
 
@@ -752,6 +771,7 @@ export class AnalyticsDashboardPage implements OnInit, OnDestroy {
     failedPayments: 0,
     concurrentStreams: 0,
     totalViews: 0,
+    monthlyViews: 0,
     uniqueViews24h: 0,
     watchEvents24h: 0,
     topContent: [],
@@ -931,6 +951,8 @@ export class AnalyticsDashboardPage implements OnInit, OnDestroy {
     push('Summary', 'Daily Active Users', a.dailyActiveUsers || 0);
     push('Summary', 'Weekly Active Users', a.weeklyActiveUsers || 0);
     push('Summary', 'Monthly Active Users', a.monthlyActiveUsers || 0);
+    push('Summary', 'Lifetime Views', a.totalViews || 0);
+    push('Summary', 'Views This Month', a.monthlyViews || 0);
     push('Summary', 'Monthly Revenue (INR)', a.monthlyRevenue || 0);
     push('Summary', 'ARPU (INR)', a.arpu || 0);
     push('Summary', 'ARPPU (INR)', a.arppu || 0);

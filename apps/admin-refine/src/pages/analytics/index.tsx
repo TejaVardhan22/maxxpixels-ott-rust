@@ -31,6 +31,8 @@ import {
   DesktopOutlined,
   FundOutlined,
   HourglassOutlined,
+  EyeOutlined,
+  CalendarOutlined,
 } from "@ant-design/icons";
 import {
   ResponsiveContainer,
@@ -149,6 +151,8 @@ export const AnalyticsPage: React.FC = () => {
     push("Summary", "DAU", a.dailyActiveUsers || 0);
     push("Summary", "WAU", a.weeklyActiveUsers || 0);
     push("Summary", "MAU", a.monthlyActiveUsers || 0);
+    push("Summary", "Lifetime Views", a.totalViews || 0);
+    push("Summary", "Views This Month", a.monthlyViews || 0);
     push("Summary", "Monthly Revenue (INR)", a.monthlyRevenue || 0);
     push("Summary", "ARPU (INR)", a.arpu || 0);
     push("Summary", "ARPPU (INR)", a.arppu || 0);
@@ -328,6 +332,26 @@ export const AnalyticsPage: React.FC = () => {
             <Text type="secondary" style={{ fontSize: 11 }}>
               Total registered: {(analytics.totalUsers ?? 0).toLocaleString()}
             </Text>
+          </Card>
+        </Col>
+        <Col xs={24} sm={12} lg={5} xl={5} style={{ flex: "1 1 200px" }}>
+          <Card size="small">
+            <Statistic
+              title="Lifetime Views"
+              value={analytics.totalViews ?? 0}
+              prefix={<EyeOutlined style={{ color: "#1677ff" }} />}
+            />
+            <Text type="secondary" style={{ fontSize: 11 }}>All-time recorded playback views</Text>
+          </Card>
+        </Col>
+        <Col xs={24} sm={12} lg={5} xl={5} style={{ flex: "1 1 200px" }}>
+          <Card size="small">
+            <Statistic
+              title="Views This Month"
+              value={analytics.monthlyViews ?? 0}
+              prefix={<CalendarOutlined style={{ color: "#13c2c2" }} />}
+            />
+            <Text type="secondary" style={{ fontSize: 11 }}>Month to date</Text>
           </Card>
         </Col>
         <Col xs={24} sm={12} lg={5} xl={5} style={{ flex: "1 1 200px" }}>
