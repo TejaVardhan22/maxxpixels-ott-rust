@@ -3,7 +3,7 @@ import { Refine } from "@refinedev/core";
 import { RefineKbar, RefineKbarProvider } from "@refinedev/kbar";
 import "@refinedev/antd/dist/reset.css";
 
-import { App as AntdApp, Layout, Dropdown, Avatar, Spin, Typography } from "antd";
+import { App as AntdApp, Button, Layout, Dropdown, Avatar, Result, Spin, Typography } from "antd";
 import { BrowserRouter, Route, Routes, Outlet, Navigate, useNavigate } from "react-router";
 import routerProvider, { UnsavedChangesNotifier, DocumentTitleHandler } from "@refinedev/react-router";
 import { LogoutOutlined, SettingOutlined } from "@ant-design/icons";
@@ -141,14 +141,27 @@ const applyFavicon = (rawUrl: string) => {
 
 function AdminLayoutGate() {
   const [allowed, setAllowed] = useState<boolean | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
-    void hasAdminSession().then(result => {
-      if (active) setAllowed(result);
-    });
+    void hasAdminSession()
+      .then(result => { if (active) setAllowed(result); })
+      .catch(() => { if (active) setUnavailable(true); });
     return () => { active = false; };
-  }, []);
+  }, [attempt]);
 
+  if (unavailable) return (
+    <Result
+      status="warning"
+      title="Unable to check your Admin session"
+      subTitle="Check your connection and try again."
+      extra={<Button type="primary" onClick={() => {
+        setUnavailable(false);
+        setAttempt(current => current + 1);
+      }}>Try again</Button>}
+    />
+  );
   if (allowed === null) return <Spin fullscreen />;
   if (!allowed) return <Navigate to="/login" replace />;
   return <MainLayout />;

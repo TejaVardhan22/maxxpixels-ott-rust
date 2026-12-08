@@ -1,6 +1,6 @@
 import { getPortalDeviceId } from "../utils/deviceInfo";
 import type { AuthProvider } from "@refinedev/core";
-import { API_BASE, apiGet, clearPortalSession, hasPortalSession, USER_KEY } from "./api";
+import { API_BASE, apiGet, clearPortalSession, hasPortalSession, PortalHttpError, USER_KEY } from "./api";
 import { captureAdminException, isProducerPortalContext, syncAdminSentryUser } from "./sentry";
 
 export async function hasAdminSession(): Promise<boolean> {
@@ -8,8 +8,9 @@ export async function hasAdminSession(): Promise<boolean> {
   try {
     const session = await apiGet<{ allowed: boolean }>("/admin/session");
     return session.allowed === true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof PortalHttpError && (error.status === 401 || error.status === 403)) return false;
+    throw error;
   }
 }
 

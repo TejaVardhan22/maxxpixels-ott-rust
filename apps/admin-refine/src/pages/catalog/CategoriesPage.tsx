@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Tabs, Table, Button, Space, Modal, Form, Input, InputNumber, Switch, Select, Avatar, Tag, Popconfirm, message, Card, Typography } from "antd";
+import { Alert, Tabs, Table, Button, Space, Modal, Form, Input, InputNumber, Switch, Select, Avatar, Tag, Popconfirm, message, Card, Typography } from "antd";
 import { PlusOutlined, EditOutlined, DeleteOutlined, UserOutlined } from "@ant-design/icons";
 import { apiGet, apiPost, apiPut, apiDelete, extractArray } from "../../providers/api";
 import { MediaUpload } from "../../components/MediaUpload";
@@ -162,16 +162,18 @@ const CastCrewTab: React.FC = () => {
 const TaxonomyTab: React.FC<{ endpoint: string; label: string; idField?: string }> = ({ endpoint, label, idField = "id" }) => {
   const [rows, setRows] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<any>(null);
   const [form] = Form.useForm();
 
   const load = async () => {
     setLoading(true);
+    setLoadError("");
     try {
       setRows(extractArray(await apiGet(`/admin/${endpoint}`)));
-    } catch (e: any) {
-      message.error(e?.message || `Failed loading ${label}`);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : `Failed loading ${label}`);
     } finally {
       setLoading(false);
     }
@@ -201,6 +203,14 @@ const TaxonomyTab: React.FC<{ endpoint: string; label: string; idField?: string 
           Add {label}
         </Button>
       </Space>
+      {loadError && (
+        <Alert
+          type="error"
+          message={loadError}
+          action={<Button size="small" onClick={load}>Try again</Button>}
+          style={{ marginBottom: 12 }}
+        />
+      )}
       <Table
         rowKey={(r) => r[idField] ?? r.code ?? r.name}
         loading={loading}

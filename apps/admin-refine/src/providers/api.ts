@@ -24,10 +24,21 @@ export async function clearPortalSession(): Promise<void> {
 let portalRefresh: Promise<boolean> | undefined;
 
 function refreshPortalSession(): Promise<boolean> {
-  const request = () => fetch(`${API_BASE}/auth/portal/refresh`, { method: "POST" }).then((res) => res.ok);
+  const request = async () => {
+    const res = await fetch(`${API_BASE}/auth/portal/refresh`, { method: "POST" });
+    if (res.ok) return true;
+    if (res.status === 401 || res.status === 403) return false;
+    throw new Error(`Session refresh failed with HTTP ${res.status}`);
+  };
   return portalRefresh ??= Promise.resolve(navigator.locks
     ? navigator.locks.request("maxxpixels-portal-refresh", request)
-    : request()).catch(() => false).finally(() => { portalRefresh = undefined; });
+    : request()).finally(() => { portalRefresh = undefined; });
+}
+
+export class PortalHttpError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
 }
 
 function resolveUrl(path: string): string {
@@ -139,14 +150,19 @@ export async function apiRequest<T = any>(
   try {
     res = await fetch(resolveUrl(path), { ...options, headers });
   } catch (err) {
-    captureAdminException(err, { path, method: options.method || "GET" });
+    if (navigator.onLine !== false) {
+      captureAdminException(err, { path, method: options.method || "GET" });
+    }
     const rawNetMsg = err instanceof Error ? err.message : "Network error";
     throw new Error(sanitizePortalError(rawNetMsg));
   }
   if (res.status === 401 && options.credentials !== "omit" && path !== "/auth/portal-login") {
     const sameOrigin = new URL(resolveUrl(path), window.location.origin).origin === window.location.origin;
-    if (allowRefresh && sameOrigin && hasPortalSession() && await refreshPortalSession()) {
-      return apiRequest<T>(path, options, false);
+    if (allowRefresh && sameOrigin && hasPortalSession()) {
+      const refreshed = await refreshPortalSession().catch(() => {
+        throw new Error("Unable to verify your session right now. Check your connection and try again.");
+      });
+      if (refreshed) return apiRequest<T>(path, options, false);
     }
     void clearPortalSession();
     const isProducerRoute =
@@ -160,7 +176,7 @@ export async function apiRequest<T = any>(
     ) {
       window.location.href = loginPath;
     }
-    throw new Error("Please sign in to continue.");
+    throw new PortalHttpError("Please sign in to continue.", 401);
   }
   const text = await res.text();
   let json: any = {};
@@ -180,7 +196,7 @@ export async function apiRequest<T = any>(
         referenceId: refId,
       });
     }
-    throw new Error(sanitizePortalError(rawMsg, res.status, refId));
+    throw new PortalHttpError(sanitizePortalError(rawMsg, res.status, refId), res.status);
   }
   return (json?.data !== undefined ? json.data : json?.result !== undefined ? json.result : json) as T;
 }
