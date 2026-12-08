@@ -15,6 +15,7 @@ export default function ProducerDashboardPage() {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedContentId, setSelectedContentId] = useState<number | undefined>(undefined);
 
   const isProducerHost = typeof window !== "undefined" && window.location.hostname.toLowerCase().startsWith("producer.");
@@ -26,14 +27,36 @@ export default function ProducerDashboardPage() {
       return;
     }
     setLoading(true);
+    setLoadError(null);
     try {
       const qs = contentId ? `?contentId=${contentId}` : "";
       const res = await apiGet<any>(`/producer/analytics/dashboard${qs}`);
-      setData(res);
-      const sid = res?.selectedContentId || res?.content?.[0]?.id;
+      // The Monolith returns `summary` and `content`; the Go API compatibility
+      // handler returns `totalTitles` and `titles`. Normalize both here so a
+      // valid response from either service does not show an empty dashboard.
+      const rawContent = Array.isArray(res?.content) ? res.content : Array.isArray(res?.titles) ? res.titles : [];
+      const normalized = {
+        ...res,
+        profile: res?.profile || {},
+        summary: res?.summary || {
+          totalSubmissions: res?.totalTitles,
+          totalViews: res?.totalViews,
+          monthlyViews: res?.monthlyViews,
+          uniqueViews: res?.uniqueViews,
+          watchHours: res?.watchHours,
+          vastAdsPlayed: res?.vastAdsPlayed,
+          adsGateUniqueViews: res?.adsGateUniqueViews,
+        },
+        content: rawContent,
+        series: Array.isArray(res?.series) ? res.series : [],
+      };
+      setData(normalized);
+      const sid = normalized?.selectedContentId || normalized?.content?.[0]?.id;
       if (sid) setSelectedContentId(Number(sid));
     } catch (e: any) {
-      message.error(e?.message || "Failed to load producer dashboard");
+      const error = e?.message || "Failed to load producer dashboard";
+      setLoadError(error);
+      message.error(error);
     } finally {
       setLoading(false);
     }
@@ -79,6 +102,16 @@ export default function ProducerDashboardPage() {
           <Button danger icon={<LogoutOutlined />} onClick={logout}>Logout</Button>
         </Space>
       </div>
+
+      {loadError && !loading ? (
+        <Card style={{ marginBottom: 16 }}>
+          <Space direction="vertical">
+            <Text type="danger">Dashboard data could not be loaded.</Text>
+            <Text type="secondary">{loadError}</Text>
+            <Button icon={<ReloadOutlined />} onClick={() => load(selectedContentId)}>Try again</Button>
+          </Space>
+        </Card>
+      ) : null}
 
       <Spin spinning={loading}>
         <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
