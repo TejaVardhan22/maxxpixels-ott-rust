@@ -230,11 +230,24 @@ func (r *catalogAdminGormRepo) GetPublicCatalogDetail(ctx context.Context, idOrS
 		}
 		out["rentPrice"] = offer["price"]
 		out["rent_price"] = offer["price"]
-		out["validityHours"] = offer["validityHours"]
-		out["validity_hours"] = offer["validityHours"]
+		setRentalDuration(out, ToInt64(offer["validityHours"]))
 		out["currency"] = offer["currency"]
 	}
 	return publicContentRow(out), nil
+}
+
+func setRentalDuration(row map[string]interface{}, hours int64) {
+	if hours <= 0 {
+		return
+	}
+	row["validityHours"] = hours
+	row["validity_hours"] = hours
+	row["rentalDurationHours"] = hours
+	// Older mobile versions read the day fields on title detail and otherwise
+	// use their built-in two-day default.
+	days := float64(hours) / 24
+	row["rentDay"] = days
+	row["rent_day"] = days
 }
 
 func (r *catalogAdminGormRepo) ListPublicCategoryContent(ctx context.Context, categoryIDOrSlug string) ([]map[string]interface{}, error) {

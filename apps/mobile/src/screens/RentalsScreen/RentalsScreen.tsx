@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useIsFocused, useNavigation } from '@react-navigation/native';
 import { ArrowLeft, Clapperboard, Film, ShoppingBag, Check } from 'lucide-react-native';
 import { AppTheme } from '../../core/theme';
 import { CatalogService } from '../../services/catalogService';
@@ -21,33 +21,35 @@ import { AdMobBanner } from '../../components/AdMobBanner';
 export const RentalsScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
+  const isFocused = useIsFocused();
   const { user } = useAuth();
+  const userId = user?.id;
 
   const [activeTab, setActiveTab] = useState<'available' | 'myRentals'>('available');
   const [availableItems, setAvailableItems] = useState<CatalogItem[]>([]);
   const [myRentals, setMyRentals] = useState<CatalogItem[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const loadData = async () => {
+  useEffect(() => {
+    if (!isFocused) return;
+    let active = true;
     setLoading(true);
-    try {
-      const [avail, rented] = await Promise.all([
-        CatalogService.getRentableContent(),
-        user?.id ? CatalogService.getMyRentals(user.id) : Promise.resolve([]),
-      ]);
-      setAvailableItems(avail);
+    void Promise.all([
+      CatalogService.getRentableContent(),
+      userId ? CatalogService.getMyRentals(userId) : Promise.resolve([]),
+    ]).then(([available, rented]) => {
+      if (!active) return;
+      setAvailableItems(available);
       setMyRentals(rented);
-    } catch {
+    }).catch(() => {
+      if (!active) return;
       setAvailableItems([]);
       setMyRentals([]);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadData();
-  }, [user]);
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [isFocused, userId]);
 
   const currentList = activeTab === 'available' ? availableItems : myRentals;
 

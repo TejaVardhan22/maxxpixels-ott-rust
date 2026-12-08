@@ -4,7 +4,7 @@ export function getRentalOffer(item: CatalogItem) {
   const price = item.rentPrice;
   const hours = item.rentValidityHours ?? Number(item.rentDay) * 24;
   if (price === undefined || !Number.isFinite(price) || price <= 0 || !Number.isSafeInteger(hours) || hours <= 0) return null;
-  const dayBased = hours % 24 === 0;
+  const dayBased = hours > 24 && hours % 24 === 0;
   const value = dayBased ? hours / 24 : hours;
   const unit = dayBased ? 'day' : 'hour';
   const currency = (item.rentCurrency || 'INR').toUpperCase();

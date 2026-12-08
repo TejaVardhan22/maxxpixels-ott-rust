@@ -351,7 +351,8 @@ export function parseCatalogItem(json: any): CatalogItem {
       ? Number(json.rentPrice ?? json.rent_price ?? json.price) || undefined
       : undefined,
     rentDay: Number(json.rentDay ?? json.rent_day) || undefined,
-    rentValidityHours: Number(json.validityHours ?? json.validity_hours ?? json.rentalDurationHours) || undefined,
+    rentValidityHours: Number(json.validityHours ?? json.validity_hours ?? json.rentalDurationHours ??
+      json.rental_duration_hours ?? json.rentValidityHours) || undefined,
     rentCurrency: typeof json.currency === 'string' ? json.currency : undefined,
     cast: castList,
     videoUrl: rawStream ? AppConfig.normalizeMediaUrl(rawStream) : undefined,

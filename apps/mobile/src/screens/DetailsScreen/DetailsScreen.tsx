@@ -15,7 +15,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useIsFocused, useNavigation, useRoute } from '@react-navigation/native';
 import Svg, { Defs, LinearGradient, Stop, Rect } from 'react-native-svg';
 import {
   ArrowLeft,
@@ -76,6 +76,7 @@ export const DetailsScreen: React.FC = () => {
   const [failedLogo, setFailedLogo] = useState(false);
 
   const activeMovieId = route.params?.movie?.id || route.params?.id || movie.id;
+  const isFocused = useIsFocused();
 
   useEffect(() => {
     if (route.params?.movie && route.params.movie.id && route.params.movie.id !== movie.id) {
@@ -84,6 +85,7 @@ export const DetailsScreen: React.FC = () => {
   }, [route.params?.movie]);
 
   useEffect(() => {
+    if (!isFocused) return;
     let isMounted = true;
     setLoading(true);
 
@@ -130,7 +132,7 @@ export const DetailsScreen: React.FC = () => {
     return () => {
       isMounted = false;
     };
-  }, [activeMovieId]);
+  }, [activeMovieId, isFocused]);
 
   const handlePlayOrRent = async () => {
     // 1. Mandatory Login Guard: Users must sign in to stream or rent content
