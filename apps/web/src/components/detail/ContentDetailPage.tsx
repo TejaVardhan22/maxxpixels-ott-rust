@@ -35,6 +35,8 @@ import { useStoredUser } from '@/lib/auth';
 import { userPageHref } from '@/lib/userRoutes';
 import { trackEvent, trackFbEvent } from '@/lib/analytics';
 import PlayButtonGuard from '@/components/play/PlayButtonGuard';
+import SubscribeModal from '@/components/auth/SubscribeModal';
+import { playbackErrorAction } from '@/lib/playbackAccess';
 import { setPendingPlayback } from '@/lib/playbackSession';
 import TrailerPlayerModal from '@/components/trailer/TrailerPlayerModal';
 import RentButton from '@/components/payment/RentButton';
@@ -226,6 +228,7 @@ function ContentDetailInner({
 
   const [trailerOpen, setTrailerOpen] = useState(false);
   const [playbackError, setPlaybackError] = useState('');
+  const [renewalOpen, setRenewalOpen] = useState(false);
   const [rented, setRented] = useState(false);
   const [imageIndex, setImageIndex] = useState(0);
   const [posterIndex, setPosterIndex] = useState(0);
@@ -349,11 +352,6 @@ function ContentDetailInner({
       return;
     }
 
-    if (isPremiumContent && Number(user?.is_buy ?? 0) !== 1) {
-      router.push('/subscription');
-      return;
-    }
-
     try {
       setPlaybackError('');
       let streamUrl = '';
@@ -418,6 +416,10 @@ function ContentDetailInner({
       }
       setPlaybackError('This title is not available for streaming yet. Please check back later.');
     } catch (e: any) {
+      if (playbackErrorAction(e) === 'subscribe') {
+        setRenewalOpen(true);
+        return;
+      }
       const msg = String(e?.message || '');
       setPlaybackError(
         msg && !/no playable stream/i.test(msg)
@@ -430,16 +432,8 @@ function ContentDetailInner({
   const startEpisodePlayback = async (ep: Episode) => {
     const eid = Number(ep.id);
     if (!Number.isFinite(eid)) return;
-    const epRaw = ep as unknown as Record<string, unknown>;
-    const isEpPremium = ep.is_premium === 1 || epRaw?.is_premium === 1 || isPremiumContent;
-
     if (!user?.id) {
       router.push(`/login?redirect=${encodeURIComponent(getWatchUrl(content as any, eid))}`);
-      return;
-    }
-
-    if (Number(user?.is_buy ?? 0) !== 1) {
-      router.push('/subscription');
       return;
     }
 
@@ -472,6 +466,10 @@ function ContentDetailInner({
       });
       router.push(getWatchUrl(content as any, eid));
     } catch (e: any) {
+      if (playbackErrorAction(e) === 'subscribe') {
+        setRenewalOpen(true);
+        return;
+      }
       const msg = String(e?.message || '');
       setPlaybackError(
         msg && !/no playable stream/i.test(msg)
@@ -538,6 +536,7 @@ function ContentDetailInner({
 
   return (
     <div className="min-h-screen bg-[#0A0A0A] pb-16 text-white">
+      <SubscribeModal open={renewalOpen} onClose={() => setRenewalOpen(false)} title={titleVal} />
       {/* FRAMED NETFLIX-STYLE CINEMA HERO BILLBOARD */}
       <section className="mx-auto w-full max-w-[1560px] px-3 pt-[104px] sm:px-6 sm:pt-[112px] lg:px-10 lg:pt-[82px]">
         <div

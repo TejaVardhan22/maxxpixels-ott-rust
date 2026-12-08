@@ -425,7 +425,7 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 	if planID > 0 {
 		pn, err := s.repo.GetPlanByID(ctx, planID)
 		if err != nil {
-			return nil, NotFoundErr(fmt.Sprintf("Subscription plan %d not found", planID))
+			return nil, NotFoundErr("This plan is unavailable. Choose an active subscription plan.")
 		}
 		if b, ok := pn["singleUseOnly"].(bool); ok && b {
 			if s.repo.HasUserUsedSingleUsePlan(ctx, uid, planID) {

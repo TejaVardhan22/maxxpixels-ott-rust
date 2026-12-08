@@ -213,7 +213,7 @@ type PlaybackAdminRepository interface {
 	IsUserDeviceRevoked(ctx context.Context, userID int64, deviceID string) bool
 	GetPlaybackSessionMeta(ctx context.Context, sessionTok string) (userID int64, deviceID string, isActive bool)
 	PlaybackMediaAllowed(ctx context.Context, sessionID string, userID int64) (bool, error)
-	PlaybackEntitlementAllowed(ctx context.Context, sessionID string, userID int64) (bool, error)
+	PlaybackEntitlementDenial(ctx context.Context, sessionID string, userID int64) (string, error)
 	GetWatchHistoryResumePosition(ctx context.Context, userID, contentID int64) int64
 	UpsertWatchHistory(ctx context.Context, uid, pid, contentID, episodeID, posSecs, durSecs int64, pct float64, completed bool, now time.Time) error
 	DeleteWatchHistory(ctx context.Context, userID, contentID int64) error

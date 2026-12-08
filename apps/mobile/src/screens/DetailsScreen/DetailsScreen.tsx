@@ -291,13 +291,15 @@ export const DetailsScreen: React.FC = () => {
           navigation.navigate('Login');
           return;
         }
-        Toast.warning(
+        const viewPlans = await SweetAlert.confirm(
+          'Subscription required',
           user?.isBuy === 1
-            ? 'Your VIP membership has expired. Please renew your plan to continue watching.'
-            : 'An active subscription is required to stream this title. Please choose a plan.',
-          'Subscription Required'
+            ? 'Your subscription has ended. Choose an active plan to keep watching.'
+            : 'Choose an active subscription plan to continue watching.',
+          'View active plans',
+          'Not now'
         );
-        navigation.navigate('Subscription');
+        if (viewPlans) navigation.navigate('Subscription');
         return;
       }
     }

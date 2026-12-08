@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getUserToken } from '@ott/shared';
 import { getWebDeviceId } from '@/lib/device';
+import { playbackAccessAction, type PlaybackAccessAction } from '@/lib/playbackAccess';
 
 /**
  * Sends playback telemetry to the Rust API.
@@ -33,6 +34,7 @@ export interface PlaybackTrackingOptions {
 
 export interface PlaybackTracking {
   accessExpired: boolean;
+  accessAction?: PlaybackAccessAction;
   /** Call from the player's timeupdate tick; feeds the next heartbeat. */
   reportProgress: (positionSeconds: number, durationSeconds?: number) => void;
   /** Call when playback reaches the end so the title is marked completed and removed from Continue Watching. */
@@ -68,7 +70,7 @@ export function usePlaybackTracking({
   deviceType = 'WEB',
   awaitingAuthorization = false,
 }: PlaybackTrackingOptions): PlaybackTracking {
-  const [expiredSession, setExpiredSession] = useState<string>();
+  const [expiredSession, setExpiredSession] = useState<{ token: string; action?: PlaybackAccessAction }>();
   const positionRef = useRef(0);
   const durationRef = useRef(0);
   // Ids can resolve after the session token arrives (slug-only watch routes),
@@ -141,7 +143,7 @@ export function usePlaybackTracking({
         if (!response.ok) return;
         const result = await response.json();
         if (active && result.active === false && result.code === 'PLAYBACK_ACCESS_EXPIRED') {
-          setExpiredSession(sessionToken);
+          setExpiredSession({ token: sessionToken, action: playbackAccessAction(result.reason) });
           window.clearInterval(interval);
         }
       } catch {
@@ -224,5 +226,6 @@ export function usePlaybackTracking({
     [deviceType, sessionToken],
   );
 
-  return { accessExpired: Boolean(sessionToken && expiredSession === sessionToken), reportProgress, reportCompleted };
+  const expiry = expiredSession?.token === sessionToken ? expiredSession : undefined;
+  return { accessExpired: Boolean(expiry), accessAction: expiry?.action, reportProgress, reportCompleted };
 }

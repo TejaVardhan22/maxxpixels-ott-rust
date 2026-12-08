@@ -32,7 +32,7 @@ import {
   Settings,
   X,
 } from 'lucide-react-native';
-import { PlaybackService } from '../../services/playbackService';
+import { getPlaybackRecovery, PlaybackService, type PlaybackRecovery } from '../../services/playbackService';
 import { nextAd, PlaybackAd } from '../../services/adPlayback';
 import { VastService } from '../../services/vastService';
 import { PlaybackConfig } from '../../types';
@@ -63,6 +63,7 @@ export default function PlayerScreen() {
   const active = useRef<PlaybackAd | undefined>(undefined),
     ended = useRef(false);
   const [config, setConfig] = useState<PlaybackConfig>();
+  const [recovery, setRecovery] = useState<PlaybackRecovery>();
   // Latest authorized session/config, read by the unmount cleanup.
   const sessionTokenRef = useRef<string | undefined>(undefined);
   const configRef = useRef<PlaybackConfig | undefined>(undefined);
@@ -116,6 +117,7 @@ export default function PlayerScreen() {
     let cancelled = false;
     setLoading(true);
     setError('');
+    setRecovery(undefined);
     setConfig(undefined);
     played.current.clear();
     impressions.current.clear();
@@ -180,6 +182,7 @@ export default function PlayerScreen() {
       })
       .catch(e => {
         if (!cancelled) {
+          setRecovery(getPlaybackRecovery(e?.payload?.code));
           const rawMsg = e.message || '';
           const userFriendlyError = rawMsg.includes('prisma') || rawMsg.includes('constraint')
             ? 'Playback stream is currently synchronizing. Please try again in a moment.'
@@ -241,6 +244,34 @@ export default function PlayerScreen() {
     },
     [contentId],
   );
+  useEffect(() => {
+    const token = config?.sessionToken;
+    if (!token || !focused || recovery) return;
+    let mounted = true;
+    let pending = false;
+    const timer = setInterval(async () => {
+      if (pending || position.current <= 0) return;
+      pending = true;
+      try {
+        const next = await PlaybackService.sendHeartbeat(token, {
+          contentId: config?.contentId ?? contentId,
+          episodeId: config?.episodeId,
+          positionSeconds: position.current,
+          durationSeconds: total.current,
+        });
+        if (!mounted || !next) return;
+        setPaused(true);
+        setRecovery(next);
+        setError(next === 'subscribe'
+          ? 'Your subscription has ended. Choose an active plan to keep watching.'
+          : next === 'rent' ? 'Your rental has expired. Rent this title again to keep watching.' : 'Your playback access has expired.');
+      } finally {
+        pending = false;
+      }
+    }, 10_000);
+    return () => { mounted = false; clearInterval(timer); };
+  }, [config?.sessionToken, config?.contentId, config?.episodeId, contentId, focused, recovery]);
+
   const seek = (target: number) => {
     if (active.current || locked || duration <= 0) return;
     const seconds = Math.max(0, Math.min(duration, target));
@@ -345,19 +376,6 @@ export default function PlayerScreen() {
                 positionSeconds: data.currentTime,
                 durationSeconds: total.current,
               });
-              if (config?.sessionToken) {
-                void PlaybackService.sendHeartbeat(config.sessionToken, {
-                  contentId: config.contentId ?? contentId,
-                  episodeId: config.episodeId,
-                  positionSeconds: data.currentTime,
-                  durationSeconds: total.current,
-                }).then(accessExpired => {
-                  if (accessExpired) {
-                    setPaused(true);
-                    setError('Your playback access has expired.');
-                  }
-                });
-              }
             }
           }}
           onEnd={() => {
@@ -628,12 +646,24 @@ export default function PlayerScreen() {
         <View style={styles.error}>
           <Text style={styles.title}>Playback unavailable</Text>
           <Text style={[styles.text, { textAlign: 'center' }]}>{error}</Text>
-          {/subscription|expire|premium|plan|purchase|buy|auth/i.test(error) ? (
+          {recovery === 'subscribe' ? (
             <Pressable
               onPress={() => navigation.replace('Subscription')}
               style={[styles.option, { backgroundColor: '#2563EB', paddingHorizontal: 24, paddingVertical: 12, borderRadius: 8 }]}
             >
-              <Text style={[styles.text, { fontWeight: '800' }]}>Get Subscription</Text>
+              <Text style={[styles.text, { fontWeight: '800' }]}>View active plans</Text>
+            </Pressable>
+          ) : recovery === 'rent' ? (
+            <Pressable onPress={() => {
+              if (!contentId) {
+                navigation.goBack();
+                return;
+              }
+              navigation.replace('Details', {
+                movie: { ...route.params?.item, id: Number(contentId), name: title, isRented: 0, is_rented: 0, rentBuy: 0 },
+              });
+            }} style={styles.option}>
+              <Text style={styles.text}>View rental</Text>
             </Pressable>
           ) : (
             <Pressable

@@ -249,12 +249,12 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 		if !isAdmin {
 			if mode == "TVOD" {
 				if !s.repo.HasActiveTVODPurchase(ctx, uid, contentID) {
-					return nil, NewServiceJSONError(403, map[string]interface{}{"error": "TVOD rental required", "message": "Rental or purchase required for this content"})
+					return nil, NewServiceJSONError(403, map[string]interface{}{"error": "TVOD rental required", "code": "TVOD_RENTAL_REQUIRED", "message": "Rent this title to continue watching."})
 				}
 			} else {
 				hasSub, _ := s.repo.HasActiveSubscription(ctx, uid)
 				if !hasSub {
-					return nil, NewServiceJSONError(403, map[string]interface{}{"error": "Subscription required", "message": "An active subscription is required to watch this content"})
+					return nil, NewServiceJSONError(403, map[string]interface{}{"error": "Subscription required", "code": "SUBSCRIPTION_REQUIRED", "message": "Choose an active subscription plan to continue watching."})
 				}
 			}
 		}
@@ -480,15 +480,15 @@ func (s *PlaybackDomainService) Heartbeat(ctx context.Context, uid int64, body m
 		claims, signed := auth.FromContext(ctx)
 		adminPreview := uid > 0 && signed && claims.IsAdmin() && claims.LoginMethod == auth.PortalAdminTOTP && s.repo.IsAdminUser(ctx, uid)
 		if !adminPreview {
-			allowed, err := s.repo.PlaybackEntitlementAllowed(ctx, sessionTok, uid)
+			denial, err := s.repo.PlaybackEntitlementDenial(ctx, sessionTok, uid)
 			if err != nil {
 				return nil, fmt.Errorf("check playback entitlement: %w", err)
 			}
-			if !allowed {
+			if denial != "" {
 				_, _ = s.repo.UpdatePlaybackSession(ctx, uid, sessionTok, map[string]interface{}{
 					"status": "STOPPED", "is_active": false, "updated_at": now,
 				})
-				return map[string]interface{}{"status": "revoked", "active": false, "code": "PLAYBACK_ACCESS_EXPIRED", "message": "Your playback access has expired."}, nil
+				return map[string]interface{}{"status": "revoked", "active": false, "code": "PLAYBACK_ACCESS_EXPIRED", "reason": denial, "message": "Your playback access has expired."}, nil
 			}
 		}
 		foundCID, err := s.repo.UpdatePlaybackSession(ctx, uid, sessionTok, map[string]interface{}{

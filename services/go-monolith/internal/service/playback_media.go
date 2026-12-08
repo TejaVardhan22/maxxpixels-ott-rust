@@ -98,11 +98,11 @@ func (s *PlaybackDomainService) PlaybackMedia(ctx context.Context, ticket, asset
 		return result, ForbiddenErr("Playback session has ended")
 	}
 	if !claims.AdminPreview {
-		entitled, err := s.repo.PlaybackEntitlementAllowed(ctx, claims.Subject, claims.UserID)
+		denial, err := s.repo.PlaybackEntitlementDenial(ctx, claims.Subject, claims.UserID)
 		if err != nil {
 			return result, fmt.Errorf("check playback entitlement: %w", err)
 		}
-		if !entitled {
+		if denial != "" {
 			return result, ForbiddenErr("Your playback access has expired")
 		}
 	}

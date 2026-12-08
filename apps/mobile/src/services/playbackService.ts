@@ -7,6 +7,13 @@ import { AuthService } from './authService';
 import { AppConfig } from '../core/config';
 import { getPersistentDeviceId } from './deviceService';
 
+export type PlaybackRecovery = 'subscribe' | 'rent' | 'ended';
+
+export function getPlaybackRecovery(code: unknown): PlaybackRecovery | undefined {
+  if (code === 'SUBSCRIPTION_REQUIRED') return 'subscribe';
+  if (code === 'TVOD_RENTAL_REQUIRED') return 'rent';
+}
+
 export class PlaybackService {
   public static normalizePlaybackUrl(rawUrl?: any): string {
     const value = rawUrl ? String(rawUrl).trim() : '';
@@ -195,8 +202,8 @@ export class PlaybackService {
       positionSeconds?: number;
       durationSeconds?: number;
     },
-  ): Promise<boolean> {
-    if (!sessionToken) return false;
+  ): Promise<PlaybackRecovery | undefined> {
+    if (!sessionToken) return;
     const devType = Platform.OS === 'ios' ? 'IOS' : 'ANDROID';
     const deviceId = await getPersistentDeviceId();
     try {
@@ -217,9 +224,11 @@ export class PlaybackService {
         },
         { userToken: AuthService.authToken || undefined },
       );
-      return response?.active === false && response.code === "PLAYBACK_ACCESS_EXPIRED";
+      if (response?.active === false && response.code === 'PLAYBACK_ACCESS_EXPIRED') {
+        return getPlaybackRecovery(response.reason) ?? 'ended';
+      }
     } catch {
-      return false;
+      return undefined;
     }
   }
 

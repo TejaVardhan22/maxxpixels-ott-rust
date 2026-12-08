@@ -148,7 +148,7 @@ func (r *commerceGormRepo) CreateContentPurchase(ctx context.Context, row map[st
 
 func (r *commerceGormRepo) GetPlanByID(ctx context.Context, planID int64) (map[string]interface{}, error) {
 	var row map[string]interface{}
-	if err := r.db.WithContext(ctx).Table("plans").Where("id=?", planID).Take(&row).Error; err != nil {
+	if err := r.db.WithContext(ctx).Table("plans").Where("id = ? AND COALESCE(is_active, true)", planID).Take(&row).Error; err != nil {
 		return nil, err
 	}
 	return NormalizeRow(row), nil

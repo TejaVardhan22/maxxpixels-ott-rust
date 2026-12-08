@@ -22,6 +22,7 @@ import {
 } from '@ott/shared';
 import { consumePendingPlayback, type PendingPlayback } from '@/lib/playbackSession';
 import { usePlaybackTracking } from '@/lib/usePlaybackTracking';
+import { playbackErrorAction } from '@/lib/playbackAccess';
 import { useStoredUser } from '@/lib/auth';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -251,13 +252,15 @@ function WatchExperienceContent({
 
   const playbackSessionToken = pending?.sessionToken ?? playbackQuery.data?.sessionToken;
   const trackingEpisodeId = episodeIdParam ?? (activeVideoType === 2 ? activeVideoId : undefined);
-  const { accessExpired, reportProgress, reportCompleted } = usePlaybackTracking({
+  const { accessExpired, accessAction, reportProgress, reportCompleted } = usePlaybackTracking({
     contentId,
     episodeId: trackingEpisodeId,
     sessionToken: playbackSessionToken,
     deviceType: 'WEB',
     awaitingAuthorization: playbackQuery.isFetching,
   });
+
+  const nextAccessAction = accessAction ?? playbackErrorAction(playbackQuery.error);
 
   useEffect(() => {
     if (title && streamUrl) {
@@ -502,7 +505,11 @@ function WatchExperienceContent({
             </div>
             <p className="text-base font-bold text-white">Stream unavailable</p>
             <p className="mt-2 text-xs leading-relaxed text-zinc-400">
-              {accessExpired ? 'Your playback access has expired.' : playbackQuery.error?.message || 'Check your connection and try opening the title again.'}
+              {nextAccessAction === 'subscribe'
+                ? (accessExpired ? 'Your subscription has ended. Choose an active plan to keep watching.' : 'Choose an active subscription plan to continue watching.')
+                : nextAccessAction === 'rent'
+                  ? 'Rent this title to continue watching.'
+                  : accessExpired ? 'Your playback access has expired.' : playbackQuery.error?.message || 'Check your connection and try opening the title again.'}
             </p>
             <div className="mt-6 flex items-center justify-center gap-2.5">
               <button
@@ -513,10 +520,10 @@ function WatchExperienceContent({
                 Go Back
               </button>
               <Link
-                href={detailPageHref}
+                href={nextAccessAction === 'subscribe' ? '/subscription' : detailPageHref}
                 className="inline-flex h-10 items-center rounded-full bg-gradient-to-r from-[#FF6D2E] to-[#FF5500] px-6 text-xs font-bold text-white transition hover:brightness-110"
               >
-                View Details
+                {nextAccessAction === 'subscribe' ? 'View active plans' : nextAccessAction === 'rent' ? 'View rental' : 'View Details'}
               </Link>
             </div>
           </div>

@@ -33,7 +33,7 @@ export default function SubscribeModal({ open, onClose, title }: Props) {
           className="flex justify-center rounded-md bg-gradient-to-r from-[#FF6D2E] to-[#FF5500] py-3 text-sm font-bold text-white shadow-[0_8px_24px_rgba(255,109,46,0.35)] transition hover:brightness-110"
           onClick={onClose}
         >
-          View Plans
+          View active plans
         </Link>
         <button
           type="button"

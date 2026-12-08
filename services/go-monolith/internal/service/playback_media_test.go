@@ -21,8 +21,11 @@ func (r *playbackMediaRepo) PlaybackMediaAllowed(_ context.Context, sessionID st
 	return r.active && sessionID == "sess_test" && userID == 42, nil
 }
 
-func (r *playbackMediaRepo) PlaybackEntitlementAllowed(_ context.Context, _ string, _ int64) (bool, error) {
-	return !r.entitlementExpired, nil
+func (r *playbackMediaRepo) PlaybackEntitlementDenial(_ context.Context, _ string, _ int64) (string, error) {
+	if r.entitlementExpired {
+		return "TVOD_RENTAL_REQUIRED", nil
+	}
+	return "", nil
 }
 
 func TestPlaybackMediaStopsServingRevokedSessions(t *testing.T) {

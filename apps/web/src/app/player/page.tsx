@@ -88,7 +88,7 @@ function PlayerContent() {
       ? poster
       : undefined;
 
-  const { accessExpired, reportProgress } = usePlaybackTracking({
+  const { accessExpired, accessAction, reportProgress } = usePlaybackTracking({
     contentId: adVideoId,
     sessionToken: pending?.sessionToken,
     deviceType: 'WEB',
@@ -226,9 +226,13 @@ function PlayerContent() {
                 <div className="max-w-md rounded-2xl border border-white/10 bg-white/[0.04] p-6">
                   <Clapperboard className="mx-auto mb-3 text-primary-light" size={34} />
                   <p className="text-sm font-bold text-white">{accessExpired ? 'Your playback access has expired.' : 'No playable stream was provided.'}</p>
-                  <p className="mt-2 text-xs leading-5 text-white/55">
-                    Open a title detail page and press Play, or pass a valid Bunny HLS URL to this player.
-                  </p>
+                  {accessAction === 'subscribe' ? (
+                    <Link href="/subscription" className="mt-4 inline-block rounded-md bg-primary px-4 py-2 text-sm font-bold">View active plans</Link>
+                  ) : accessAction === 'rent' ? (
+                    <button type="button" onClick={() => window.history.back()} className="mt-4 inline-block rounded-md bg-primary px-4 py-2 text-sm font-bold">View rental</button>
+                  ) : !accessExpired ? (
+                    <p className="mt-2 text-xs leading-5 text-white/55">Open a title detail page and press Play.</p>
+                  ) : null}
                 </div>
               </div>
             )}

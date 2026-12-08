@@ -263,7 +263,7 @@ func (r *playbackGormRepo) PlaybackMediaAllowed(ctx context.Context, sessionID s
 	return count > 0, err
 }
 
-func (r *playbackGormRepo) PlaybackEntitlementAllowed(ctx context.Context, sessionID string, userID int64) (bool, error) {
+func (r *playbackGormRepo) PlaybackEntitlementDenial(ctx context.Context, sessionID string, userID int64) (string, error) {
 	const contentMode = `UPPER(COALESCE(NULLIF(BTRIM(c.monetization),''), NULLIF(BTRIM(c.access_type),''),
 		CASE WHEN c.is_premium THEN 'SVOD' ELSE 'AVOD' END))`
 	const mode = `CASE WHEN ` + contentMode + ` IN ('AVOD','FREE') THEN
@@ -271,19 +271,25 @@ func (r *playbackGormRepo) PlaybackEntitlementAllowed(ctx context.Context, sessi
 			WHEN e.is_premium OR UPPER(e.access_type) IN ('SVOD','PREMIUM') THEN 'SVOD'
 			ELSE 'AVOD' END
 		ELSE ` + contentMode + ` END`
-	var allowed bool
-	err := r.db.WithContext(ctx).Raw(`SELECT EXISTS (
-		SELECT 1 FROM playback_sessions ps JOIN contents c ON c.id = ps.content_id
+	var result struct{ Denial string }
+	query := r.db.WithContext(ctx).Raw(`SELECT CASE `+mode+`
+		WHEN 'AVOD' THEN ''
+		WHEN 'TVOD' THEN CASE WHEN EXISTS (SELECT 1 FROM content_purchases cp
+			WHERE cp.user_id = ps.user_id AND cp.content_id = ps.content_id AND `+activeRentalCondition+`)
+			THEN '' ELSE 'TVOD_RENTAL_REQUIRED' END
+		ELSE CASE WHEN EXISTS (SELECT 1 FROM subscriptions s WHERE s.user_id = ps.user_id AND `+r.schema.SubActiveWhere("s")+`)
+			THEN '' ELSE 'SUBSCRIPTION_REQUIRED' END
+		END AS denial
+		FROM playback_sessions ps JOIN contents c ON c.id = ps.content_id
 		LEFT JOIN episodes e ON e.id = ps.episode_id
-		WHERE (ps.session_id = ? OR ps.session_token = ?) AND COALESCE(ps.user_id, 0) = ?
-		AND CASE `+mode+`
-			WHEN 'AVOD' THEN TRUE
-			WHEN 'TVOD' THEN EXISTS (SELECT 1 FROM content_purchases cp
-				WHERE cp.user_id = ps.user_id AND cp.content_id = ps.content_id AND `+activeRentalCondition+`)
-			ELSE EXISTS (SELECT 1 FROM subscriptions s WHERE s.user_id = ps.user_id AND `+r.schema.SubActiveWhere("s")+`)
-		END
-	)`, sessionID, sessionID, userID).Scan(&allowed).Error
-	return allowed, err
+		WHERE (ps.session_id = ? OR ps.session_token = ?) AND COALESCE(ps.user_id, 0) = ? LIMIT 1`, sessionID, sessionID, userID).Scan(&result)
+	if query.Error != nil {
+		return "", query.Error
+	}
+	if query.RowsAffected == 0 {
+		return "PLAYBACK_SESSION_ENDED", nil
+	}
+	return result.Denial, nil
 }
 
 func (r *playbackGormRepo) GetWatchHistoryResumePosition(ctx context.Context, userID, contentID int64) int64 {
