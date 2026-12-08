@@ -250,6 +250,17 @@ func (r *producerGormRepo) EmailExists(ctx context.Context, email string) bool {
 }
 
 func (r *producerGormRepo) OnboardProducer(ctx context.Context, email, studioName, producerName, phone, passwordHash string, profile map[string]interface{}, now time.Time) (producerID, userID int64, err error) {
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		repo := *r
+		repo.db = tx
+		var onboardErr error
+		producerID, userID, onboardErr = repo.onboardProducer(ctx, email, producerName, phone, passwordHash, profile, now)
+		return onboardErr
+	})
+	return producerID, userID, err
+}
+
+func (r *producerGormRepo) onboardProducer(ctx context.Context, email, producerName, phone, passwordHash string, profile map[string]interface{}, now time.Time) (producerID, userID int64, err error) {
 	if err := r.db.WithContext(ctx).Raw("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", email).Scan(&userID).Error; err != nil {
 		return 0, 0, err
 	}
@@ -263,7 +274,9 @@ func (r *producerGormRepo) OnboardProducer(ctx context.Context, email, studioNam
 		if err := r.db.WithContext(ctx).Table("users").Create(userRow).Error; err != nil {
 			return 0, 0, fmt.Errorf("failed to create producer user: %w", err)
 		}
-		r.db.WithContext(ctx).Raw("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", email).Scan(&userID)
+		if err := r.db.WithContext(ctx).Table("users").Select("id").Where("LOWER(email) = LOWER(?)", email).Take(&userID).Error; err != nil {
+			return 0, 0, err
+		}
 	} else {
 		updUser := r.schema.FilterColumns("users", map[string]interface{}{
 			"password_hash": passwordHash,
@@ -282,22 +295,30 @@ func (r *producerGormRepo) OnboardProducer(ctx context.Context, email, studioNam
 	}
 
 	var prodRoleID int64
-	r.db.WithContext(ctx).Raw("SELECT id FROM roles WHERE UPPER(name) IN ('ROLE_PRODUCER','PRODUCER') ORDER BY CASE WHEN UPPER(name)='ROLE_PRODUCER' THEN 0 ELSE 1 END LIMIT 1").Scan(&prodRoleID)
+	if err := r.db.WithContext(ctx).Raw("SELECT id FROM roles WHERE UPPER(name) IN ('ROLE_PRODUCER','PRODUCER') ORDER BY CASE WHEN UPPER(name)='ROLE_PRODUCER' THEN 0 ELSE 1 END LIMIT 1").Scan(&prodRoleID).Error; err != nil {
+		return 0, userID, err
+	}
 	if prodRoleID == 0 {
 		roleRow := r.schema.FilterColumns("roles", map[string]interface{}{
 			"name": "ROLE_PRODUCER", "code": "ROLE_PRODUCER", "description": "Producer", "is_system_role": true, "created_at": now,
 		})
-		_ = r.db.WithContext(ctx).Table("roles").Create(roleRow).Error
-		r.db.WithContext(ctx).Raw("SELECT id FROM roles WHERE UPPER(name)='ROLE_PRODUCER' LIMIT 1").Scan(&prodRoleID)
+		if err := r.db.WithContext(ctx).Table("roles").Create(roleRow).Error; err != nil {
+			return 0, userID, err
+		}
+		if err := r.db.WithContext(ctx).Table("roles").Select("id").Where("UPPER(name)='ROLE_PRODUCER'").Take(&prodRoleID).Error; err != nil {
+			return 0, userID, err
+		}
 	}
-	if userID > 0 && prodRoleID > 0 {
-		r.db.WithContext(ctx).Exec("INSERT INTO user_roles(user_id,role_id) VALUES (?,?) ON CONFLICT DO NOTHING", userID, prodRoleID)
+	if err := r.db.WithContext(ctx).Exec("INSERT INTO user_roles(user_id,role_id) VALUES (?,?) ON CONFLICT DO NOTHING", userID, prodRoleID).Error; err != nil {
+		return 0, userID, err
 	}
 
 	r.keys.SealMap("producer_profiles", profile)
 	profile["user_id"] = userID
 	var existingID int64
-	r.db.WithContext(ctx).Raw("SELECT id FROM producer_profiles WHERE user_id = ? OR LOWER(COALESCE(email,'')) = LOWER(?) LIMIT 1", userID, email).Scan(&existingID)
+	if err := r.db.WithContext(ctx).Raw("SELECT id FROM producer_profiles WHERE user_id = ? OR LOWER(COALESCE(email,'')) = LOWER(?) LIMIT 1", userID, email).Scan(&existingID).Error; err != nil {
+		return 0, userID, err
+	}
 	if existingID > 0 {
 		cleanProfile := r.schema.FilterColumns("producer_profiles", profile)
 		if err := r.db.WithContext(ctx).Table("producer_profiles").Where("id = ?", existingID).Updates(cleanProfile).Error; err != nil {
@@ -309,7 +330,9 @@ func (r *producerGormRepo) OnboardProducer(ctx context.Context, email, studioNam
 		if err := r.db.WithContext(ctx).Table("producer_profiles").Create(cleanProfile).Error; err != nil {
 			return 0, userID, fmt.Errorf("failed to create producer profile: %w", err)
 		}
-		r.db.WithContext(ctx).Raw("SELECT id FROM producer_profiles WHERE user_id = ? ORDER BY id DESC LIMIT 1", userID).Scan(&existingID)
+		if err := r.db.WithContext(ctx).Table("producer_profiles").Select("id").Where("user_id = ?", userID).Take(&existingID).Error; err != nil {
+			return 0, userID, err
+		}
 	}
 	return existingID, userID, nil
 }
@@ -383,10 +406,15 @@ func (r *producerGormRepo) GetProducerByRequestUser(ctx context.Context, userID 
 		return nil, 0, gorm.ErrRecordNotFound
 	}
 	var row map[string]interface{}
-	err := r.db.WithContext(ctx).Table("producer_profiles p").Select("p.id, p.user_id, p.studio_name, p.company_name, p.email, p.status").
+	err := r.db.WithContext(ctx).Table("producer_profiles p").
+		Select("p.id, p.user_id, to_jsonb(p)->>'studio_name' AS studio_name, p.company_name, p.email, to_jsonb(p)->>'status' AS status").
 		Joins("JOIN users u ON u.id = p.user_id").
 		Where("p.user_id = ? AND p.is_active = TRUE", userID).
-		Where("UPPER(COALESCE(NULLIF(to_jsonb(p)->>'status', ''), to_jsonb(p)->>'kyc_status', '')) = 'APPROVED'").
+		Where(`CASE
+			WHEN NULLIF(BTRIM(to_jsonb(p)->>'status'), '') IS NOT NULL
+				THEN UPPER(BTRIM(to_jsonb(p)->>'status')) IN ('APPROVED', 'ACTIVE')
+			ELSE UPPER(BTRIM(COALESCE(to_jsonb(p)->>'kyc_status', ''))) = 'APPROVED'
+		END`).
 		Where("UPPER(COALESCE(u.status, '')) NOT IN ('BLOCKED', 'SUSPENDED', 'DEACTIVATED', 'DELETED')").
 		Where(`EXISTS (
 			SELECT 1 FROM user_roles ur JOIN roles role ON role.id = ur.role_id

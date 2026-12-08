@@ -2,10 +2,10 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
-import { Card, Row, Col, Typography, Table, Tag, Select, Space, Button, Spin, message, Statistic, theme } from "antd";
+import { Card, Row, Col, Typography, Table, Tag, Select, Space, Button, Spin, Statistic, theme } from "antd";
 import { LogoutOutlined, ReloadOutlined } from "@ant-design/icons";
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
-import { apiGet, hasPortalSession, clearPortalSession, USER_KEY } from "../../providers/api";
+import { apiGet, hasPortalSession, clearPortalSession } from "../../providers/api";
 import { registerPortalDevice } from "../../utils/deviceInfo";
 
 const { Title, Text } = Typography;
@@ -56,7 +56,6 @@ export default function ProducerDashboardPage() {
     } catch (e: any) {
       const error = e?.message || "Failed to load producer dashboard";
       setLoadError(error);
-      message.error(error);
     } finally {
       setLoading(false);
     }
@@ -113,7 +112,7 @@ export default function ProducerDashboardPage() {
         </Card>
       ) : null}
 
-      <Spin spinning={loading}>
+      {data && !loadError ? <Spin spinning={loading}>
         <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
           <Col xs={12} md={4}><Card ><Statistic title="Content" value={summary.totalSubmissions || 0} /></Card></Col>
           <Col xs={12} md={4}><Card ><Statistic title="Total Views" value={summary.totalViews || 0} /></Card></Col>
@@ -191,7 +190,7 @@ export default function ProducerDashboardPage() {
             </Card>
           </Col>
         </Row>
-      </Spin>
+      </Spin> : loading ? <Spin /> : null}
     </div>
   );
 }

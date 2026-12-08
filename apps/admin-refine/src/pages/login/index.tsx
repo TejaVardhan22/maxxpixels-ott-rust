@@ -3,7 +3,7 @@ import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { Button, Card, Input, Typography, Checkbox, message } from "antd";
 import { UserOutlined, LockOutlined, MailOutlined } from "@ant-design/icons";
-import { apiGet, apiPost, USER_KEY } from "../../providers/api";
+import { getPublicSettings, apiPost, USER_KEY } from "../../providers/api";
 import { usePortalAuthenticator } from "../../components/PortalAuthenticator";
 
 const { Title, Text } = Typography;
@@ -20,7 +20,7 @@ export const LoginPage: React.FC = () => {
   const authenticator = usePortalAuthenticator();
 
   useEffect(() => {
-    apiGet<any>("/settings/public")
+    getPublicSettings<any>()
       .then((res) => {
         const s = res?.settings && typeof res.settings === "object" ? res.settings : res || {};
         const logo = String(s.darkLogoUrl || s.logoUrl || res?.darkLogoUrl || res?.logoUrl || "").trim();

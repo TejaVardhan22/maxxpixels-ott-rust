@@ -4,7 +4,7 @@ import { usePortalAuthenticator } from "../../components/PortalAuthenticator";
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { Button, Card, Input, Typography, message } from "antd"
-import { apiGet, apiPost, clearPortalSession, USER_KEY } from "../../providers/api";
+import { getPublicSettings, apiPost, clearPortalSession, USER_KEY } from "../../providers/api";
 import { getPortalDeviceId, registerPortalDevice } from "../../utils/deviceInfo";
 
 const { Title, Text } = Typography;
@@ -20,7 +20,7 @@ export const ProducerLoginPage: React.FC = () => {
   const authenticator = usePortalAuthenticator();
 
   useEffect(() => {
-    apiGet<any>("/settings/public")
+    getPublicSettings<any>()
       .then((res) => {
         const s = res?.settings && typeof res.settings === "object" ? res.settings : res || {};
         const logo = String(s.darkLogoUrl || s.logoUrl || res?.darkLogoUrl || res?.logoUrl || "").trim();

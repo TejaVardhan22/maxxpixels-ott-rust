@@ -143,7 +143,7 @@ export async function apiRequest<T = any>(
     const rawNetMsg = err instanceof Error ? err.message : "Network error";
     throw new Error(sanitizePortalError(rawNetMsg));
   }
-  if (res.status === 401 && path !== "/auth/portal-login") {
+  if (res.status === 401 && options.credentials !== "omit" && path !== "/auth/portal-login") {
     const sameOrigin = new URL(resolveUrl(path), window.location.origin).origin === window.location.origin;
     if (allowRefresh && sameOrigin && hasPortalSession() && await refreshPortalSession()) {
       return apiRequest<T>(path, options, false);
@@ -186,6 +186,7 @@ export async function apiRequest<T = any>(
 }
 
 export const apiGet = <T = any>(path: string) => apiRequest<T>(path, { method: "GET" });
+export const getPublicSettings = <T = any>() => apiRequest<T>("/settings/public", { credentials: "omit" });
 export const apiPost = <T = any>(path: string, body?: any) =>
   apiRequest<T>(path, { method: "POST", body: body !== undefined ? JSON.stringify(body) : undefined });
 export const apiPut = <T = any>(path: string, body?: any) =>

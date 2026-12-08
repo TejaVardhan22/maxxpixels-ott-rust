@@ -11,7 +11,7 @@ import { LogoutOutlined, SettingOutlined } from "@ant-design/icons";
 import { ColorModeContextProvider } from "./contexts/color-mode";
 import { dataProvider } from "./providers/data";
 import { authProvider, hasAdminSession } from "./providers/auth";
-import { apiGet, hasPortalSession, clearPortalSession, USER_KEY } from "./providers/api";
+import { getPublicSettings, hasPortalSession, clearPortalSession, USER_KEY } from "./providers/api";
 import Sidebar from "./components/sidebar";
 
 import LoginPage from "./pages/login";
@@ -165,7 +165,7 @@ const MainLayout: React.FC = () => {
   useEffect(() => {
     const loadBrand = async () => {
       try {
-        const res = await apiGet<any>("/settings/public");
+        const res = await getPublicSettings<any>();
         const { logo, name, favicon } = extractBranding(res);
         if (logo) {
           setBrandLogo(logo);
@@ -301,7 +301,7 @@ function App() {
   useEffect(() => {
     const syncGlobalFavicon = async () => {
       try {
-        const res = await apiGet<any>("/settings/public");
+        const res = await getPublicSettings<any>();
         const { favicon } = extractBranding(res);
         if (favicon) applyFavicon(favicon);
       } catch {

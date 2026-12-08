@@ -446,8 +446,11 @@ func (s *ProducerDomainService) GetProducerPortalAnalytics(ctx context.Context, 
 		return nil, UnauthorizedErr("unauthorized")
 	}
 	profile, pid, err := s.repo.GetProducerByRequestUser(ctx, uid)
-	if err != nil || pid == 0 {
-		return nil, NotFoundErr("producer profile not found")
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) || pid == 0 {
+		return nil, NotFoundErr("There is no active, approved producer profile linked to this account. Ask your MaxxPixels administrator to check your producer profile.")
 	}
 	rows, err := s.repo.ListProducerAnalyticsContent(ctx, pid)
 	if err != nil {
@@ -527,7 +530,10 @@ func (s *ProducerDomainService) GetProducerPortalContent(ctx context.Context, ui
 		return nil, UnauthorizedErr("unauthorized")
 	}
 	_, pid, err := s.repo.GetProducerByRequestUser(ctx, uid)
-	if err != nil || pid == 0 {
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) || pid == 0 {
 		return nil, NotFoundErr("producer profile not found")
 	}
 	if contentID > 0 {

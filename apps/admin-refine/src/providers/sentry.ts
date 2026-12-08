@@ -39,6 +39,13 @@ export function initAdminSentry(): boolean {
   if (initialized) return true;
   const dsn = (import.meta.env.VITE_SENTRY_DSN || "").trim();
   if (!dsn) return false;
+  try {
+    const loopback = ["localhost", "127.0.0.1", "[::1]"];
+    const dsnHost = new URL(dsn).hostname;
+    if (loopback.includes(dsnHost) && !loopback.includes(window.location.hostname)) return false;
+  } catch {
+    return false;
+  }
 
   Sentry.init({
     dsn,
