@@ -274,10 +274,20 @@ func (c *CommerceController) AdminPayments(w http.ResponseWriter, r *http.Reques
 		WriteJSON(w, rows)
 		return
 	}
-	if len(parts) == 1 && parts[0] == "tvod" {
+	if parts[0] == "tvod" && (len(parts) == 1 || (len(parts) == 2 && parts[1] == "export")) {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		export := len(parts) == 2
+		filter, err := tvodPurchaseFilter(r, export)
+		if err != nil {
+			WriteErrorJSON(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if export {
+			c.downloadTVODPurchases(w, r, filter)
 			return
 		}
 		page := 1
@@ -289,7 +299,7 @@ func (c *CommerceController) AdminPayments(w http.ResponseWriter, r *http.Reques
 			}
 			page = int(value)
 		}
-		result, err := c.svc.AdminListTVODPurchases(ctx, strings.TrimSpace(r.URL.Query().Get("search")), page)
+		result, err := c.svc.AdminListTVODPurchases(ctx, filter, page)
 		if err != nil {
 			WriteServiceError(w, err)
 			return

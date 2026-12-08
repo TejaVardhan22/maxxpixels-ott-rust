@@ -248,6 +248,18 @@ type RazorpaySubscriptionTarget struct {
 	SubscriptionID string
 }
 
+type TVODPurchaseFilter struct {
+	Search, Title string
+	From, Before  time.Time
+}
+
+type TVODPurchaseExportRow struct {
+	ID, ContentID, UserID                               int64
+	ContentTitle, UserName, UserEmail, Currency, Status string
+	PurchasedAt, ExpiresAt                              *time.Time
+	AmountPaid                                          *float64
+}
+
 // CommerceAdminRepository handles plans, subscriptions, payment orders, payments, TVOD, coupons, and Razorpay sync.
 type CommerceAdminRepository interface {
 	HasActiveSubscription(ctx context.Context, userID int64) (bool, map[string]interface{})
@@ -278,7 +290,8 @@ type CommerceAdminRepository interface {
 
 	AdminGetPaymentAnalytics(ctx context.Context) (totalRevenue float64, activeSubs, txCount int64)
 	AdminListPayments(ctx context.Context, search, billingType string) ([]map[string]interface{}, error)
-	AdminListTVODPurchases(ctx context.Context, search string, offset, limit int) ([]map[string]interface{}, int64, error)
+	AdminListTVODPurchases(ctx context.Context, filter TVODPurchaseFilter, offset, limit int) ([]map[string]interface{}, int64, error)
+	VisitAdminTVODPurchases(ctx context.Context, filter TVODPurchaseFilter, visit func(TVODPurchaseExportRow) error) error
 	AdminGetPaymentByID(ctx context.Context, id int64) (map[string]interface{}, error)
 	AdminMarkPaymentRefunded(ctx context.Context, id int64, paymentOrderID int64, reason string, now time.Time) error
 

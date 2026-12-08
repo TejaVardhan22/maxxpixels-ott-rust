@@ -571,32 +571,69 @@ func (r *commerceGormRepo) AdminListPayments(ctx context.Context, search, billin
 	return rows, nil
 }
 
-func (r *commerceGormRepo) AdminListTVODPurchases(ctx context.Context, search string, offset, limit int) ([]map[string]interface{}, int64, error) {
+func (r *commerceGormRepo) adminTVODPurchases(ctx context.Context, filter repositories.TVODPurchaseFilter) *gorm.DB {
 	q := r.db.WithContext(ctx).Table("content_purchases cp").
 		Joins("LEFT JOIN contents c ON c.id = cp.content_id").
 		Joins("LEFT JOIN users u ON u.id = cp.user_id")
-	if search != "" {
+	if search := filter.Search; search != "" {
 		q = q.Where(`STRPOS(LOWER(COALESCE(c.title, '')), LOWER(?)) > 0
 			OR STRPOS(LOWER(COALESCE(u.full_name, '')), LOWER(?)) > 0
 			OR STRPOS(LOWER(COALESCE(u.email, '')), LOWER(?)) > 0
 			OR cp.content_id::text = ? OR cp.user_id::text = ?`, search, search, search, search, search)
 	}
+	if filter.Title != "" {
+		q = q.Where("STRPOS(LOWER(COALESCE(c.title, '')), LOWER(?)) > 0", filter.Title)
+	}
+	if !filter.From.IsZero() {
+		q = q.Where("cp.purchased_at >= ?", filter.From)
+	}
+	if !filter.Before.IsZero() {
+		q = q.Where("cp.purchased_at < ?", filter.Before)
+	}
+	return q
+}
+
+func selectAdminTVODPurchases(q *gorm.DB) *gorm.DB {
+	return q.Select(`cp.id, cp.content_id, COALESCE(c.title,'') AS content_title, cp.user_id,
+		COALESCE(u.full_name,'') AS user_name, COALESCE(u.email,'') AS user_email, cp.purchased_at,
+		COALESCE(cp.expires_at, cp.valid_until) AS expires_at,
+		COALESCE(cp.amount_paid, cp.price)::double precision AS amount_paid, COALESCE(cp.currency,'') AS currency,
+		CASE WHEN UPPER(cp.status) = 'ACTIVE' AND COALESCE(cp.expires_at, cp.valid_until) <= NOW()
+			THEN 'EXPIRED' ELSE COALESCE(cp.status,'') END AS status`).
+		Order("cp.purchased_at DESC NULLS LAST, cp.id DESC")
+}
+
+func (r *commerceGormRepo) AdminListTVODPurchases(ctx context.Context, filter repositories.TVODPurchaseFilter, offset, limit int) ([]map[string]interface{}, int64, error) {
+	q := r.adminTVODPurchases(ctx, filter)
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 	rows := make([]map[string]interface{}, 0)
-	err := q.Select(`cp.id, cp.content_id, c.title AS content_title, cp.user_id,
-		u.full_name AS user_name, u.email AS user_email, cp.purchased_at,
-		COALESCE(cp.expires_at, cp.valid_until) AS expires_at,
-		COALESCE(cp.amount_paid, cp.price)::double precision AS amount_paid, cp.currency,
-		CASE WHEN UPPER(cp.status) = 'ACTIVE' AND COALESCE(cp.expires_at, cp.valid_until) <= NOW()
-			THEN 'EXPIRED' ELSE cp.status END AS status`).
-		Order("cp.purchased_at DESC NULLS LAST, cp.id DESC").Offset(offset).Limit(limit).Scan(&rows).Error
+	err := selectAdminTVODPurchases(q).Offset(offset).Limit(limit).Scan(&rows).Error
 	for i := range rows {
 		rows[i] = NormalizeRow(rows[i])
 	}
 	return rows, total, err
+}
+
+func (r *commerceGormRepo) VisitAdminTVODPurchases(ctx context.Context, filter repositories.TVODPurchaseFilter, visit func(repositories.TVODPurchaseExportRow) error) error {
+	rows, err := selectAdminTVODPurchases(r.adminTVODPurchases(ctx, filter)).Rows()
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var entry repositories.TVODPurchaseExportRow
+		if err := rows.Scan(&entry.ID, &entry.ContentID, &entry.ContentTitle, &entry.UserID, &entry.UserName,
+			&entry.UserEmail, &entry.PurchasedAt, &entry.ExpiresAt, &entry.AmountPaid, &entry.Currency, &entry.Status); err != nil {
+			return err
+		}
+		if err := visit(entry); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 func (r *commerceGormRepo) AdminGetPaymentByID(ctx context.Context, id int64) (map[string]interface{}, error) {

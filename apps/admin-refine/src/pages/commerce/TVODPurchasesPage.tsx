@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { Alert, Button, Card, Input, Space, Table, Tag, Typography } from "antd";
-import { ReloadOutlined } from "@ant-design/icons";
+import { Alert, Button, Card, DatePicker, Input, Space, Table, Tag, Typography } from "antd";
+import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
 import { Link } from "react-router";
-import { apiGet } from "../../providers/api";
+import dayjs from "dayjs";
+import { apiGet, apiGetBlob } from "../../providers/api";
 
 type Purchase = {
   id: number;
@@ -33,17 +34,19 @@ function formatDate(value?: string) {
 }
 
 export const TVODPurchasesPage: React.FC = () => {
-  const [filters, setFilters] = useState({ search: "", page: 1 });
+  const [filters, setFilters] = useState({ search: "", title: "", from: "", to: "", page: 1 });
   const [refresh, setRefresh] = useState(0);
   const [data, setData] = useState<PurchasesResponse>({ items: [], total: 0, pageSize: 25 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError("");
-    const params = new URLSearchParams({ search: filters.search, page: String(filters.page) });
+    const params = new URLSearchParams({ ...filters, page: String(filters.page) });
     void apiGet<PurchasesResponse>(`/admin/payments/tvod?${params}`)
       .then(result => { if (active) setData(result); })
       .catch((err: unknown) => {
@@ -53,6 +56,29 @@ export const TVODPurchasesPage: React.FC = () => {
     return () => { active = false; };
   }, [filters, refresh]);
 
+  const download = async () => {
+    const { search, title, from, to } = filters;
+    if (!from || !to) return;
+    setExporting(true);
+    setExportError("");
+    try {
+      const params = new URLSearchParams({ search, title, from, to });
+      const blob = await apiGetBlob(`/admin/payments/tvod/export?${params}`);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `tvod-purchases-${from}-to-${to}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err: unknown) {
+      setExportError(err instanceof Error ? err.message : "Could not download TVOD purchases.");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <Card
       title="TVOD Purchases"
@@ -61,13 +87,35 @@ export const TVODPurchasesPage: React.FC = () => {
       <Space wrap style={{ marginBottom: 16 }}>
         <Input.Search
           allowClear
+          aria-label="Content title"
+          placeholder="Search by title"
+          onSearch={title => setFilters(current => ({ ...current, title: title.trim(), page: 1 }))}
+          style={{ width: 235 }}
+        />
+        <Input.Search
+          allowClear
           aria-label="Search TVOD purchases"
           placeholder="Title, buyer name, email or ID"
-          onSearch={search => setFilters({ search: search.trim(), page: 1 })}
+          onSearch={search => setFilters(current => ({ ...current, search: search.trim(), page: 1 }))}
           style={{ width: 290 }}
         />
+        <DatePicker.RangePicker
+          aria-label="Purchase date range (IST)"
+          placeholder={["From date", "To date"]}
+          format="DD MMM YYYY"
+          value={filters.from && filters.to ? [dayjs(filters.from), dayjs(filters.to)] : null}
+          onChange={dates => {
+            setExportError("");
+            setFilters(current => ({ ...current, from: dates?.[0]?.format("YYYY-MM-DD") || "", to: dates?.[1]?.format("YYYY-MM-DD") || "", page: 1 }));
+          }}
+        />
+        <Button type="primary" icon={<DownloadOutlined />} disabled={!filters.from || !filters.to || loading || Boolean(error)} loading={exporting} onClick={download}>
+          Download Excel
+        </Button>
         <Button icon={<ReloadOutlined />} onClick={() => setRefresh(value => value + 1)}>Refresh</Button>
       </Space>
+      <Typography.Paragraph type="secondary">Dates are in IST. Select both dates to download the matching purchases.</Typography.Paragraph>
+      {exportError && <Alert type="error" message={exportError} showIcon style={{ marginBottom: 16 }} />}
       {error ? <Alert type="error" message={error} showIcon /> : (
         <Table<Purchase>
           rowKey="id"

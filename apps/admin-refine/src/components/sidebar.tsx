@@ -122,6 +122,7 @@ export const Sidebar: React.FC = () => {
     { key: "/admin/users", label: "Users", icon: <TeamOutlined /> },
     { key: "/admin/plans", label: "Subscription Plans", icon: <CreditCardOutlined /> },
     { key: "/admin/payments", label: "Payment Transactions", icon: <BankOutlined /> },
+    { key: "/admin/payments/tvod", label: "TVOD Purchases", icon: <ShopOutlined /> },
     { key: "/admin/coupons", label: "Coupons & Offers", icon: <TagOutlined /> },
     { key: "/admin/marketing-agents", label: "Marketing Agents", icon: <SoundOutlined /> },
     { key: "/admin/ads", label: "Ad Monetization & IMA", icon: <ShopOutlined /> },

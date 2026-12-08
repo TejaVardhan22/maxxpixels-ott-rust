@@ -939,13 +939,17 @@ func (s *CommerceDomainService) AdminListPayments(ctx context.Context, search, b
 	return s.repo.AdminListPayments(ctx, search, billingType)
 }
 
-func (s *CommerceDomainService) AdminListTVODPurchases(ctx context.Context, search string, page int) (map[string]interface{}, error) {
+func (s *CommerceDomainService) AdminListTVODPurchases(ctx context.Context, filter repositories.TVODPurchaseFilter, page int) (map[string]interface{}, error) {
 	const pageSize = 25
-	rows, total, err := s.repo.AdminListTVODPurchases(ctx, search, (page-1)*pageSize, pageSize)
+	rows, total, err := s.repo.AdminListTVODPurchases(ctx, filter, (page-1)*pageSize, pageSize)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]interface{}{"items": rows, "total": total, "pageSize": pageSize}, nil
+}
+
+func (s *CommerceDomainService) VisitAdminTVODPurchases(ctx context.Context, filter repositories.TVODPurchaseFilter, visit func(repositories.TVODPurchaseExportRow) error) error {
+	return s.repo.VisitAdminTVODPurchases(ctx, filter, visit)
 }
 
 func (s *CommerceDomainService) SetRefundOTPStore(store loginOTPStore) {

@@ -135,11 +135,11 @@ function sanitizePortalError(raw: string, status?: number, referenceId?: string)
   return trimmed;
 }
 
-export async function apiRequest<T = any>(
+async function requestPortalResponse(
   path: string,
   options: RequestInit = {},
   allowRefresh = true,
-): Promise<T> {
+): Promise<Response> {
   const isForm = options.body instanceof FormData;
   const headers: Record<string, string> = {
     ...authHeaders(isForm ? {} : { "Content-Type": "application/json" }),
@@ -162,7 +162,7 @@ export async function apiRequest<T = any>(
       const refreshed = await refreshPortalSession().catch(() => {
         throw new Error("Unable to verify your session right now. Check your connection and try again.");
       });
-      if (refreshed) return apiRequest<T>(path, options, false);
+      if (refreshed) return requestPortalResponse(path, options, false);
     }
     void clearPortalSession();
     const isProducerRoute =
@@ -178,13 +178,7 @@ export async function apiRequest<T = any>(
     }
     throw new PortalHttpError("Please sign in to continue.", 401);
   }
-  const text = await res.text();
-  let json: any = {};
-  try {
-    json = text ? JSON.parse(text) : {};
-  } catch {
-    json = { message: text.trim() };
-  }
+  const json = res.ok ? undefined : await readPortalJson(res);
   if (!res.ok) {
     const rawMsg = String(json?.message || json?.error || `HTTP ${res.status}`);
     const refId = typeof json?.referenceId === "string" ? json.referenceId : undefined;
@@ -198,9 +192,26 @@ export async function apiRequest<T = any>(
     }
     throw new PortalHttpError(sanitizePortalError(rawMsg, res.status, refId), res.status);
   }
+  return res;
+}
+
+async function readPortalJson(res: Response) {
+  const text = await res.text();
+  let json: any = {};
+  try {
+    json = text ? JSON.parse(text) : {};
+  } catch {
+    json = { message: text.trim() };
+  }
+  return json;
+}
+
+export async function apiRequest<T = any>(path: string, options: RequestInit = {}): Promise<T> {
+  const json = await readPortalJson(await requestPortalResponse(path, options));
   return (json?.data !== undefined ? json.data : json?.result !== undefined ? json.result : json) as T;
 }
 
+export const apiGetBlob = async (path: string) => (await requestPortalResponse(path, { method: "GET" })).blob();
 export const apiGet = <T = any>(path: string) => apiRequest<T>(path, { method: "GET" });
 export const getPublicSettings = <T = any>() => apiRequest<T>("/settings/public", { credentials: "omit" });
 export const apiPost = <T = any>(path: string, body?: any) =>
