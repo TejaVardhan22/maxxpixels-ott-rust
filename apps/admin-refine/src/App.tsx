@@ -33,6 +33,7 @@ import ProducerDashboardPage from "./pages/producer/dashboard";
 
 import { PlansPage } from "./pages/commerce/PlansPage";
 import { PaymentsPage } from "./pages/commerce/PaymentsPage";
+import { TVODPurchasesPage } from "./pages/commerce/TVODPurchasesPage";
 import { CouponsPage } from "./pages/commerce/CouponsPage";
 import { AdsProducersPage } from "./pages/monetization/AdsProducersPage";
 import ProducerDetailPage from "./pages/monetization/ProducerDetailPage";
@@ -400,6 +401,7 @@ function App() {
                   <Route path="admin/plans" element={<PlansPage />} />
                   <Route path="admin/subscriptions" element={<PlansPage />} />
                   <Route path="admin/payments" element={<PaymentsPage />} />
+                  <Route path="admin/payments/tvod" element={<TVODPurchasesPage />} />
                   <Route path="admin/coupons" element={<CouponsPage />} />
                   <Route path="admin/marketing-agents" element={<MarketingAgentsPage />} />
                   <Route path="admin/ads" element={<AdsProducersPage defaultTab="ads" />} />

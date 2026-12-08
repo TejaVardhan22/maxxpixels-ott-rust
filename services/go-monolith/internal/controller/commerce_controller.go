@@ -274,6 +274,29 @@ func (c *CommerceController) AdminPayments(w http.ResponseWriter, r *http.Reques
 		WriteJSON(w, rows)
 		return
 	}
+	if len(parts) == 1 && parts[0] == "tvod" {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		page := 1
+		if raw := r.URL.Query().Get("page"); raw != "" {
+			value, err := strconv.ParseInt(raw, 10, 32)
+			if err != nil || value < 1 || value > 1000000 {
+				WriteErrorJSON(w, http.StatusBadRequest, "Invalid page number")
+				return
+			}
+			page = int(value)
+		}
+		result, err := c.svc.AdminListTVODPurchases(ctx, strings.TrimSpace(r.URL.Query().Get("search")), page)
+		if err != nil {
+			WriteServiceError(w, err)
+			return
+		}
+		WriteJSON(w, result)
+		return
+	}
 	id, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil {
 		http.Error(w, "invalid id", http.StatusBadRequest)

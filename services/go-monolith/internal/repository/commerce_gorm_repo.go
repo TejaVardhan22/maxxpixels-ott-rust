@@ -571,6 +571,34 @@ func (r *commerceGormRepo) AdminListPayments(ctx context.Context, search, billin
 	return rows, nil
 }
 
+func (r *commerceGormRepo) AdminListTVODPurchases(ctx context.Context, search string, offset, limit int) ([]map[string]interface{}, int64, error) {
+	q := r.db.WithContext(ctx).Table("content_purchases cp").
+		Joins("LEFT JOIN contents c ON c.id = cp.content_id").
+		Joins("LEFT JOIN users u ON u.id = cp.user_id")
+	if search != "" {
+		q = q.Where(`STRPOS(LOWER(COALESCE(c.title, '')), LOWER(?)) > 0
+			OR STRPOS(LOWER(COALESCE(u.full_name, '')), LOWER(?)) > 0
+			OR STRPOS(LOWER(COALESCE(u.email, '')), LOWER(?)) > 0
+			OR cp.content_id::text = ? OR cp.user_id::text = ?`, search, search, search, search, search)
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	rows := make([]map[string]interface{}, 0)
+	err := q.Select(`cp.id, cp.content_id, c.title AS content_title, cp.user_id,
+		u.full_name AS user_name, u.email AS user_email, cp.purchased_at,
+		COALESCE(cp.expires_at, cp.valid_until) AS expires_at,
+		COALESCE(cp.amount_paid, cp.price)::double precision AS amount_paid, cp.currency,
+		CASE WHEN UPPER(cp.status) = 'ACTIVE' AND COALESCE(cp.expires_at, cp.valid_until) <= NOW()
+			THEN 'EXPIRED' ELSE cp.status END AS status`).
+		Order("cp.purchased_at DESC NULLS LAST, cp.id DESC").Offset(offset).Limit(limit).Scan(&rows).Error
+	for i := range rows {
+		rows[i] = NormalizeRow(rows[i])
+	}
+	return rows, total, err
+}
+
 func (r *commerceGormRepo) AdminGetPaymentByID(ctx context.Context, id int64) (map[string]interface{}, error) {
 	var pay map[string]interface{}
 	if err := r.db.WithContext(ctx).Table("payments").Where("id=?", id).Take(&pay).Error; err != nil {

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { Link } from "react-router";
 import { Card, Table, Button, Space, Tag, Input, Select, message, Typography, Modal, Descriptions } from "antd";
 import { SearchOutlined, ReloadOutlined, RollbackOutlined, EyeOutlined } from "@ant-design/icons";
 import { apiGet, apiPost, extractArray } from "../../providers/api";
@@ -104,6 +105,7 @@ export const PaymentsPage: React.FC = () => {
       title={<Typography.Title level={4} style={{ margin: 0 }}>Payments & Transactions</Typography.Title>}
       extra={
         <Space wrap>
+          <Link to="/admin/payments/tvod">TVOD Purchases</Link>
           <Input prefix={<SearchOutlined />} placeholder="Order, payment or subscription ID" value={search} onChange={(e) => setSearch(e.target.value)} onPressEnter={() => load()} style={{ width: 260 }} />
           <Select
             aria-label="Billing type"

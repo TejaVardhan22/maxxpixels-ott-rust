@@ -277,6 +277,7 @@ type CommerceAdminRepository interface {
 
 	AdminGetPaymentAnalytics(ctx context.Context) (totalRevenue float64, activeSubs, txCount int64)
 	AdminListPayments(ctx context.Context, search, billingType string) ([]map[string]interface{}, error)
+	AdminListTVODPurchases(ctx context.Context, search string, offset, limit int) ([]map[string]interface{}, int64, error)
 	AdminGetPaymentByID(ctx context.Context, id int64) (map[string]interface{}, error)
 	AdminMarkPaymentRefunded(ctx context.Context, id int64, paymentOrderID int64, reason string, now time.Time) error
 
