@@ -88,7 +88,7 @@ function PlayerContent() {
       ? poster
       : undefined;
 
-  const { reportProgress } = usePlaybackTracking({
+  const { accessExpired, reportProgress } = usePlaybackTracking({
     contentId: adVideoId,
     sessionToken: pending?.sessionToken,
     deviceType: 'WEB',
@@ -165,7 +165,7 @@ function PlayerContent() {
       <div className="relative z-10 mx-auto flex max-w-[1600px] items-start justify-center px-4 py-5 sm:px-6 lg:px-12 lg:py-7">
         <section className="w-full max-w-[min(100%,calc((100vh-175px)*16/9))]">
           <div className="w-full overflow-hidden rounded-2xl border border-white/[0.08] bg-black shadow-2xl shadow-black/40">
-            {playableUrl ? (
+            {playableUrl && !accessExpired ? (
               <div className="bg-black">
                 {isVideoAdsEnabled() ? (
                   <GoogleImaAdPlayer
@@ -225,7 +225,7 @@ function PlayerContent() {
               <div className="flex aspect-video items-center justify-center bg-black px-6 text-center">
                 <div className="max-w-md rounded-2xl border border-white/10 bg-white/[0.04] p-6">
                   <Clapperboard className="mx-auto mb-3 text-primary-light" size={34} />
-                  <p className="text-sm font-bold text-white">No playable stream was provided.</p>
+                  <p className="text-sm font-bold text-white">{accessExpired ? 'Your playback access has expired.' : 'No playable stream was provided.'}</p>
                   <p className="mt-2 text-xs leading-5 text-white/55">
                     Open a title detail page and press Play, or pass a valid Bunny HLS URL to this player.
                   </p>

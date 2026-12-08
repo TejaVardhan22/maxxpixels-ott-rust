@@ -180,26 +180,6 @@ export default function PlayerScreen() {
       })
       .catch(e => {
         if (!cancelled) {
-          const directUrl =
-            route.params?.videoUrl ||
-            route.params?.streamUrl ||
-            route.params?.item?.videoUrl ||
-            route.params?.item?.streamUrl ||
-            route.params?.item?.mediaUrl ||
-            (route.params?.item as any)?.movie?.videoAssetId;
-
-          if (directUrl && typeof directUrl === 'string' && /^https?:\/\//i.test(directUrl)) {
-            const normalized = PlaybackService.normalizePlaybackUrl(directUrl);
-            setConfig({
-              streamUrl: normalized,
-              ads: [],
-              adMarkers: [],
-              isHls: PlaybackService.isHlsStream(normalized),
-            });
-            setLoading(false);
-            return;
-          }
-
           const rawMsg = e.message || '';
           const userFriendlyError = rawMsg.includes('prisma') || rawMsg.includes('constraint')
             ? 'Playback stream is currently synchronizing. Please try again in a moment.'
@@ -371,6 +351,11 @@ export default function PlayerScreen() {
                   episodeId: config.episodeId,
                   positionSeconds: data.currentTime,
                   durationSeconds: total.current,
+                }).then(accessExpired => {
+                  if (accessExpired) {
+                    setPaused(true);
+                    setError('Your playback access has expired.');
+                  }
                 });
               }
             }

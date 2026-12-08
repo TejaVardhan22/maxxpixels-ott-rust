@@ -275,12 +275,11 @@ export const DetailsScreen: React.FC = () => {
     }
 
     // Check Active Subscription Guard for Premium Content Only
-    const isPremiumTitle =
-      movie.isPremium === 1 ||
-      (movie as any).is_premium === 1 ||
-      String((movie as any).monetization || '').toUpperCase() === 'SVOD';
+    const mode = String(movie.monetization || '').toUpperCase();
+    const isPremiumTitle = mode !== 'AVOD' && mode !== 'FREE' &&
+      (movie.isPremium === 1 || (movie as any).is_premium === 1 || mode === 'SVOD');
 
-    if (isPremiumTitle) {
+    if (!isTvod && isPremiumTitle) {
       let hasActiveSub = AuthService.isSubscriptionActive(user);
       if (!hasActiveSub && isLoggedIn) {
         // Re-verify with backend in case user has an active plan or session cache is stale

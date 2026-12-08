@@ -13,11 +13,16 @@ import (
 
 type playbackMediaRepo struct {
 	repositories.PlaybackAdminRepository
-	active bool
+	active             bool
+	entitlementExpired bool
 }
 
 func (r *playbackMediaRepo) PlaybackMediaAllowed(_ context.Context, sessionID string, userID int64) (bool, error) {
 	return r.active && sessionID == "sess_test" && userID == 42, nil
+}
+
+func (r *playbackMediaRepo) PlaybackEntitlementAllowed(_ context.Context, _ string, _ int64) (bool, error) {
+	return !r.entitlementExpired, nil
 }
 
 func TestPlaybackMediaStopsServingRevokedSessions(t *testing.T) {
@@ -50,6 +55,13 @@ func TestPlaybackMediaStopsServingRevokedSessions(t *testing.T) {
 	if got := media.ManifestReference(&url.URL{Scheme: "https", Host: "other.example.com", Path: "/part001.ts"}); got != "" {
 		t.Fatalf("manifest accepted an external segment: %q", got)
 	}
+	repo.entitlementExpired = true
+	if _, err := svc.PlaybackMedia(context.Background(), ticket, "segments/part001.ts"); err == nil {
+		t.Fatal("expired entitlement authorized a subsequent segment")
+	} else if status, _, _ := ExtractServiceError(err); status != http.StatusForbidden {
+		t.Fatalf("expired entitlement status = %d, want 403", status)
+	}
+	repo.entitlementExpired = false
 	repo.active = false
 	if _, err := svc.PlaybackMedia(context.Background(), ticket, "segments/part001.ts"); err == nil {
 		t.Fatal("revoked session authorized a subsequent segment")

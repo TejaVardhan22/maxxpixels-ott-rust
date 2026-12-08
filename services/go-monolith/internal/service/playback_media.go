@@ -97,6 +97,15 @@ func (s *PlaybackDomainService) PlaybackMedia(ctx context.Context, ticket, asset
 	if !allowed || (claims.AdminPreview && !s.repo.IsAdminUser(ctx, claims.UserID)) {
 		return result, ForbiddenErr("Playback session has ended")
 	}
+	if !claims.AdminPreview {
+		entitled, err := s.repo.PlaybackEntitlementAllowed(ctx, claims.Subject, claims.UserID)
+		if err != nil {
+			return result, fmt.Errorf("check playback entitlement: %w", err)
+		}
+		if !entitled {
+			return result, ForbiddenErr("Your playback access has expired")
+		}
+	}
 	scope := "/" + claims.VideoID + "/"
 	base := &url.URL{Scheme: "https", Host: s.bunnyHost, Path: scope + asset}
 	upstream, err := signBunnyPlayback(base.String(), s.bunnyHost, s.bunnyTokenKey, time.Now().Add(time.Minute))

@@ -67,10 +67,12 @@ func (r *playbackGormRepo) IsAdminUser(ctx context.Context, userID int64) bool {
 	return adminCnt > 0
 }
 
+const activeRentalCondition = "UPPER(COALESCE(cp.status,'ACTIVE')) = 'ACTIVE' AND (COALESCE(cp.expires_at, cp.valid_until) IS NULL OR COALESCE(cp.expires_at, cp.valid_until) > NOW())"
+
 func (r *playbackGormRepo) HasActiveTVODPurchase(ctx context.Context, userID, contentID int64) bool {
 	var purchCnt int64
-	r.db.WithContext(ctx).Table("content_purchases").
-		Where("user_id=? AND content_id=? AND UPPER(COALESCE(status,'ACTIVE'))='ACTIVE' AND (expires_at IS NULL OR expires_at > NOW())", userID, contentID).
+	r.db.WithContext(ctx).Table("content_purchases cp").
+		Where("cp.user_id = ? AND cp.content_id = ? AND "+activeRentalCondition, userID, contentID).
 		Count(&purchCnt)
 	return purchCnt > 0
 }
@@ -176,7 +178,7 @@ func (r *playbackGormRepo) GetUserActivePlanLimits(ctx context.Context, userID i
 	var plan repositories.DevicePlanLimits
 	if r.db != nil && userID > 0 {
 		r.db.WithContext(ctx).Raw(`
-			SELECT COALESCE(p.name,'Free') as name,
+			SELECT COALESCE(p.name,'AVOD') as name,
 			       COALESCE(p.max_devices,5) as max_devices,
 			       COALESCE(p.max_concurrent_streams,2) as max_concurrent_streams,
 			       COALESCE(p.max_profiles,5) as max_profiles,
@@ -187,7 +189,7 @@ func (r *playbackGormRepo) GetUserActivePlanLimits(ctx context.Context, userID i
 		`, userID).Scan(&plan)
 	}
 	if plan.MaxDevices <= 0 {
-		plan.Name = "Free"
+		plan.Name = "AVOD"
 		plan.MaxDevices = 1
 		plan.MaxConcurrentStreams = 1
 		plan.MaxProfiles = 1
@@ -259,6 +261,29 @@ func (r *playbackGormRepo) PlaybackMediaAllowed(ctx context.Context, sessionID s
 		Where(`NOT EXISTS (SELECT 1 FROM devices d WHERE d.user_id = ps.user_id AND d.device_id = ps.device_id
 			AND (d.is_active = false OR d.revoked_at >= ps.started_at))`).Count(&count).Error
 	return count > 0, err
+}
+
+func (r *playbackGormRepo) PlaybackEntitlementAllowed(ctx context.Context, sessionID string, userID int64) (bool, error) {
+	const contentMode = `UPPER(COALESCE(NULLIF(BTRIM(c.monetization),''), NULLIF(BTRIM(c.access_type),''),
+		CASE WHEN c.is_premium THEN 'SVOD' ELSE 'AVOD' END))`
+	const mode = `CASE WHEN ` + contentMode + ` IN ('AVOD','FREE') THEN
+		CASE WHEN UPPER(e.access_type) = 'TVOD' THEN 'TVOD'
+			WHEN e.is_premium OR UPPER(e.access_type) IN ('SVOD','PREMIUM') THEN 'SVOD'
+			ELSE 'AVOD' END
+		ELSE ` + contentMode + ` END`
+	var allowed bool
+	err := r.db.WithContext(ctx).Raw(`SELECT EXISTS (
+		SELECT 1 FROM playback_sessions ps JOIN contents c ON c.id = ps.content_id
+		LEFT JOIN episodes e ON e.id = ps.episode_id
+		WHERE (ps.session_id = ? OR ps.session_token = ?) AND COALESCE(ps.user_id, 0) = ?
+		AND CASE `+mode+`
+			WHEN 'AVOD' THEN TRUE
+			WHEN 'TVOD' THEN EXISTS (SELECT 1 FROM content_purchases cp
+				WHERE cp.user_id = ps.user_id AND cp.content_id = ps.content_id AND `+activeRentalCondition+`)
+			ELSE EXISTS (SELECT 1 FROM subscriptions s WHERE s.user_id = ps.user_id AND `+r.schema.SubActiveWhere("s")+`)
+		END
+	)`, sessionID, sessionID, userID).Scan(&allowed).Error
+	return allowed, err
 }
 
 func (r *playbackGormRepo) GetWatchHistoryResumePosition(ctx context.Context, userID, contentID int64) int64 {

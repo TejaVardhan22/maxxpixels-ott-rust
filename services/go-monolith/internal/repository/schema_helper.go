@@ -167,6 +167,14 @@ func (h *SchemaHelper) SubActiveWhere(alias string) string {
 	return fmt.Sprintf("UPPER(COALESCE(%sstatus,'')) IN ('ACTIVE','TRIALING','AUTHENTICATED') AND (%s IS NULL OR %s > NOW())", p, endExpr, endExpr)
 }
 
+// SubEffectiveStatus reflects elapsed access periods even before a status is reconciled.
+func (h *SchemaHelper) SubEffectiveStatus(alias string) string {
+	status := "UPPER(COALESCE(" + alias + ".status,''))"
+	end := h.SubEndExpr(alias)
+	return "CASE WHEN " + status + " IN ('ACTIVE','TRIALING','AUTHENTICATED') AND " +
+		end + " <= NOW() THEN 'EXPIRED' ELSE " + status + " END"
+}
+
 // SubWriteDates populates whichever start/end date columns exist in subscriptions.
 func (h *SchemaHelper) SubWriteDates(m map[string]interface{}, start, end time.Time) {
 	s := h.SubSchema()

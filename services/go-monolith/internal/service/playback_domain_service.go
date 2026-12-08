@@ -199,8 +199,14 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 		isTrailer = v
 	}
 
-	mode := strings.ToUpper(fmt.Sprintf("%v", repository.FirstNonNil(cn["monetization"], cn["accessType"])))
-	if mode == "<NIL>" || mode == "" {
+	mode := strings.ToUpper(strings.TrimSpace(repository.StrVal(cn, "monetization")))
+	if mode == "" {
+		mode = strings.ToUpper(strings.TrimSpace(repository.StrVal(cn, "accessType")))
+	}
+	if mode == "FREE" {
+		mode = "AVOD"
+	}
+	if mode == "" {
 		if b, ok := cn["isPremium"].(bool); ok && b {
 			mode = "SVOD"
 		} else {
@@ -225,7 +231,7 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 			return nil, NotFoundErr("Episode not found")
 		}
 		episode = repository.NormalizeRow(episode)
-		if mode == "AVOD" || mode == "FREE" {
+		if mode == "AVOD" {
 			accessType, _ := episode["accessType"].(string)
 			premium, _ := episode["isPremium"].(bool)
 			if strings.EqualFold(accessType, "TVOD") {
@@ -236,7 +242,7 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 		}
 	}
 
-	if !isTrailer && mode != "AVOD" && mode != "FREE" {
+	if !isTrailer && mode != "AVOD" {
 		if uid <= 0 {
 			return nil, NewServiceJSONError(401, map[string]interface{}{"error": "Authentication required", "message": "Authentication and active subscription required to watch content"})
 		}
@@ -351,7 +357,7 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 	sessionID := "sess_" + rand.Text()
 	expiry := time.Now().Add(playbackTTL)
 	originalURL := streamURL
-	protected := !isTrailer && uid > 0 && mode != "FREE" && mode != "AVOD"
+	protected := !isTrailer && uid > 0 && mode != "AVOD"
 	if protected {
 		streamURL, err = s.protectedPlaybackURL(originalURL, sessionID, uid, playbackTTL, isAdmin)
 	} else {
@@ -387,7 +393,7 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 				plan := s.repo.GetUserActivePlanLimits(ctx, uid)
 				maxStreams, planName = max(1, plan.MaxConcurrentStreams), strings.TrimSpace(plan.Name)
 				if planName == "" {
-					planName = "Free"
+					planName = "AVOD"
 				}
 			}
 			active, reserved, err := s.repo.ReservePlaybackSession(ctx, uid, deviceID, maxStreams, sessRow, now)
@@ -470,6 +476,20 @@ func (s *PlaybackDomainService) Heartbeat(ctx context.Context, uid int64, body m
 				"status": "STOPPED", "is_active": false, "updated_at": now,
 			})
 			return map[string]interface{}{"status": "revoked", "active": false, "code": "DEVICE_REVOKED"}, nil
+		}
+		claims, signed := auth.FromContext(ctx)
+		adminPreview := uid > 0 && signed && claims.IsAdmin() && claims.LoginMethod == auth.PortalAdminTOTP && s.repo.IsAdminUser(ctx, uid)
+		if !adminPreview {
+			allowed, err := s.repo.PlaybackEntitlementAllowed(ctx, sessionTok, uid)
+			if err != nil {
+				return nil, fmt.Errorf("check playback entitlement: %w", err)
+			}
+			if !allowed {
+				_, _ = s.repo.UpdatePlaybackSession(ctx, uid, sessionTok, map[string]interface{}{
+					"status": "STOPPED", "is_active": false, "updated_at": now,
+				})
+				return map[string]interface{}{"status": "revoked", "active": false, "code": "PLAYBACK_ACCESS_EXPIRED", "message": "Your playback access has expired."}, nil
+			}
 		}
 		foundCID, err := s.repo.UpdatePlaybackSession(ctx, uid, sessionTok, map[string]interface{}{
 			"last_heartbeat": now, "last_heartbeat_at": now,

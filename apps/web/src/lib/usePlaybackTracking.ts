@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getUserToken } from '@ott/shared';
 import { getWebDeviceId } from '@/lib/device';
 
@@ -32,6 +32,7 @@ export interface PlaybackTrackingOptions {
 }
 
 export interface PlaybackTracking {
+  accessExpired: boolean;
   /** Call from the player's timeupdate tick; feeds the next heartbeat. */
   reportProgress: (positionSeconds: number, durationSeconds?: number) => void;
   /** Call when playback reaches the end so the title is marked completed and removed from Continue Watching. */
@@ -67,6 +68,7 @@ export function usePlaybackTracking({
   deviceType = 'WEB',
   awaitingAuthorization = false,
 }: PlaybackTrackingOptions): PlaybackTracking {
+  const [expiredSession, setExpiredSession] = useState<string>();
   const positionRef = useRef(0);
   const durationRef = useRef(0);
   // Ids can resolve after the session token arrives (slug-only watch routes),
@@ -124,15 +126,35 @@ export function usePlaybackTracking({
       };
     };
 
-    const sendHeartbeat = () => {
+    let active = true;
+    let pending = false;
+    const sendHeartbeat = async () => {
       // Skip initial 0s tick so we never overwrite a saved resume position before playback starts.
-      if (positionRef.current <= 0 && !completedRef.current) return;
-      postJson('/api/v1/playback/heartbeat', snapshot());
+      if (pending || (positionRef.current <= 0 && !completedRef.current)) return;
+      pending = true;
+      try {
+        const response = await fetch('/api/v1/playback/heartbeat', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(snapshot()),
+        });
+        if (!response.ok) return;
+        const result = await response.json();
+        if (active && result.active === false && result.code === 'PLAYBACK_ACCESS_EXPIRED') {
+          setExpiredSession(sessionToken);
+          window.clearInterval(interval);
+        }
+      } catch {
+        // A transient heartbeat failure is retried at the next interval.
+      } finally {
+        pending = false;
+      }
     };
 
     const interval = window.setInterval(sendHeartbeat, 10_000);
 
     return () => {
+      active = false;
       window.clearInterval(interval);
       // keepalive lets the release & final progress request finish while the route unmounts.
       postJson('/api/v1/playback/stop', snapshot(), true);
@@ -202,5 +224,5 @@ export function usePlaybackTracking({
     [deviceType, sessionToken],
   );
 
-  return { reportProgress, reportCompleted };
+  return { accessExpired: Boolean(sessionToken && expiredSession === sessionToken), reportProgress, reportCompleted };
 }

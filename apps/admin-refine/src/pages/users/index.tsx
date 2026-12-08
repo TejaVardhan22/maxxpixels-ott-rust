@@ -124,7 +124,7 @@ export const UsersPage: React.FC = () => {
                   { title: "ID", dataIndex: "id", width: 70 },
                   { title: "User", dataIndex: "fullName", render: (v, r) => <div><strong>{v || r.name || "—"}</strong><div style={{ fontSize: 12, opacity: 0.7 }}>{r.email || "—"}</div></div> },
                   { title: "Mobile Number", dataIndex: "phoneNumber", render: (v, r) => v || r.phone || "—" },
-                  { title: "Plan", dataIndex: "packageName", render: (v) => <Tag color="purple">{v || "Free"}</Tag> },
+                  { title: "Plan", dataIndex: "packageName", render: (v) => <Tag color="purple">{v || "—"}</Tag> },
                   { title: "Subscription", dataIndex: "subscriptionStatus", render: (v) => { const s=String(v||"").toUpperCase(); const color=s==="ACTIVE"?"green":s==="CANCELLED"||s==="EXPIRED"?"red":s?"orange":"default"; return <Tag color={color}>{s || "NONE"}</Tag>; } },
                   { title: "AutoPay", dataIndex: "autoRenew", render: (v) => <Tag color={v ? "blue" : "default"}>{v ? "ON" : "OFF"}</Tag> },
                   { title: "Payment Method", dataIndex: "lastPaymentMethod", render: (v) => v ? String(v).toUpperCase() : "—" },
@@ -316,8 +316,9 @@ export const UsersPage: React.FC = () => {
             <Descriptions.Item label="Email">{viewUser.email || "—"}</Descriptions.Item>
             <Descriptions.Item label="Mobile">{viewUser.phoneNumber || viewUser.phone || "—"}</Descriptions.Item>
             <Descriptions.Item label="Account Status">{viewUser.status || "—"}</Descriptions.Item>
-            <Descriptions.Item label="Plan">{viewUser.packageName || "Free"}</Descriptions.Item>
+            <Descriptions.Item label="Plan">{viewUser.packageName || "—"}</Descriptions.Item>
             <Descriptions.Item label="Subscription Status">{String(viewUser.subscriptionStatus || "NONE").toUpperCase()}</Descriptions.Item>
+            <Descriptions.Item label="Subscription Ends">{viewUser.subscriptionEndsAt ? new Date(viewUser.subscriptionEndsAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", timeZoneName: "short" }) : "—"}</Descriptions.Item>
             <Descriptions.Item label="AutoPay / Auto-Renew">{viewUser.autoRenew ? "ON" : "OFF"}</Descriptions.Item>
             <Descriptions.Item label="Last Payment Method">{viewUser.lastPaymentMethod ? String(viewUser.lastPaymentMethod).toUpperCase() : "—"}</Descriptions.Item>
             <Descriptions.Item label="Created At">{viewUser.createdAt ? new Date(viewUser.createdAt).toLocaleString() : "—"}</Descriptions.Item>

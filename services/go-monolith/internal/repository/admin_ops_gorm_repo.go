@@ -28,8 +28,9 @@ func (r *adminOpsGormRepo) ListAdminUsers(ctx context.Context, search string) ([
 	q := r.db.WithContext(ctx).Table("users u").
 		Select(`u.id, u.email, COALESCE(u.full_name,'') as full_name, COALESCE(NULLIF(u.phone,''), u.phone_number, '') as phone, COALESCE(u.status,'ACTIVE') as status, u.created_at,
 			COALESCE((SELECT json_agg(r.name) FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id), '[]'::json) as roles,
-			(SELECT p.name FROM subscriptions s JOIN plans p ON p.id = s.plan_id WHERE s.user_id = u.id AND UPPER(COALESCE(s.status,'')) IN ('ACTIVE','AUTHENTICATED','TRIALING') ORDER BY s.id DESC LIMIT 1) as package_name,
-			(SELECT UPPER(COALESCE(s.status,'')) FROM subscriptions s WHERE s.user_id = u.id ORDER BY s.id DESC LIMIT 1) as subscription_status,
+			(SELECT p.name FROM subscriptions s JOIN plans p ON p.id = s.plan_id WHERE s.user_id = u.id ORDER BY s.id DESC LIMIT 1) as package_name,
+			(SELECT ` + r.schema.SubEffectiveStatus("s") + ` FROM subscriptions s WHERE s.user_id = u.id ORDER BY s.id DESC LIMIT 1) as subscription_status,
+			(SELECT ` + r.schema.SubEndExpr("s") + ` FROM subscriptions s WHERE s.user_id = u.id ORDER BY s.id DESC LIMIT 1) as subscription_ends_at,
 			(SELECT COALESCE(s.auto_renew,false) FROM subscriptions s WHERE s.user_id = u.id ORDER BY s.id DESC LIMIT 1) as auto_renew,
 			(SELECT COALESCE(p2.payment_method, p2.provider, '') FROM payments p2 WHERE p2.user_id = u.id ORDER BY p2.id DESC LIMIT 1) as last_payment_method`).
 		Where(`NOT EXISTS (
@@ -68,6 +69,7 @@ func (r *adminOpsGormRepo) ListAdminUsers(ctx context.Context, search string) ([
 		rows[i]["createdAt"] = rows[i]["created_at"]
 		rows[i]["packageName"] = rows[i]["package_name"]
 		rows[i]["subscriptionStatus"] = rows[i]["subscription_status"]
+		rows[i]["subscriptionEndsAt"] = rows[i]["subscription_ends_at"]
 		rows[i]["autoRenew"] = rows[i]["auto_renew"]
 		rows[i]["lastPaymentMethod"] = rows[i]["last_payment_method"]
 	}

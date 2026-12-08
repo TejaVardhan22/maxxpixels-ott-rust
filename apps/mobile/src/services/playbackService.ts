@@ -64,10 +64,7 @@ export class PlaybackService {
       response?.manifestUrl ||
       response?.manifest_url ||
       response?.hls_url ||
-      response?.hlsUrl ||
-      item?.videoUrl ||
-      item?.streamUrl ||
-      (item as any)?.movie?.videoAssetId;
+      response?.hlsUrl;
     if (!raw) throw new Error('The server did not provide a playable stream.');
     const streamUrl = this.normalizePlaybackUrl(raw);
     let queue = response?.ads?.queue || response?.adQueue || response?.ad_queue;
@@ -198,12 +195,12 @@ export class PlaybackService {
       positionSeconds?: number;
       durationSeconds?: number;
     },
-  ): Promise<void> {
-    if (!sessionToken) return;
+  ): Promise<boolean> {
+    if (!sessionToken) return false;
     const devType = Platform.OS === 'ios' ? 'IOS' : 'ANDROID';
     const deviceId = await getPersistentDeviceId();
     try {
-      await ApiClient.postApi(
+      const response = await ApiClient.postApi(
         'playback/heartbeat',
         {
           sessionToken,
@@ -220,7 +217,10 @@ export class PlaybackService {
         },
         { userToken: AuthService.authToken || undefined },
       );
-    } catch {}
+      return response?.active === false && response.code === "PLAYBACK_ACCESS_EXPIRED";
+    } catch {
+      return false;
+    }
   }
 
   /** Releases the concurrency slot created by POST /video/play. */

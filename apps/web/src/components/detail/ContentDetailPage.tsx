@@ -327,16 +327,14 @@ function ContentDetailInner({
 
   const raw = content as Record<string, unknown> | undefined;
   const trailerVisible = Boolean(raw && getTrailerUrl(raw));
-  const isTvodContent =
-    content.is_rent === 1 ||
-    String(raw?.monetization || '').toUpperCase() === 'TVOD' ||
-    (content.rent_buy !== undefined &&
-      (content as any).rent_buy === 0 &&
-      Number(content.rent_price || 0) > 0);
+  const accessMode = String(raw?.monetization || raw?.accessType || raw?.access_type || '').toUpperCase();
+  const isTvodContent = accessMode
+    ? accessMode === 'TVOD'
+    : content.is_rent === 1 || (content.rent_buy === 0 && Number(content.rent_price || 0) > 0);
   const rentalOffer = getRentalOffer(content);
   const isPremiumContent =
-    !isTvodContent &&
-    (content.is_premium === 1 || String(raw?.monetization || '').toUpperCase() === 'SVOD');
+    !isTvodContent && accessMode !== 'AVOD' && accessMode !== 'FREE' &&
+    (content.is_premium === 1 || accessMode === 'SVOD');
 
   const startMainPlayback = async () => {
     if (!user?.id) {
@@ -351,22 +349,15 @@ function ContentDetailInner({
       return;
     }
 
-    if (!isTvodContent && Number(user?.is_buy ?? 0) !== 1) {
+    if (isPremiumContent && Number(user?.is_buy ?? 0) !== 1) {
       router.push('/subscription');
       return;
     }
 
     try {
       setPlaybackError('');
-      let streamUrl =
-        (content as any)?.video_url ||
-        (content as any)?.videoUrl ||
-        (content as any)?.streamUrl ||
-        (content as any)?.stream_url ||
-        (content as any)?.movie?.videoAssetId;
-      let pbKind: 'hls' | 'direct' = /\.m3u8($|[?#])|manifest/i.test(String(streamUrl || ''))
-        ? 'hls'
-        : 'direct';
+      let streamUrl = '';
+      let pbKind: 'hls' | 'direct' = 'direct';
       let fallbackUrl: string | undefined = undefined;
       let subtitles: any[] | undefined = undefined;
       let playbackSessionToken: string | undefined = undefined;
@@ -375,26 +366,22 @@ function ContentDetailInner({
       let vastTagUrl: string | null | undefined = undefined;
 
       if (effectiveVid > 0) {
-        try {
-          const pb = await resolveSecurePlayback({
-            videoId: effectiveVid,
-            videoType: effectiveVt,
-          });
-          if (pb?.streamUrl) {
-            streamUrl = pb.streamUrl;
-            pbKind = pb.kind;
-            fallbackUrl = pb.fallbackUrl;
-            subtitles = pb.subtitles;
-            playbackSessionToken = pb.sessionToken;
-            const rawRes = Number(
-              (pb as any)?.resumePositionSeconds ?? (pb as any)?.resume_position_seconds ?? 0,
-            );
-            if (Number.isFinite(rawRes) && rawRes > 0) serverResumeAt = Math.floor(rawRes);
-            showAds = pb.showAds;
-            vastTagUrl = pb.vastTagUrl;
-          }
-        } catch (e) {
-          if (!streamUrl) throw e;
+        const pb = await resolveSecurePlayback({
+          videoId: effectiveVid,
+          videoType: effectiveVt,
+        });
+        if (pb?.streamUrl) {
+          streamUrl = pb.streamUrl;
+          pbKind = pb.kind;
+          fallbackUrl = pb.fallbackUrl;
+          subtitles = pb.subtitles;
+          playbackSessionToken = pb.sessionToken;
+          const rawRes = Number(
+            (pb as any)?.resumePositionSeconds ?? (pb as any)?.resume_position_seconds ?? 0,
+          );
+          if (Number.isFinite(rawRes) && rawRes > 0) serverResumeAt = Math.floor(rawRes);
+          showAds = pb.showAds;
+          vastTagUrl = pb.vastTagUrl;
         }
       }
 

@@ -194,7 +194,7 @@ func (r *analyticsGormRepo) GetPaymentWindowStats(ctx context.Context, paidStatu
 
 func (r *analyticsGormRepo) CountSubscriptionsByStatus(ctx context.Context, status string) int64 {
 	var cnt int64
-	r.db.WithContext(ctx).Table("subscriptions").Where("UPPER(COALESCE(status,''))=?", status).Count(&cnt)
+	r.db.WithContext(ctx).Table("subscriptions s").Where(r.schema.SubEffectiveStatus("s")+" = ?", status).Count(&cnt)
 	return cnt
 }
 

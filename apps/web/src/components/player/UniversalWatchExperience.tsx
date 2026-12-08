@@ -196,13 +196,7 @@ function WatchExperienceContent({
     pending?.poster || (content ? resolveImageUrl(getContentImagePath(content, 'landscape')) : undefined);
   const streamUrl = normalizePlaybackUrl(
     pending?.url ||
-      playbackQuery.data?.streamUrl ||
-      content?.video_url ||
-      content?.videoUrl ||
-      content?.streamUrl ||
-      content?.stream_url ||
-      content?.movie?.videoAssetId ||
-      content?.master_playlist_url,
+      playbackQuery.data?.streamUrl,
   );
   const subtitles = (pending?.subtitles || playbackQuery.data?.subtitles || []) as SubtitleTrack[];
   const isHlsUrl = /\.m3u8($|[?#])|manifest/i.test(streamUrl);
@@ -257,7 +251,7 @@ function WatchExperienceContent({
 
   const playbackSessionToken = pending?.sessionToken ?? playbackQuery.data?.sessionToken;
   const trackingEpisodeId = episodeIdParam ?? (activeVideoType === 2 ? activeVideoId : undefined);
-  const { reportProgress, reportCompleted } = usePlaybackTracking({
+  const { accessExpired, reportProgress, reportCompleted } = usePlaybackTracking({
     contentId,
     episodeId: trackingEpisodeId,
     sessionToken: playbackSessionToken,
@@ -403,11 +397,6 @@ function WatchExperienceContent({
     );
   })();
 
-  const hasActiveSubscription =
-    Boolean(user?.id && user?.auth_token) &&
-    (Number(user?.is_buy ?? 0) === 1 ||
-      Number((content as any)?.rent_buy ?? (content as any)?.is_rented ?? 0) === 1);
-
   return (
     <main className="relative flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#0A0A0A] text-white select-none">
       {/* Full-Viewport Immersive Player Stage */}
@@ -415,7 +404,7 @@ function WatchExperienceContent({
         {!authChecked ? (
           <div className="flex flex-col items-center justify-center gap-3 px-6 text-center">
             <div className="h-11 w-11 animate-spin rounded-full border-[3px] border-white/15 border-t-[#FF6D2E]" />
-            <p className="text-xs font-semibold text-zinc-400">Verifying subscription…</p>
+            <p className="text-xs font-semibold text-zinc-400">Checking playback access…</p>
           </div>
         ) : !isLoggedIn ? (
           <div className="mx-4 max-w-md rounded-2xl border border-white/10 bg-[#141414] p-7 text-center shadow-2xl">
@@ -424,7 +413,7 @@ function WatchExperienceContent({
             </div>
             <p className="text-lg font-bold text-white">Sign in required</p>
             <p className="mt-2 text-xs leading-relaxed text-zinc-400">
-              Please sign in with an active subscription to stream {title ? `"${title}"` : 'this title'}.
+              Please sign in to stream {title ? `"${title}"` : 'this title'}.
             </p>
             <div className="mt-6 flex items-center justify-center gap-2.5">
               <button
@@ -442,32 +431,7 @@ function WatchExperienceContent({
               </Link>
             </div>
           </div>
-        ) : !hasActiveSubscription ? (
-          <div className="mx-4 max-w-md rounded-2xl border border-white/10 bg-[#141414] p-7 text-center shadow-2xl">
-            <div className="mx-auto mb-4 grid h-12 w-12 place-items-center rounded-full bg-[#FF6D2E]/15 text-[#FF6D2E]">
-              <Crown size={22} />
-            </div>
-            <p className="text-lg font-bold text-white">Active Subscription Required</p>
-            <p className="mt-2 text-xs leading-relaxed text-zinc-400">
-              An active VIP subscription is required to stream {title ? `"${title}"` : 'titles on MaxxPixels'}. Choose a plan to start watching immediately.
-            </p>
-            <div className="mt-6 flex items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={handleBack}
-                className="inline-flex h-10 items-center rounded-full border border-white/15 bg-white/[0.06] px-5 text-xs font-semibold text-white transition hover:bg-white/15"
-              >
-                Go Back
-              </button>
-              <Link
-                href="/subscription"
-                className="inline-flex h-10 items-center rounded-full bg-gradient-to-r from-[#FF6D2E] to-[#FF5500] px-6 text-xs font-bold text-white shadow-[0_8px_24px_rgba(255,109,46,0.4)] transition hover:brightness-110"
-              >
-                Subscribe Now
-              </Link>
-            </div>
-          </div>
-        ) : streamUrl ? (
+        ) : streamUrl && !accessExpired && !playbackQuery.isError ? (
           <div className="h-full w-full bg-[#0A0A0A]">
             {isVideoAdsEnabled() ? (
               <GoogleImaAdPlayer
@@ -538,7 +502,7 @@ function WatchExperienceContent({
             </div>
             <p className="text-base font-bold text-white">Stream unavailable</p>
             <p className="mt-2 text-xs leading-relaxed text-zinc-400">
-              Please check your connection or verify your subscription access for this title.
+              {accessExpired ? 'Your playback access has expired.' : playbackQuery.error?.message || 'Check your connection and try opening the title again.'}
             </p>
             <div className="mt-6 flex items-center justify-center gap-2.5">
               <button
