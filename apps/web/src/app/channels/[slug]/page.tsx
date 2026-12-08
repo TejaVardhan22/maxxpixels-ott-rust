@@ -10,6 +10,20 @@ import VideoPlayer from '@/components/player/VideoPlayer';
 import { EmptyState, PageHero, PageShell } from '@/components/layout/PageChrome';
 import { useStoredUser } from '@/lib/auth';
 
+function providerFrameURL(source: string): string | undefined {
+  try {
+    const url = new URL(source);
+    if (url.protocol !== 'https:' || url.username || url.password ||
+        !['www.youtube.com', 'player.twitch.tv', 'iframe.mediadelivery.net'].includes(url.host)) return;
+    if (url.host === 'player.twitch.tv') {
+      url.searchParams.set('parent', window.location.hostname);
+    }
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 export default function ChannelSlugPage() {
   const { slug } = useParams<{ slug: string }>();
   const pathname = usePathname();
@@ -34,6 +48,7 @@ export default function ChannelSlugPage() {
   const href = `/login?redirect=${encodeURIComponent(pathname)}`;
   const actionStyle = 'inline-flex rounded-lg bg-[#FF6D2E] px-4 py-2 text-sm font-bold text-white';
   const source = canRequest && selectedID === channel?.id && !playback.isError ? playback.data : undefined;
+  const frame = source?.kind === 'embed' ? providerFrameURL(source.streamUrl) : undefined;
 
   return (
     <PageShell>
@@ -41,7 +56,19 @@ export default function ChannelSlugPage() {
         <>
           <PageHero backHref="/channels" backLabel="Live TV" title={channel.name || 'Live channel'}
             eyebrow={channel.isLive ? 'On air' : 'Off air'} description={channel.description || undefined} icon={Radio} />
-          {source && source.kind !== 'external' ? (
+          {frame ? (
+            <div className="aspect-video min-h-[300px] overflow-hidden rounded-xl bg-black">
+              <iframe
+                title={channel.name || 'Live channel'}
+                src={frame}
+                className="h-full w-full border-0"
+                referrerPolicy="strict-origin-when-cross-origin"
+                sandbox="allow-scripts allow-same-origin allow-presentation"
+                allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+                allowFullScreen
+              />
+            </div>
+          ) : source && (source.kind === 'hls' || source.kind === 'video') ? (
             <div className="aspect-video overflow-hidden rounded-xl bg-black">
               <VideoPlayer src={source.streamUrl} title={channel.name} forceHls={source.kind === 'hls'} autoPlay />
             </div>
@@ -56,8 +83,8 @@ export default function ChannelSlugPage() {
                     <p className="mb-3">{failure?.message}</p>
                     <Link href="/subscription" className={actionStyle}>View active plans</Link>
                   </>
-                ) : source?.kind === 'external' ? (
-                  <a href={source.streamUrl} target="_blank" rel="noopener noreferrer" className={actionStyle}>Open live stream</a>
+                ) : source ? (
+                  <p role="alert">This channel does not have a compatible in-app player.</p>
                 ) : (
                   <>
                     {playback.isError && <p role="alert" className="mb-3">{playback.error.message}</p>}

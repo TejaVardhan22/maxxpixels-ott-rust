@@ -211,7 +211,7 @@ export const catalogApi = {
   getChannel: (_body?: Json): Promise<ApiListResponse<Channel[]>> =>
     getJson('live/channels'),
 
-  getLiveChannelPlayback: (id: number): Promise<{ streamUrl: string; kind: 'hls' | 'video' | 'external' }> =>
+  getLiveChannelPlayback: (id: number): Promise<{ streamUrl: string; kind: 'hls' | 'video' | 'embed' | 'external' }> =>
     getJson(`live/channels/${id}/playback`),
 
   searchContent: (body?: Json): Promise<ApiListResponse<ContentItem[]>> => {

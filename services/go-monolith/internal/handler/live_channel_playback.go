@@ -3,8 +3,10 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"html/template"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -94,7 +96,15 @@ func (h *LiveChannelHandler) Playback(w http.ResponseWriter, r *http.Request) {
 
 	source, kind := liveChannelSource(channel)
 	if source == "" {
-		writeHandlerError(w, http.StatusNotFound, errors.New("This channel has no valid HTTPS stream."))
+		writeHandlerError(w, http.StatusNotFound, errors.New("This channel has no supported in-app stream. Use an HTTPS HLS stream or a supported embed link."))
+		return
+	}
+	if r.PathValue("view") == "embed" {
+		if kind != "embed" {
+			writeHandlerError(w, http.StatusNotFound, errors.New("This channel uses the native live player."))
+			return
+		}
+		serveLiveChannelEmbed(w, r, source, channel.Name)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -122,11 +132,82 @@ func liveChannelSource(channel *models.LiveChannel) (string, string) {
 		}
 	}
 	for _, candidate := range candidates {
-		raw := strings.TrimSpace(candidate)
-		parsed, err := url.Parse(raw)
-		if err == nil && parsed.Scheme == "https" && parsed.Hostname() != "" && parsed.User == nil {
-			return raw, "external"
+		parsed, err := url.Parse(strings.TrimSpace(candidate))
+		if err == nil && parsed.Scheme == "https" && parsed.User == nil && parsed.Port() == "" {
+			if embed := liveProviderEmbedURL(parsed); embed != "" {
+				return embed, "embed"
+			}
 		}
 	}
 	return "", ""
+}
+
+var liveYouTubeID = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
+var liveTwitchChannel = regexp.MustCompile(`^[A-Za-z0-9_]{1,25}$`)
+var liveBunnyEmbedPath = regexp.MustCompile(`^/embed/[0-9]+/[A-Fa-f0-9-]{36}/?$`)
+
+func liveProviderEmbedURL(source *url.URL) string {
+	host := strings.ToLower(source.Hostname())
+	path := strings.Split(strings.Trim(source.Path, "/"), "/")
+	q := source.Query()
+	switch host {
+	case "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "youtube-nocookie.com", "www.youtube-nocookie.com":
+		var id string
+		switch {
+		case host == "youtu.be" && len(path) == 1:
+			id = path[0]
+		case source.Path == "/watch":
+			id = q.Get("v")
+		case len(path) == 2 && (path[0] == "live" || path[0] == "embed" || path[0] == "shorts"):
+			id = path[1]
+		}
+		if liveYouTubeID.MatchString(id) {
+			return "https://www.youtube.com/embed/" + id + "?autoplay=1&playsinline=1"
+		}
+	case "www.twitch.tv", "twitch.tv", "m.twitch.tv", "player.twitch.tv":
+		channel := q.Get("channel")
+		if host != "player.twitch.tv" && len(path) == 1 {
+			channel = path[0]
+		}
+		if liveTwitchChannel.MatchString(channel) {
+			return "https://player.twitch.tv/?channel=" + strings.ToLower(channel) + "&autoplay=true"
+		}
+	case "iframe.mediadelivery.net":
+		if liveBunnyEmbedPath.MatchString(source.Path) {
+			embed := &url.URL{Scheme: "https", Host: host, Path: source.Path}
+			params := url.Values{"autoplay": {"true"}}
+			for _, key := range []string{"token", "expires"} {
+				if value := q.Get(key); value != "" {
+					params.Set(key, value)
+				}
+			}
+			embed.RawQuery = params.Encode()
+			return embed.String()
+		}
+	}
+	return ""
+}
+
+var liveEmbedPage = template.Must(template.New("live").Parse(`<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="{{.Viewport}}"><title>{{.Name}}</title>
+<style>html,body{margin:0;width:100%;height:100%;background:#000}iframe{display:block;width:100%;height:100%;border:0}</style></head>
+<body><iframe title="{{.Name}}" src="{{.URL}}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-presentation" allowfullscreen></iframe></body></html>`))
+
+func serveLiveChannelEmbed(w http.ResponseWriter, r *http.Request, source, name string) {
+	embed, err := url.Parse(source)
+	if err != nil {
+		writeHandlerError(w, http.StatusNotFound, errors.New("This channel has no compatible embedded player."))
+		return
+	}
+	viewport := "width=device-width, initial-scale=1"
+	if embed.Hostname() == "player.twitch.tv" {
+		q := embed.Query()
+		q.Set("parent", (&url.URL{Host: r.Host}).Hostname())
+		embed.RawQuery = q.Encode()
+		viewport = "width=400"
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-src https://www.youtube.com https://player.twitch.tv https://iframe.mediadelivery.net; frame-ancestors 'none'; base-uri 'none'")
+	_ = liveEmbedPage.Execute(w, struct{ Name, URL, Viewport string }{name, embed.String(), viewport})
 }

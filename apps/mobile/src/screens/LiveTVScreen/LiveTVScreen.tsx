@@ -1,14 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ActivityIndicator, FlatList, Image, Linking, Pressable, RefreshControl, StyleSheet, Text, View,
+  ActivityIndicator, FlatList, Image, Pressable, RefreshControl, StyleSheet, Text, View,
 } from 'react-native';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowLeft, Radio } from 'lucide-react-native';
 import Video from 'react-native-video';
+import { WebView } from 'react-native-webview';
 import { AppConfig } from '../../core/config';
 import { AppTheme } from '../../core/theme';
 import { useAuth } from '../../context/AuthContext';
+import { AuthService } from '../../services/authService';
 import { ApiClient } from '../../services/apiClient';
 
 type LiveChannel = {
@@ -18,7 +20,7 @@ type LiveChannel = {
   isLive: boolean;
   requiresSubscription: boolean;
 };
-type LiveSource = { streamUrl: string; kind: 'hls' | 'video' | 'external' };
+type LiveSource = { streamUrl: string; kind: 'hls' | 'video' | 'embed' | 'external' };
 type LiveError = { message: string; action?: 'login' | 'subscribe' };
 
 export default function LiveTVScreen() {
@@ -35,6 +37,9 @@ export default function LiveTVScreen() {
   const [sourceError, setSourceError] = useState<LiveError>();
   const selectedID = selected?.id;
   const restricted = selected?.requiresSubscription;
+  const embedURL = selectedID == null ? '' : `${AppConfig.apiBaseUrl}/live/channels/${selectedID}/embed`;
+  const token = restricted ? AuthService.authToken : undefined;
+  const embedHeaders = token ? { Authorization: token.startsWith('Bearer ') ? token : `Bearer ${token}` } : undefined;
 
   useEffect(() => {
     if (!focused) return;
@@ -104,7 +109,7 @@ export default function LiveTVScreen() {
       {selected && (
         <View style={styles.playerPanel}>
           <Text style={styles.channelName}>{selected.name}</Text>
-          {focused && source && source.kind !== 'external' ? (
+          {focused && source && (source.kind === 'hls' || source.kind === 'video') ? (
             <Video
               key={source.streamUrl}
               source={{ uri: source.streamUrl, type: source.kind === 'hls' ? 'm3u8' : undefined }}
@@ -116,13 +121,36 @@ export default function LiveTVScreen() {
                 setSourceError({ message: 'Unable to play this live stream.' });
               }}
             />
+          ) : focused && source?.kind === 'embed' ? (
+            <View style={styles.embed}>
+              <WebView
+                key={embedURL}
+                source={{ uri: embedURL, headers: embedHeaders }}
+                originWhitelist={['*']}
+                onShouldStartLoadWithRequest={request =>
+                  !request.isTopFrame || request.url === embedURL || request.url === 'about:blank'
+                }
+                setSupportMultipleWindows={false}
+                mixedContentMode="never"
+                allowsInlineMediaPlayback
+                allowsFullscreenVideo
+                mediaPlaybackRequiresUserAction={false}
+                onError={() => {
+                  setSource(undefined);
+                  setSourceError({ message: 'Unable to load the embedded live player.' });
+                }}
+                onHttpError={({ nativeEvent }) => {
+                  if (nativeEvent.url !== embedURL) return;
+                  setSource(undefined);
+                  setSourceError({
+                    message: 'Unable to load the embedded live player.',
+                    action: nativeEvent.statusCode === 401 ? 'login' : undefined,
+                  });
+                }}
+              />
+            </View>
           ) : source?.kind === 'external' ? (
-            <Pressable style={styles.button} onPress={() => void Linking.openURL(source.streamUrl).catch(() => {
-              setSource(undefined);
-              setSourceError({ message: 'Unable to open the stream provider.' });
-            })}>
-              <Text style={styles.buttonText}>Open live stream</Text>
-            </Pressable>
+            <Text style={styles.note}>This channel does not have a compatible in-app player.</Text>
           ) : sourceError ? (
             <View style={styles.status}>
               <Text style={styles.note}>{sourceError.message}</Text>
@@ -182,6 +210,7 @@ const styles = StyleSheet.create({
   logo: { width: 42, height: 42 },
   playerPanel: { paddingHorizontal: 16, gap: 8 },
   video: { width: '100%', aspectRatio: 16 / 9, backgroundColor: '#000' },
+  embed: { width: '100%', height: 300, backgroundColor: '#000' },
   status: { paddingVertical: 12, gap: 10 },
   button: { alignSelf: 'flex-start', paddingHorizontal: 14, paddingVertical: 9, borderRadius: 8, backgroundColor: AppTheme.primary },
   buttonText: { color: '#FFF', fontWeight: '700' },
