@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { getRentalOffer } from '../../utils/rentalOffer';
 import {
   ActivityIndicator,
   Dimensions,
@@ -151,18 +152,17 @@ export const DetailsScreen: React.FC = () => {
       String(movie.monetization || (movie as any).monetization || '').toUpperCase() === 'TVOD';
 
     const isRentable = isTvod && !isRented;
-    const rentPrice = movie.rentPrice ?? (movie as any).price ?? 99;
-    const rentDays = movie.rentDay ?? ((movie as any).validity_hours ? Math.ceil(Number((movie as any).validity_hours) / 24) : 2);
+    const rentalOffer = getRentalOffer(movie);
 
     if (isRentable) {
-      if (!isLoggedIn) {
-        navigation.navigate('Login');
+      if (!rentalOffer) {
+        Toast.error('Rental pricing or duration is unavailable for this title.', 'Rental Unavailable');
         return;
       }
 
       SweetAlert.confirm(
         'Rent Movie',
-        `Would you like to rent "${movie.name}" for ₹${rentPrice} for ${rentDays} days access?`,
+        `Would you like to rent "${movie.name}" for ${rentalOffer.priceLabel} for ${rentalOffer.durationLabel}?`,
         'Rent Now',
         'Cancel'
       ).then(async (confirmed) => {
@@ -184,6 +184,14 @@ export const DetailsScreen: React.FC = () => {
             return;
           }
 
+          if (order.amountPaise !== Math.round(rentalOffer.price * 100) ||
+              order.currency !== rentalOffer.currency ||
+              (order.validityHours != null && order.validityHours !== rentalOffer.hours)) {
+            const latest = await CatalogService.getContentDetail(movie.id);
+            if (latest) setMovie(previous => ({ ...previous, ...latest }));
+            throw new Error('The rental terms changed. Check the updated price and duration and try again.');
+          }
+
           const options: any = {
             description: `Rental: ${movie.name}`,
             image: movie.thumbnail || 'https://maxxpixels.com/logo.png',
@@ -200,7 +208,7 @@ export const DetailsScreen: React.FC = () => {
             notes: {
               content_id: String(movie.id),
               content_title: String(movie.name),
-              rent_days: String(rentDays),
+              rental_hours: String(rentalOffer.hours),
               user_id: String(AuthService.currentUser?.id || ''),
               type: 'rent',
             },
@@ -408,8 +416,7 @@ export const DetailsScreen: React.FC = () => {
     (movie as any).is_rent === 1 ||
     String(movie.monetization || (movie as any).monetization || '').toUpperCase() === 'TVOD';
   const isRentable = isTvod && !isRented;
-  const rentPrice = isRentable ? (movie.rentPrice ?? (movie as any).price ?? 99) : 0;
-  const rentDays = isRentable ? (movie.rentDay ?? ((movie as any).validity_hours ? Math.ceil(Number((movie as any).validity_hours) / 24) : 2)) : 0;
+  const rentalOffer = isRentable ? getRentalOffer(movie) : null;
 
   // Format duration string
   const formatDuration = (seconds?: number) => {
@@ -528,7 +535,7 @@ export const DetailsScreen: React.FC = () => {
             {isRentable ? (
               <View style={[styles.vipBadge, { backgroundColor: 'rgba(251, 191, 36, 0.15)', borderColor: AppTheme.gold }]}>
                 <ShoppingBag size={11} color={AppTheme.gold} />
-                <Text style={[styles.vipBadgeText, { color: AppTheme.gold }]}>RENT · ₹{rentPrice}</Text>
+                <Text style={[styles.vipBadgeText, { color: AppTheme.gold }]}>{rentalOffer ? `RENT · ${rentalOffer.priceLabel}` : 'RENT'}</Text>
               </View>
             ) : isRented ? (
               <View style={[styles.vipBadge, { backgroundColor: 'rgba(16, 185, 129, 0.18)', borderColor: '#10B981' }]}>
@@ -594,7 +601,7 @@ export const DetailsScreen: React.FC = () => {
               ]}
             >
               {isRentable
-                ? `Rent for ₹${rentPrice} • ${rentDays} Days`
+                ? (rentalOffer ? `Rent for ${rentalOffer.priceLabel} • ${rentalOffer.durationLabel}` : 'Rental Unavailable')
                 : 'Watch Now'}
             </Text>
           </TouchableOpacity>

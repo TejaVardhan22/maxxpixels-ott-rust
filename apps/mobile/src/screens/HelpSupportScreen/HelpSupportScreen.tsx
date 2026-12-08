@@ -42,7 +42,7 @@ export const HelpSupportScreen: React.FC = () => {
     {
       question: 'How does movie rental work?',
       answer:
-        'Rentals allow pay-per-view access to select theatrical titles. Once rented, you have 30 days to start watching and 48 hours to complete playback after pressing Play.',
+        'Rentals give you access to selected titles for the duration shown before checkout. Check My Rentals for the expiry date.',
     },
     {
       question: 'How many screens can stream simultaneously?',

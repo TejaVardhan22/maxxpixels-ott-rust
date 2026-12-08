@@ -6,6 +6,7 @@ import { useRentContent, useUserRentContent, type ContentItem } from '@ott/share
 import ContentCard from '@/components/home/ContentCard';
 import { EmptyState, PageHero, PageShell } from '@/components/layout/PageChrome';
 import { useStoredUser } from '@/lib/auth';
+import { formatRentalDuration, getRentalOffer } from '@/lib/rentalOffer';
 
 export default function StorePage() {
   const { user, session } = useStoredUser();
@@ -81,22 +82,25 @@ export default function StorePage() {
       ) : (
         <>
           <div className="grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7">
-            {items.map((item) => (
-              <div key={`${item.video_type}-${item.id}`} className="min-w-0">
-                <ContentCard item={item} />
-                <div className="mt-2 px-1 text-xs">
-                  {tab === 'store' ? (
-                    <p className="font-bold text-gold">
-                      ₹{Number(item.rent_price ?? item.price ?? 0).toFixed(2)} · {Number(item.rent_day ?? 1)} days
-                    </p>
-                  ) : (
-                    <p className="truncate text-desc-text">
-                      {item.rent_expiry_date ? `Expires ${item.rent_expiry_date}` : 'Active rental'}
-                    </p>
-                  )}
+            {items.map((item) => {
+              const offer = getRentalOffer(item);
+              return (
+                <div key={`${item.video_type}-${item.id}`} className="min-w-0">
+                  <ContentCard item={item} />
+                  <div className="mt-2 px-1 text-xs">
+                    {tab === 'store' ? (
+                      <p className="font-bold text-gold">
+                        {offer ? `${offer.priceLabel} · ${formatRentalDuration(offer.hours)}` : 'Rental terms unavailable'}
+                      </p>
+                    ) : (
+                      <p className="truncate text-desc-text">
+                        {item.rent_expiry_date ? `Expires ${item.rent_expiry_date}` : 'Active rental'}
+                      </p>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
           {tab === 'store' && storeQ.hasNextPage && (
             <div className="mt-10 text-center">

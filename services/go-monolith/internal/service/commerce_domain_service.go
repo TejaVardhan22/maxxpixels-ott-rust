@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -24,6 +25,7 @@ import (
 	"github.com/maxxpixels/go-monolith/pkg/async"
 	"github.com/maxxpixels/go-monolith/pkg/config"
 	"golang.org/x/sync/errgroup"
+	"gorm.io/gorm"
 )
 
 // CommerceDomainService handles subscriptions, TVOD, coupons, Razorpay orders/webhooks/refunds/sync, and plans.
@@ -207,8 +209,8 @@ func (s *CommerceDomainService) ListTVODProducts(ctx context.Context) (map[strin
 	for _, n := range rows {
 		price := repository.ToFloat64Any(n["price"])
 		hours := repository.ToInt64(n["validityHours"])
-		if hours == 0 {
-			hours = 48
+		if price <= 0 || hours <= 0 {
+			continue
 		}
 		cid := repository.ToInt64(n["contentId"])
 		itemID := cid
@@ -229,8 +231,8 @@ func (s *CommerceDomainService) ListTVODProducts(ctx context.Context) (map[strin
 			"price":                price, "rentPrice": price, "rent_price": price,
 			"is_rent": 1, "isRent": 1, "monetization": "TVOD",
 			"purchaseType": n["purchaseType"], "purchase_type": n["purchaseType"],
-			"validityHours": hours, "validity_hours": hours, "rentalDurationHours": hours, "rent_day": hours / 24,
-			"currency": n["currency"], "isActive": n["isActive"],
+			"validityHours": hours, "validity_hours": hours, "rentalDurationHours": hours, "rent_day": float64(hours) / 24,
+			"currency": n["currency"], "isActive": true,
 		})
 	}
 	return map[string]interface{}{"data": out, "result": out, "products": out}, nil
@@ -418,6 +420,7 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 	itemTitle := "MaxxPixels Subscription"
 	orderType := "SUBSCRIPTION"
 	var planRow map[string]interface{}
+	var rentalHours int64
 
 	if planID > 0 {
 		pn, err := s.repo.GetPlanByID(ctx, planID)
@@ -447,29 +450,23 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 		planRow = pn
 	} else if contentID > 0 {
 		orderType = "TVOD"
-		if n, err := s.repo.GetContentByID(ctx, contentID); err == nil {
-			dbPrice := repository.ToFloat64Any(n["rentPrice"])
-			if dbPrice > 0 {
-				baseAmount = dbPrice
-			}
-			if v, ok := n["title"].(string); ok && v != "" {
-				itemTitle = "Rent: " + v
-			}
+		offer, err := s.repo.GetTVODOffer(ctx, contentID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NotFoundErr("This title is not available to rent")
 		}
-		if tvodID, _ := s.repo.GetActiveTVODProductByContent(ctx, contentID); tvodID > 0 && baseAmount <= 0 {
-			if prods, err := s.repo.ListTVODProducts(ctx); err == nil {
-				for _, p := range prods {
-					if repository.ToInt64(p["id"]) == tvodID || repository.ToInt64(p["contentId"]) == contentID {
-						if pPrice := repository.ToFloat64Any(p["price"]); pPrice > 0 {
-							baseAmount = pPrice
-						}
-						break
-					}
-				}
-			}
+		if err != nil {
+			return nil, err
 		}
-		if baseAmount <= 0 {
-			baseAmount = 99
+		baseAmount = repository.ToFloat64Any(offer["price"])
+		rentalHours = repository.ToInt64(offer["validityHours"])
+		if baseAmount <= 0 || rentalHours <= 0 {
+			return nil, BadRequestErr("Rental price and duration are not configured")
+		}
+		if code := repository.StrVal(offer, "currency"); code != "" {
+			currency = strings.ToUpper(code)
+		}
+		if title := repository.StrVal(offer, "contentTitle"); title != "" {
+			itemTitle = "Rent: " + title
 		}
 	} else {
 		return nil, BadRequestErr("Either planId or contentId is required to create a payment order")
@@ -550,6 +547,10 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 		}
 	}
 
+	if orderType == "TVOD" && finalAmount > 0 && math.Round(finalAmount*100) < 100 {
+		return nil, BadRequestErr("Razorpay rental payments must be at least 100 paise")
+	}
+
 	receipt := fmt.Sprintf("rcpt_%d_%d", time.Now().UnixMilli(), time.Now().UnixNano()%1000000)
 	isFree := finalAmount <= 0
 	keyID := strings.TrimSpace(os.Getenv("RAZORPAY_KEY_ID"))
@@ -625,6 +626,9 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 		"discount_amount": discountAmount, "final_amount": finalAmount, "coupon_code": repository.NilIfEmpty(couponCode),
 		"order_type": orderType, "receipt_number": receipt, "created_at": now, "updated_at": now,
 	}
+	if rentalHours > 0 {
+		po["validity_hours"] = rentalHours
+	}
 	if rzpSubID != nil {
 		po["subscription_id"] = rzpSubID
 	}
@@ -649,6 +653,9 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 		"amount": amountPaise, "amountInRupees": finalAmount, "currency": currency,
 		"provider": po["provider"], "keyId": keyID, "key_id": keyID, "key": keyID,
 		"status": "CREATED", "isFree": isFree, "isLiveOrder": isLive,
+	}
+	if rentalHours > 0 {
+		result["validityHours"] = rentalHours
 	}
 	if isFree {
 		if _, err := s.repo.FulfillPaymentOrder(ctx, dbOrderID, uid, "free_pay_"+receipt, "free_signature", body); err != nil {

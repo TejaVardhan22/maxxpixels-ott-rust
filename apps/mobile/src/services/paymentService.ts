@@ -249,6 +249,7 @@ export class PaymentService {
     amountPaise: number;
     currency: string;
     isFree: boolean;
+    validityHours?: number;
   }> {
     const result = await ApiClient.postApi(
       'payments/create-order',
@@ -257,7 +258,7 @@ export class PaymentService {
     );
     const payload = result?.data ?? result?.result ?? result;
     const order = Array.isArray(payload) ? payload[0] : payload;
-    const currency = order?.currency || 'INR';
+    const currency = String(order?.currency || 'INR').toUpperCase();
     if (order?.isFree === true && order.verified === true) {
       return { orderId: '', keyId: '', amountPaise: 0, currency, isFree: true };
     }
@@ -273,6 +274,6 @@ export class PaymentService {
     if (!orderId || !keyId || !Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
       throw new Error('The rental payment order is incomplete. Please try again.');
     }
-    return { orderId, keyId, amountPaise, currency, isFree: false };
+    return { orderId, keyId, amountPaise, currency, isFree: false, validityHours: order.validityHours };
   }
 }

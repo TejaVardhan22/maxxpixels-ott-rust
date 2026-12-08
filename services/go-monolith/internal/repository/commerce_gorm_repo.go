@@ -66,12 +66,38 @@ func (r *commerceGormRepo) ListPaymentsForUser(ctx context.Context, userID int64
 	return rows, err
 }
 
+// tvodOffers resolves the same configured terms for the store, title detail and checkout.
+func tvodOffers(db *gorm.DB) *gorm.DB {
+	return db.Table("contents c").
+		Select(`tp.id, c.id AS content_id, c.title AS content_title, c.slug, c.poster_url,
+			COALESCE(c.landscape_image_url, c.backdrop_url, c.poster_url) AS landscape_image_url,
+			c.description, c.content_type, c.original_language_code, c.duration_seconds,
+			COALESCE(NULLIF(c.rent_price, 0), tp.price)::double precision AS price,
+			COALESCE(NULLIF(c.validity_hours, 0), NULLIF(tp.validity_hours, 0), tp.rental_duration_hours) AS validity_hours,
+			COALESCE(NULLIF(tp.currency, ''), 'INR') AS currency, tp.purchase_type`).
+		Joins(`LEFT JOIN LATERAL (
+			SELECT p.id, p.price, p.validity_hours, (to_jsonb(p)->>'rental_duration_hours')::integer AS rental_duration_hours,
+				p.currency, to_jsonb(p)->>'purchase_type' AS purchase_type
+			FROM tvod_products p WHERE p.content_id = c.id AND COALESCE(p.is_active, true)
+			ORDER BY p.id DESC LIMIT 1
+		) tp ON true`).
+		Where("UPPER(COALESCE(NULLIF(c.monetization, ''), c.access_type, '')) = 'TVOD'").
+		Where("UPPER(c.status) = 'PUBLISHED'")
+}
+
+func configuredTVODOffer(db *gorm.DB, contentID int64) (map[string]interface{}, error) {
+	var row map[string]interface{}
+	err := tvodOffers(db).Where("c.id = ?", contentID).Take(&row).Error
+	return NormalizeRow(row), err
+}
+
+func (r *commerceGormRepo) GetTVODOffer(ctx context.Context, contentID int64) (map[string]interface{}, error) {
+	return configuredTVODOffer(r.db.WithContext(ctx), contentID)
+}
+
 func (r *commerceGormRepo) ListTVODProducts(ctx context.Context) ([]map[string]interface{}, error) {
 	rows := make([]map[string]interface{}, 0)
-	err := r.db.WithContext(ctx).Table("tvod_products tp").
-		Select("tp.*, COALESCE(NULLIF(tp.title,''), c.title, '') as content_title, COALESCE(c.slug,'') as slug, COALESCE(c.poster_url,'') as poster_url, COALESCE(c.landscape_image_url, c.backdrop_url, c.poster_url, '') as landscape_image_url, COALESCE(c.description,'') as description, COALESCE(c.content_type,'MOVIE') as content_type, COALESCE(c.original_language_code,'') as original_language_code, COALESCE(c.duration_seconds,0) as duration_seconds").
-		Joins("LEFT JOIN contents c ON c.id = tp.content_id").
-		Where("COALESCE(tp.is_active,true)=true").Order("tp.id DESC").Find(&rows).Error
+	err := tvodOffers(r.db.WithContext(ctx)).Order("c.id DESC").Find(&rows).Error
 	for i := range rows {
 		rows[i] = NormalizeRow(rows[i])
 	}
@@ -103,7 +129,7 @@ func (r *commerceGormRepo) GetActiveTVODProductByContent(ctx context.Context, co
 		ID            int64
 		ValidityHours int64
 	}
-	r.db.WithContext(ctx).Table("tvod_products").Select("id, COALESCE(validity_hours,48) as validity_hours").Where("content_id=? AND COALESCE(is_active,true)=true", contentID).Order("id DESC").Limit(1).Scan(&tvod)
+	r.db.WithContext(ctx).Table("tvod_products").Select("id, COALESCE(validity_hours,0) as validity_hours").Where("content_id=? AND COALESCE(is_active,true)=true", contentID).Order("id DESC").Limit(1).Scan(&tvod)
 	return tvod.ID, tvod.ValidityHours
 }
 
@@ -308,14 +334,20 @@ func (r *commerceGormRepo) fulfillPaymentOrder(ctx context.Context, dbOrderID, u
 		}
 		subResult = subRow
 	} else {
-		tvodID, hours := r.GetActiveTVODProductByContent(ctx, contentID)
+		tvodID, legacyHours := r.GetActiveTVODProductByContent(ctx, contentID)
+		hours := ToInt64(n["validityHours"])
 		if hours <= 0 {
-			var cr struct{ ValidityHours int64 }
-			r.db.WithContext(ctx).Table("contents").Select("COALESCE(validity_hours,48) as validity_hours").Where("id=?", contentID).Scan(&cr)
-			hours = cr.ValidityHours
-		}
-		if hours <= 0 {
-			hours = 48
+			hours = legacyHours
+			if hours <= 0 {
+				var content struct{ ValidityHours int64 }
+				if err := r.db.WithContext(ctx).Table("contents").Select("COALESCE(validity_hours,0) AS validity_hours").Where("id = ?", contentID).Take(&content).Error; err != nil {
+					return nil, err
+				}
+				hours = content.ValidityHours
+			}
+			if hours <= 0 {
+				return nil, fmt.Errorf("rental duration is not configured for payment order %d", dbOrderID)
+			}
 		}
 		expiresAt := now.Add(time.Duration(hours) * time.Hour)
 		purch := map[string]interface{}{

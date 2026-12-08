@@ -258,7 +258,7 @@ type CommerceAdminRepository interface {
 	ListTVODProducts(ctx context.Context) ([]map[string]interface{}, error)
 	ListActiveUserTVODPurchases(ctx context.Context, userID int64) ([]map[string]interface{}, error)
 	GetContentByID(ctx context.Context, contentID int64) (map[string]interface{}, error)
-	GetActiveTVODProductByContent(ctx context.Context, contentID int64) (id int64, validityHours int64)
+	GetTVODOffer(ctx context.Context, contentID int64) (map[string]interface{}, error)
 	CreateContentPurchase(ctx context.Context, row map[string]interface{}) (int64, error)
 	GetPlanByID(ctx context.Context, planID int64) (map[string]interface{}, error)
 	HasUserUsedSingleUsePlan(ctx context.Context, userID, planID int64) bool

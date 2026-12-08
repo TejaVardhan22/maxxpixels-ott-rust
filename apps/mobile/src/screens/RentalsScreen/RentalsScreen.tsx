@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { getRentalOffer } from '../../utils/rentalOffer';
 import {
   ActivityIndicator,
   FlatList,
@@ -120,6 +121,7 @@ export const RentalsScreen: React.FC = () => {
           showsVerticalScrollIndicator={false}
           renderItem={({ item }) => {
             const poster = getPosterUrl(item) || getBackgroundUrl(item);
+            const offer = getRentalOffer(item);
 
             return (
               <TouchableOpacity
@@ -149,7 +151,7 @@ export const RentalsScreen: React.FC = () => {
                   ) : (
                     <View style={styles.rentCardFlag}>
                       <ShoppingBag size={11} color="#0F172A" />
-                      <Text style={styles.rentCardFlagText}>RENT · ₹{item.rentPrice || 0}</Text>
+                      <Text style={styles.rentCardFlagText}>{offer?.priceLabel ?? 'RENT'}</Text>
                     </View>
                   );
                 })()}
@@ -159,7 +161,7 @@ export const RentalsScreen: React.FC = () => {
                 <Text style={styles.cardMeta} numberOfLines={1}>
                   {item.rentExpiryDate
                     ? `Valid until ${isNaN(Date.parse(item.rentExpiryDate)) ? item.rentExpiryDate : new Date(item.rentExpiryDate).toLocaleDateString()}`
-                    : `₹${item.rentPrice || 0} • ${item.rentDay || 2} days access`}
+                    : (offer?.durationLabel ?? 'Rental terms unavailable')}
                 </Text>
               </TouchableOpacity>
             );

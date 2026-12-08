@@ -38,6 +38,7 @@ import PlayButtonGuard from '@/components/play/PlayButtonGuard';
 import { setPendingPlayback } from '@/lib/playbackSession';
 import TrailerPlayerModal from '@/components/trailer/TrailerPlayerModal';
 import RentButton from '@/components/payment/RentButton';
+import { getRentalOffer } from '@/lib/rentalOffer';
 
 interface ContentDetailPageProps {
   slug?: string;
@@ -332,6 +333,7 @@ function ContentDetailInner({
     (content.rent_buy !== undefined &&
       (content as any).rent_buy === 0 &&
       Number(content.rent_price || 0) > 0);
+  const rentalOffer = getRentalOffer(content);
   const isPremiumContent =
     !isTvodContent &&
     (content.is_premium === 1 || String(raw?.monetization || '').toUpperCase() === 'SVOD');
@@ -621,8 +623,8 @@ function ContentDetailInner({
                         <span className="rounded bg-[#FF6D2E] px-2 py-0.5 text-[10px] font-black text-white">
                           {rented
                             ? 'RENTED'
-                            : Number(content.rent_price ?? (content as any).price ?? 0) > 0
-                            ? `RENT · ₹${content.rent_price ?? (content as any).price}`
+                            : rentalOffer
+                            ? `RENT · ${rentalOffer.priceLabel}`
                             : 'RENT'}
                         </span>
                       ) : content.is_premium === 1 ? (
@@ -689,13 +691,7 @@ function ContentDetailInner({
                     {isTvodContent && !rented ? (
                       <RentButton
                         videoId={effectiveVid}
-                        price={Number(content.rent_price ?? (content as any).price ?? 99)}
-                        rentDay={Number(
-                          content.rent_day ??
-                            ((content as any).validity_hours
-                              ? Math.ceil(Number((content as any).validity_hours) / 24)
-                              : 2),
-                        )}
+                        offer={rentalOffer}
                         title={firstText(content.name)}
                         onRented={() => setRented(true)}
                       />
@@ -882,13 +878,7 @@ function ContentDetailInner({
                   {isTvodContent && !rented ? (
                     <RentButton
                       videoId={effectiveVid}
-                      price={Number(content.rent_price ?? (content as any).price ?? 99)}
-                      rentDay={Number(
-                        content.rent_day ??
-                          ((content as any).validity_hours
-                            ? Math.ceil(Number((content as any).validity_hours) / 24)
-                            : 2),
-                      )}
+                      offer={rentalOffer}
                       title={firstText(content.name)}
                       onRented={() => setRented(true)}
                     />

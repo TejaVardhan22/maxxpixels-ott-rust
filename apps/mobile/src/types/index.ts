@@ -149,6 +149,8 @@ export interface CatalogItem {
   is_rented?: number;
   rentPrice?: number;
   rentDay?: number;
+  rentValidityHours?: number;
+  rentCurrency?: string;
   rentBuy?: number;
   rentExpiryDate?: string;
   monetization?: string;
@@ -345,12 +347,12 @@ export function parseCatalogItem(json: any): CatalogItem {
     rentBuy: (json.is_rented === 1 || json.isRented === 1 || json.is_rented === true || json.isRented === true || json.rent_buy === 1 || json.rentBuy === 1 || json.rent_buy === true || json.rentBuy === true) ? 1 : 0,
     rentExpiryDate: json.rent_expiry_date || json.rentExpiryDate || json.expiresAt || json.validUntil ? String(json.rent_expiry_date || json.rentExpiryDate || json.expiresAt || json.validUntil) : undefined,
     monetization: json.monetization || (json.is_rent || json.isRent ? 'TVOD' : (json.is_premium || json.isPremium ? 'SVOD' : 'AVOD')),
-    rentPrice: (json.is_rent === 1 || json.isRent === 1 || (json.monetization && String(json.monetization).toUpperCase() === 'TVOD'))
-      ? (json.rent_price !== undefined ? parseFloat(String(json.rent_price)) : (json.price !== undefined ? parseFloat(String(json.price)) : undefined))
+    rentPrice: json.is_rent || json.isRent || String(json.monetization).toUpperCase() === 'TVOD'
+      ? Number(json.rentPrice ?? json.rent_price ?? json.price) || undefined
       : undefined,
-    rentDay: (json.is_rent === 1 || json.isRent === 1 || (json.monetization && String(json.monetization).toUpperCase() === 'TVOD'))
-      ? (json.rent_day || json.rentDay ? parseInt(String(json.rent_day || json.rentDay), 10) : undefined)
-      : undefined,
+    rentDay: Number(json.rentDay ?? json.rent_day) || undefined,
+    rentValidityHours: Number(json.validityHours ?? json.validity_hours ?? json.rentalDurationHours) || undefined,
+    rentCurrency: typeof json.currency === 'string' ? json.currency : undefined,
     cast: castList,
     videoUrl: rawStream ? AppConfig.normalizeMediaUrl(rawStream) : undefined,
     streamUrl: rawStream ? AppConfig.normalizeMediaUrl(rawStream) : undefined,

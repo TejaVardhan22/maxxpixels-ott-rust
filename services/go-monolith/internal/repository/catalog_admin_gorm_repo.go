@@ -219,6 +219,21 @@ func (r *catalogAdminGormRepo) GetPublicCatalogDetail(ctx context.Context, idOrS
 		}
 		out["seasons"] = seasons
 	}
+	mode := StrVal(out, "monetization")
+	if mode == "" {
+		mode = StrVal(out, "accessType")
+	}
+	if strings.EqualFold(mode, "TVOD") {
+		offer, err := configuredTVODOffer(r.db.WithContext(ctx), id)
+		if err != nil {
+			return nil, err
+		}
+		out["rentPrice"] = offer["price"]
+		out["rent_price"] = offer["price"]
+		out["validityHours"] = offer["validityHours"]
+		out["validity_hours"] = offer["validityHours"]
+		out["currency"] = offer["currency"]
+	}
 	return publicContentRow(out), nil
 }
 

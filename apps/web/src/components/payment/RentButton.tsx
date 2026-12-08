@@ -10,6 +10,7 @@ import {
   useVerifyRazorpayPayment,
 } from '@ott/shared';
 import { useStoredUser } from '@/lib/auth';
+import { formatRentalDuration, type getRentalOffer } from '@/lib/rentalOffer';
 
 declare global {
   interface Window {
@@ -19,16 +20,14 @@ declare global {
 
 type Props = {
   videoId: number;
-  price: number;
-  rentDay: number;
+  offer: ReturnType<typeof getRentalOffer>;
   title: string;
   onRented?: () => void;
 };
 
 export default function RentButton({
   videoId,
-  price,
-  rentDay,
+  offer,
   title,
   onRented,
 }: Props) {
@@ -53,10 +52,7 @@ export default function RentButton({
       router.push(`/login?redirect=${encodeURIComponent(window.location.pathname)}`);
       return;
     }
-    if (!Number.isFinite(price) || price <= 0) {
-      setError('Rental price is not configured.');
-      return;
-    }
+    if (!offer) return;
     if (!window.Razorpay) {
       setError('Payment checkout is still loading. Please try again.');
       return;
@@ -85,6 +81,7 @@ export default function RentButton({
         keyId?: string;
         isFree?: boolean;
         verified?: boolean;
+        validityHours?: number;
       };
       if (order?.isFree === true && order.verified === true) {
         completeRental();
@@ -99,14 +96,20 @@ export default function RentButton({
         throw new Error('The rental payment order is incomplete. Please try again.');
       }
 
+      const durationHours = order.validityHours ?? offer.hours;
+      const currency = (order.currency ?? 'INR').toUpperCase();
+      if (amountPaise !== Math.round(offer.price * 100) || currency !== offer.currency || durationHours !== offer.hours) {
+        router.refresh();
+        throw new Error('The rental terms changed. Reload this title to check the updated price and duration.');
+      }
       await new Promise<void>((resolve, reject) => {
         const checkout = new window.Razorpay({
           key,
           order_id: gatewayOrderId,
           amount: amountPaise,
-          currency: order.currency ?? 'INR',
+          currency,
           name: 'MaxxPixels Rental',
-          description: `${title} · ${rentDay} day${rentDay === 1 ? '' : 's'}`,
+          description: `${title} · ${formatRentalDuration(durationHours)}`,
           prefill: {
             name: user.full_name || '',
             email: user.email || '',
@@ -118,7 +121,7 @@ export default function RentButton({
             user_email: user.email || '',
             video_id: String(videoId),
             title: title,
-            rent_days: String(rentDay),
+            rental_hours: String(durationHours),
           },
           theme: {
             color: '#FF6D2E',
@@ -164,11 +167,11 @@ export default function RentButton({
         <button
           type="button"
           onClick={rent}
-          disabled={processing}
+          disabled={processing || !offer}
           className="inline-flex h-11 items-center gap-2 rounded-md bg-gradient-to-r from-[#FF6D2E] to-[#FF5500] px-7 text-sm font-bold text-white shadow-[0_8px_24px_rgba(255,109,46,0.4)] transition hover:brightness-110 disabled:opacity-60 sm:h-12"
         >
           {processing ? <Loader2 size={18} className="animate-spin" /> : <KeyRound size={18} />}
-          Rent for ₹{price.toFixed(2)} · {rentDay} day{rentDay === 1 ? '' : 's'}
+          {offer ? `Rent for ${offer.priceLabel} · ${formatRentalDuration(offer.hours)}` : 'Rental unavailable'}
         </button>
         {error && <p className="mt-2 text-xs font-semibold text-[#FFB088]">{error}</p>}
       </div>
