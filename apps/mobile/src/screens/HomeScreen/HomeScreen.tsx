@@ -1,11 +1,14 @@
 import React, { useCallback, useMemo } from 'react';
 import {
   ActivityIndicator,
+  Pressable,
+  Text,
   RefreshControl,
   ScrollView,
   StyleSheet,
   View,
 } from 'react-native';
+import { Radio } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { AppTheme } from '../../core/theme';
@@ -164,6 +167,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           containerStyle={styles.topHubContainer}
           isItemSelected={(item, selId) => String(item.id) === String(selId)}
         />
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => navigation.navigate('LiveTV')}
+          style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 16, marginVertical: 8, padding: 10, borderRadius: 8, backgroundColor: '#1C1C1C' }}
+        >
+          <Radio size={18} color={AppTheme.primary} />
+          <Text style={{ color: '#FFF', fontWeight: '700' }}>Live TV</Text>
+        </Pressable>
         {/* 2. HEADING & UPGRADE ROW */}
         <FeaturedHeadingRow
           title={featuredTitle}

@@ -816,7 +816,7 @@ func (r *GormLiveChannelRepository) List(ctx context.Context, activeOnly bool) (
 	if activeOnly {
 		q = q.Where("is_active = ?", true)
 	}
-	if err := q.Find(&items).Error; err != nil {
+	if err := q.Order("display_order ASC NULLS LAST, id ASC").Find(&items).Error; err != nil {
 		return nil, fmt.Errorf("live channel list: %w", err)
 	}
 	return items, nil

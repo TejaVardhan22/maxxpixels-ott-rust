@@ -441,6 +441,9 @@ function NavbarContent() {
                 );
               })}
 
+              <Link href="/channels" className="whitespace-nowrap py-2 text-sm font-semibold text-white/80 hover:text-white">
+                Live TV
+              </Link>
               {overflowMainTypes.length > 0 && (
                 <div className="relative" ref={moreRef}>
                   <button
@@ -948,6 +951,9 @@ function NavbarContent() {
               );
             })()}
 
+            <Link href="/channels" className="shrink-0 rounded-full border border-white/10 bg-[#141414]/85 px-3 py-1 text-xs font-bold text-white/80">
+              Live TV
+            </Link>
             {mainTypes.map((ct) => {
               const slug = normalizeTypeSlug(ct.slug);
               const label = ct.title || ct.name || ct.slug;

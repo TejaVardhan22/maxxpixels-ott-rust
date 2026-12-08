@@ -355,6 +355,10 @@ func (s *LiveChannelService) List(ctx context.Context, activeOnly bool) ([]*mode
 	return s.lcRepo.List(ctx, activeOnly)
 }
 
+func (s *LiveChannelService) GetByID(ctx context.Context, id int64) (*models.LiveChannel, error) {
+	return s.lcRepo.GetByID(ctx, id)
+}
+
 func (s *LiveChannelService) Create(ctx context.Context, lc *models.LiveChannel) (int64, error) {
 	tx := s.db.Begin()
 	if tx.Error != nil { return 0, fmt.Errorf("begin: %w", tx.Error) }

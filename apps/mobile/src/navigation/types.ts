@@ -28,6 +28,7 @@ export type RootStackParamList = {
   };
   Account: undefined;
   Rentals: undefined;
+  LiveTV: undefined;
   Shorts: undefined;
   MaxxShopping: undefined;
   Settings: undefined;

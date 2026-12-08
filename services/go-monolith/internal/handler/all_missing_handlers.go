@@ -10,7 +10,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/internal/service"
+	"github.com/maxxpixels/go-monolith/pkg/auth"
 	"github.com/maxxpixels/go-monolith/pkg/httpx"
 	"github.com/maxxpixels/go-monolith/pkg/models"
 )
@@ -404,31 +406,44 @@ func (h *WatchlistV2Handler) ListByUser(w http.ResponseWriter, r *http.Request) 
 // ============================================================
 type LiveChannelHandler struct {
 	liveChannelService *service.LiveChannelService
+	tokens             *auth.TokenManager
+	subscriptions      repositories.CommerceAdminRepository
 }
 
-func NewLiveChannelHandler(liveChannelService *service.LiveChannelService) *LiveChannelHandler {
-	return &LiveChannelHandler{liveChannelService: liveChannelService}
+func NewLiveChannelHandler(liveChannelService *service.LiveChannelService, tokens *auth.TokenManager, subscriptions repositories.CommerceAdminRepository) *LiveChannelHandler {
+	return &LiveChannelHandler{liveChannelService: liveChannelService, tokens: tokens, subscriptions: subscriptions}
 }
 
 func (h *LiveChannelHandler) List(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet { http.Error(w, "method not allowed", 405); return }
-	activeOnly := r.URL.Query().Get("active") != "false"
-	channels, err := h.liveChannelService.List(r.Context(), activeOnly)
-	if err != nil { writeHandlerError(w, 500, err); return }
-	out := make([]map[string]interface{}, len(channels))
-	for i, c := range channels {
-		out[i] = map[string]interface{}{
-			"id": c.ID, "name": c.Name, "slug": c.Slug,
-			"status": c.Status, "logo_url": c.LogoUrl, "logoUrl": c.LogoUrl,
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	channels, err := h.liveChannelService.List(r.Context(), true)
+	if err != nil {
+		writeHandlerError(w, http.StatusInternalServerError, err)
+		return
+	}
+	out := make([]map[string]interface{}, 0, len(channels))
+	for _, c := range channels {
+		if c == nil {
+			continue
 		}
-		if !restrictedLiveStream(c.IsPremium, c.AccessType) {
-			out[i]["stream_url"], out[i]["streamUrl"] = c.StreamUrl, c.StreamUrl
-			out[i]["hls_stream_url"], out[i]["hlsStreamUrl"] = c.HlsStreamUrl, c.HlsStreamUrl
+		live := liveChannelOnAir(c)
+		item := map[string]interface{}{
+			"id": c.ID, "name": c.Name, "slug": c.Slug, "description": c.Description,
+			"status": c.Status, "logo_url": c.LogoUrl, "logoUrl": c.LogoUrl, "posterUrl": c.PosterUrl,
+			"category": c.Category, "languageCode": c.LanguageCode, "isLive": live,
+			"requiresSubscription": liveChannelRequiresSubscription(c),
 		}
-
+		if live && !liveChannelPlaybackRestricted(c) {
+			item["stream_url"], item["streamUrl"] = c.StreamUrl, c.StreamUrl
+			item["hls_stream_url"], item["hlsStreamUrl"] = c.HlsStreamUrl, c.HlsStreamUrl
+		}
+		out = append(out, item)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{"channels": out, "data": out, "result": out})
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{"channels": out, "data": out, "result": out})
 }
 
 func (h *LiveChannelHandler) Create(w http.ResponseWriter, r *http.Request) {

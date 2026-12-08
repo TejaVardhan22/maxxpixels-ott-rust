@@ -222,6 +222,12 @@ export interface Language {
 }
 
 export interface Channel {
+  slug?: string;
+  description?: string;
+  logoUrl?: string;
+  posterUrl?: string;
+  isLive?: boolean;
+  requiresSubscription?: boolean;
   id?: number;
   name?: string;
   image?: string;

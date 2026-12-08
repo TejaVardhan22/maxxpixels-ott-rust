@@ -114,6 +114,7 @@ func registerCatalogRoutes(r *http.ServeMux, c *wire.Container) {
 
 	// Live Channels & Events (Public)
 	r.HandleFunc("/api/v1/live/channels", lch.List)
+	r.HandleFunc("GET /api/v1/live/channels/{id}/playback", lch.Playback)
 	r.HandleFunc("/api/live/channels", lch.List)
 	r.HandleFunc("/live/channels", lch.List)
 	r.HandleFunc("/api/v1/live/channels/create", lch.Create)

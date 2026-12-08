@@ -323,7 +323,7 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, redisStore *cache.Store) *
 	contentPurchaseHandler := handler.NewContentPurchaseHandler(contentPurchaseService)
 	playbackSessionHandler := handler.NewPlaybackSessionHandler(playbackSessionService)
 	watchlistV2Handler := handler.NewWatchlistV2Handler(watchlistService)
-	liveChannelHandler := handler.NewLiveChannelHandler(liveChannelService)
+	liveChannelHandler := handler.NewLiveChannelHandler(liveChannelService, tokenManager, commerceAdminRepo)
 	liveEventHandler := handler.NewLiveEventHandler(liveEventService)
 	adHandler := handler.NewAdHandler(adService)
 	producerV2Handler := handler.NewProducerV2Handler(producerService)

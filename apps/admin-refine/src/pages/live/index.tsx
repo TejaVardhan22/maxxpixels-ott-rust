@@ -631,7 +631,7 @@ export const LiveTVPage: React.FC = () => {
                                 type="primary"
                                 ghost
                                 icon={<PlayCircleOutlined />}
-                                disabled={!r.streamUrl}
+                                disabled={!r.streamUrl && !r.hlsStreamUrl}
                                 onClick={() =>
                                   setPreviewStream({
                                     title: r.name,

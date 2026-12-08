@@ -166,8 +166,8 @@ export function useChannels() {
   return useQuery({
     queryKey: queryKeys.channels,
     queryFn: () => catalogApi.getChannel(),
-    staleTime: 60 * 60_000,
-    gcTime: 24 * 60 * 60_000,
+    staleTime: 30_000,
+    gcTime: 5 * 60_000,
   });
 }
 

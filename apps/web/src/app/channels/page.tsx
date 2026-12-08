@@ -14,9 +14,9 @@ export default function ChannelsHubPage() {
       <PageHero
         backHref="/"
         backLabel="Back to Home"
-        eyebrow="Browse channels"
-        title="Channels & Networks"
-        description="Explore exclusive studio hubs, entertainment networks, and curated partner channels."
+        eyebrow="On air"
+        title="Live TV"
+        description="Choose a channel to watch live."
         icon={Radio}
       />
 
@@ -33,15 +33,17 @@ export default function ChannelsHubPage() {
             <p className="font-display font-bold text-white text-base">
               {ch.name}
             </p>
-            <p className="text-[11px] text-white/40 mt-1">Browse channel &rarr;</p>
+            <p className="mt-1 text-xs text-white/70">
+              {ch.isLive ? (ch.requiresSubscription ? 'Live · Subscription' : 'Watch live') : 'Off air'}
+            </p>
           </Link>
         ))}
       </div>
 
       {channels.length === 0 && !channelsQ.isLoading && (
         <EmptyState
-          title="No channels found"
-          description="Channels will appear here once configured."
+          title={channelsQ.isError ? "Unable to load Live TV" : "No channels available"}
+          description={channelsQ.isError ? "Try refreshing the page." : "Check back for upcoming live channels."}
           actionHref="/"
           actionLabel="Back Home"
           icon={Radio}
