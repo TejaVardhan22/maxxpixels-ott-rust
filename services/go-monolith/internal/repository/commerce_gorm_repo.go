@@ -571,10 +571,23 @@ func (r *commerceGormRepo) AdminListPayments(ctx context.Context, search, billin
 	return rows, nil
 }
 
+const tvodProductionHouse = `COALESCE(NULLIF(BTRIM(c.production_name), ''),
+	NULLIF(BTRIM(to_jsonb(pp)->>'studio_name'), ''), NULLIF(BTRIM(pp.company_name), ''),
+	NULLIF(BTRIM(m.production_house), ''), '')`
+const tvodProducerName = `COALESCE(NULLIF(BTRIM(pp.contact_person), ''), NULLIF(BTRIM(producer.full_name), ''),
+	CASE WHEN pp.id IS NULL THEN NULLIF(BTRIM(m.production_house), '') END, '')`
+
 func (r *commerceGormRepo) adminTVODPurchases(ctx context.Context, filter repositories.TVODPurchaseFilter) *gorm.DB {
 	q := r.db.WithContext(ctx).Table("content_purchases cp").
 		Joins("LEFT JOIN contents c ON c.id = cp.content_id").
-		Joins("LEFT JOIN users u ON u.id = cp.user_id")
+		Joins("LEFT JOIN users u ON u.id = cp.user_id").
+		Joins("LEFT JOIN producer_profiles pp ON pp.id = c.producer_id").
+		Joins("LEFT JOIN users producer ON producer.id = pp.user_id").
+		Joins(`LEFT JOIN LATERAL (
+			SELECT m.production_house FROM movies m
+			WHERE m.content_id = c.id OR (m.content_id IS NULL AND m.id = c.id)
+			ORDER BY (m.content_id IS NOT NULL) DESC, m.id DESC LIMIT 1
+		) m ON true`)
 	if search := filter.Search; search != "" {
 		q = q.Where(`STRPOS(LOWER(COALESCE(c.title, '')), LOWER(?)) > 0
 			OR STRPOS(LOWER(COALESCE(u.full_name, '')), LOWER(?)) > 0
@@ -583,6 +596,12 @@ func (r *commerceGormRepo) adminTVODPurchases(ctx context.Context, filter reposi
 	}
 	if filter.Title != "" {
 		q = q.Where("STRPOS(LOWER(COALESCE(c.title, '')), LOWER(?)) > 0", filter.Title)
+	}
+	if filter.ProductionHouse != "" {
+		q = q.Where("STRPOS(LOWER("+tvodProductionHouse+"), LOWER(?)) > 0", filter.ProductionHouse)
+	}
+	if filter.ProducerName != "" {
+		q = q.Where("STRPOS(LOWER("+tvodProducerName+"), LOWER(?)) > 0", filter.ProducerName)
 	}
 	if !filter.From.IsZero() {
 		q = q.Where("cp.purchased_at >= ?", filter.From)
@@ -599,7 +618,8 @@ func selectAdminTVODPurchases(q *gorm.DB) *gorm.DB {
 		COALESCE(cp.expires_at, cp.valid_until) AS expires_at,
 		COALESCE(cp.amount_paid, cp.price)::double precision AS amount_paid, COALESCE(cp.currency,'') AS currency,
 		CASE WHEN UPPER(cp.status) = 'ACTIVE' AND COALESCE(cp.expires_at, cp.valid_until) <= NOW()
-			THEN 'EXPIRED' ELSE COALESCE(cp.status,'') END AS status`).
+			THEN 'EXPIRED' ELSE COALESCE(cp.status,'') END AS status,
+		` + tvodProductionHouse + ` AS production_house, ` + tvodProducerName + ` AS producer_name`).
 		Order("cp.purchased_at DESC NULLS LAST, cp.id DESC")
 }
 
@@ -626,7 +646,8 @@ func (r *commerceGormRepo) VisitAdminTVODPurchases(ctx context.Context, filter r
 	for rows.Next() {
 		var entry repositories.TVODPurchaseExportRow
 		if err := rows.Scan(&entry.ID, &entry.ContentID, &entry.ContentTitle, &entry.UserID, &entry.UserName,
-			&entry.UserEmail, &entry.PurchasedAt, &entry.ExpiresAt, &entry.AmountPaid, &entry.Currency, &entry.Status); err != nil {
+			&entry.UserEmail, &entry.PurchasedAt, &entry.ExpiresAt, &entry.AmountPaid, &entry.Currency, &entry.Status,
+			&entry.ProductionHouse, &entry.ProducerName); err != nil {
 			return err
 		}
 		if err := visit(entry); err != nil {

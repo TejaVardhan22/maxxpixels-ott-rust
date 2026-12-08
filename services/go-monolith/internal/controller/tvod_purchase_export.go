@@ -20,7 +20,12 @@ var errTVODReportTooLarge = errors.New("TVOD report exceeds the Excel sheet row 
 
 func tvodPurchaseFilter(r *http.Request, requireDates bool) (repositories.TVODPurchaseFilter, error) {
 	q := r.URL.Query()
-	filter := repositories.TVODPurchaseFilter{Title: strings.TrimSpace(q.Get("title")), Search: strings.TrimSpace(q.Get("search"))}
+	filter := repositories.TVODPurchaseFilter{
+		Title:           strings.TrimSpace(q.Get("title")),
+		Search:          strings.TrimSpace(q.Get("search")),
+		ProductionHouse: strings.TrimSpace(q.Get("productionHouse")),
+		ProducerName:    strings.TrimSpace(q.Get("producerName")),
+	}
 	from, to := q.Get("from"), q.Get("to")
 	if requireDates && (from == "" || to == "") {
 		return filter, errors.New("Select both From and To dates to download Excel.")
@@ -100,7 +105,7 @@ func writeTVODWorkbook(dst io.Writer, visitRows func(func(repositories.TVODPurch
 	if err != nil {
 		return err
 	}
-	if _, err := io.WriteString(sheet, `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="2" width="15" customWidth="1"/><col min="3" max="3" width="32" customWidth="1"/><col min="5" max="6" width="30" customWidth="1"/><col min="7" max="8" width="24" customWidth="1"/></cols><sheetData>`); err != nil {
+	if _, err := io.WriteString(sheet, `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="2" width="15" customWidth="1"/><col min="3" max="3" width="32" customWidth="1"/><col min="5" max="6" width="30" customWidth="1"/><col min="7" max="8" width="24" customWidth="1"/><col min="12" max="13" width="28" customWidth="1"/></cols><sheetData>`); err != nil {
 		return err
 	}
 	count := 0
@@ -126,7 +131,7 @@ func writeTVODWorkbook(dst io.Writer, visitRows func(func(repositories.TVODPurch
 		return err
 	}
 	if err := writeRow([]string{"Purchase ID", "Content ID", "Title", "Buyer ID", "Buyer", "Email",
-		"Purchased (IST)", "Expires (IST)", "Amount Paid", "Currency", "Status"}, nil); err != nil {
+		"Purchased (IST)", "Expires (IST)", "Amount Paid", "Currency", "Status", "Production House", "Producer Name"}, nil); err != nil {
 		return err
 	}
 	formatDate := func(value *time.Time) string {
@@ -138,11 +143,11 @@ func writeTVODWorkbook(dst io.Writer, visitRows func(func(repositories.TVODPurch
 	if err := visitRows(func(p repositories.TVODPurchaseExportRow) error {
 		return writeRow([]string{strconv.FormatInt(p.ID, 10), strconv.FormatInt(p.ContentID, 10), p.ContentTitle,
 			strconv.FormatInt(p.UserID, 10), p.UserName, p.UserEmail, formatDate(p.PurchasedAt), formatDate(p.ExpiresAt),
-			"", p.Currency, p.Status}, p.AmountPaid)
+			"", p.Currency, p.Status, p.ProductionHouse, p.ProducerName}, p.AmountPaid)
 	}); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(sheet, `</sheetData><autoFilter ref="A1:K%d"/></worksheet>`, count); err != nil {
+	if _, err := fmt.Fprintf(sheet, `</sheetData><autoFilter ref="A1:M%d"/></worksheet>`, count); err != nil {
 		return err
 	}
 	return workbook.Close()

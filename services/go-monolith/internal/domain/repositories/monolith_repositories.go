@@ -249,13 +249,15 @@ type RazorpaySubscriptionTarget struct {
 }
 
 type TVODPurchaseFilter struct {
-	Search, Title string
-	From, Before  time.Time
+	Search, Title                 string
+	ProductionHouse, ProducerName string
+	From, Before                  time.Time
 }
 
 type TVODPurchaseExportRow struct {
 	ID, ContentID, UserID                               int64
 	ContentTitle, UserName, UserEmail, Currency, Status string
+	ProductionHouse, ProducerName                       string
 	PurchasedAt, ExpiresAt                              *time.Time
 	AmountPaid                                          *float64
 }

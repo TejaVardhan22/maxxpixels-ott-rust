@@ -9,6 +9,8 @@ type Purchase = {
   id: number;
   contentId: number;
   contentTitle?: string;
+  productionHouse?: string;
+  producerName?: string;
   userId: number;
   userName?: string;
   userEmail?: string;
@@ -34,7 +36,7 @@ function formatDate(value?: string) {
 }
 
 export const TVODPurchasesPage: React.FC = () => {
-  const [filters, setFilters] = useState({ search: "", title: "", from: "", to: "", page: 1 });
+  const [filters, setFilters] = useState({ search: "", title: "", productionHouse: "", producerName: "", from: "", to: "", page: 1 });
   const [refresh, setRefresh] = useState(0);
   const [data, setData] = useState<PurchasesResponse>({ items: [], total: 0, pageSize: 25 });
   const [loading, setLoading] = useState(true);
@@ -57,12 +59,12 @@ export const TVODPurchasesPage: React.FC = () => {
   }, [filters, refresh]);
 
   const download = async () => {
-    const { search, title, from, to } = filters;
+    const { search, title, productionHouse, producerName, from, to } = filters;
     if (!from || !to) return;
     setExporting(true);
     setExportError("");
     try {
-      const params = new URLSearchParams({ search, title, from, to });
+      const params = new URLSearchParams({ search, title, productionHouse, producerName, from, to });
       const blob = await apiGetBlob(`/admin/payments/tvod/export?${params}`);
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -90,6 +92,20 @@ export const TVODPurchasesPage: React.FC = () => {
           aria-label="Content title"
           placeholder="Search by title"
           onSearch={title => setFilters(current => ({ ...current, title: title.trim(), page: 1 }))}
+          style={{ width: 235 }}
+        />
+        <Input.Search
+          allowClear
+          aria-label="Production house"
+          placeholder="Filter by production house"
+          onSearch={productionHouse => setFilters(current => ({ ...current, productionHouse: productionHouse.trim(), page: 1 }))}
+          style={{ width: 235 }}
+        />
+        <Input.Search
+          allowClear
+          aria-label="Producer name"
+          placeholder="Filter by producer name"
+          onSearch={producerName => setFilters(current => ({ ...current, producerName: producerName.trim(), page: 1 }))}
           style={{ width: 235 }}
         />
         <Input.Search
@@ -122,7 +138,7 @@ export const TVODPurchasesPage: React.FC = () => {
           loading={loading}
           dataSource={data.items}
           locale={{ emptyText: "No TVOD purchases found" }}
-          scroll={{ x: 960 }}
+          scroll={{ x: 1200 }}
           pagination={{
             current: filters.page,
             pageSize: data.pageSize,
@@ -136,6 +152,8 @@ export const TVODPurchasesPage: React.FC = () => {
               <div>{row.contentTitle || "Title unavailable"}</div>
               <Typography.Text type="secondary">#{row.contentId}</Typography.Text>
             </> },
+            { title: "Production house", dataIndex: "productionHouse", render: value => value || "—" },
+            { title: "Producer", dataIndex: "producerName", render: value => value || "—" },
             { title: "Buyer", render: (_, row) => <>
               <div>{row.userName || row.userEmail || "User unavailable"} (#{row.userId})</div>
               {row.userName && row.userEmail && <Typography.Text type="secondary">{row.userEmail}</Typography.Text>}
