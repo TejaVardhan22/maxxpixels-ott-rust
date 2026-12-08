@@ -245,70 +245,34 @@ export class PaymentService {
 
   public static async createRentOrder(item: CatalogItem): Promise<{
     orderId: string;
-    gatewayOrderId?: string;
     keyId: string;
-    amount: number;
+    amountPaise: number;
     currency: string;
-    isFree?: boolean;
-    status?: string;
+    isFree: boolean;
   }> {
-    const user = AuthService.currentUser;
-    const token = AuthService.authToken || undefined;
-    const isTvod = item.isRent === 1 || (item as any).is_rent === 1 || String(item.monetization || (item as any).monetization || '').toUpperCase() === 'TVOD';
-    const price = isTvod ? (item.rentPrice ?? (item as any).price ?? 99) : 99;
-    const rentDays = item.rentDay ?? ((item as any).validity_hours ? Math.ceil(Number((item as any).validity_hours) / 24) : 2);
-    const validityHours = rentDays * 24;
-
     const result = await ApiClient.postApi(
       'payments/create-order',
-      {
-        transaction_type: 'rent',
-        type: 'rent',
-        content_id: item.id,
-        contentId: item.id,
-        video_id: item.id,
-        price: price,
-        validity_hours: validityHours,
-        user_id: user?.id,
-        userId: user?.id,
-        email: user?.email,
-        mobile_number: user?.phoneNumber || (user as any)?.mobile_number,
-        phone: user?.phoneNumber || (user as any)?.mobile_number,
-        name: user?.fullName || (user as any)?.name,
-        full_name: user?.fullName || (user as any)?.name,
-        provider: 'RAZORPAY',
-        gateway: 'RAZORPAY',
-      },
-      { userToken: token }
+      { transaction_type: 'rent', content_id: item.id },
+      { userToken: AuthService.authToken || undefined }
     );
-
-    const orderData = result?.data || result?.result || result;
-    const order = Array.isArray(orderData) ? orderData[0] : orderData;
-
-    if (order && (order.orderId || order.order_id || order.gateway_order_id || order.gatewayOrderId || order.id || order.providerOrderId)) {
-      const amount = Number(order.amount ?? price);
-      const isFree = amount <= 0 || order.status === 'SUCCESS' || order.provider === 'COUPON_100_PERCENT';
-      const rzpOrderId =
-        (order.gatewayOrderId && String(order.gatewayOrderId).startsWith('order_') ? String(order.gatewayOrderId) : null) ||
-        (order.gateway_order_id && String(order.gateway_order_id).startsWith('order_') ? String(order.gateway_order_id) : null) ||
-        (order.razorpayOrderId && String(order.razorpayOrderId).startsWith('order_') ? String(order.razorpayOrderId) : null) ||
-        (order.razorpay_order_id && String(order.razorpay_order_id).startsWith('order_') ? String(order.razorpay_order_id) : null) ||
-        (order.providerOrderId && String(order.providerOrderId).startsWith('order_') ? String(order.providerOrderId) : null) ||
-        (order.order_id && String(order.order_id).startsWith('order_') ? String(order.order_id) : null) ||
-        (order.orderId && String(order.orderId).startsWith('order_') ? String(order.orderId) : null) ||
-        undefined;
-      const dbId = order.dbOrderId || order.id || order.order_id || order.orderId || rzpOrderId;
-      return {
-        orderId: rzpOrderId || String(dbId),
-        gatewayOrderId: rzpOrderId,
-        keyId: order.keyId || order.key || order.key_id || order.razorpay_key || 'free_key',
-        amount: isFree ? 0 : amount,
-        currency: order.currency || 'INR',
-        isFree,
-        status: order.status,
-      };
+    const payload = result?.data ?? result?.result ?? result;
+    const order = Array.isArray(payload) ? payload[0] : payload;
+    const currency = order?.currency || 'INR';
+    if (order?.isFree === true && order.verified === true) {
+      return { orderId: '', keyId: '', amountPaise: 0, currency, isFree: true };
     }
 
-    throw new Error('Unable to create a rental payment order.');
+    const amountPaise = order?.amount == null
+      ? Math.round(Number(order?.amountInRupees) * 100)
+      : Number(order.amount);
+    const orderId = [
+      order?.gatewayOrderId, order?.gateway_order_id, order?.providerOrderId,
+      order?.razorpayOrderId, order?.razorpay_order_id, order?.orderId, order?.order_id,
+    ].find((id) => typeof id === 'string' && id.startsWith('order_'));
+    const keyId = order?.keyId || order?.key_id || order?.key || order?.razorpay_key;
+    if (!orderId || !keyId || !Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
+      throw new Error('The rental payment order is incomplete. Please try again.');
+    }
+    return { orderId, keyId, amountPaise, currency, isFree: false };
   }
 }

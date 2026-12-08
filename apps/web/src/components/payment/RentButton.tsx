@@ -2,10 +2,10 @@
 
 import Script from 'next/script';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Loader2 } from 'lucide-react';
 import {
-  useAddRentTransaction,
   useCreateRazorpayOrder,
   useVerifyRazorpayPayment,
 } from '@ott/shared';
@@ -19,8 +19,6 @@ declare global {
 
 type Props = {
   videoId: number;
-  videoType: number;
-  subVideoType?: number;
   price: number;
   rentDay: number;
   title: string;
@@ -29,22 +27,28 @@ type Props = {
 
 export default function RentButton({
   videoId,
-  videoType,
-  subVideoType = 0,
   price,
   rentDay,
   title,
   onRented,
 }: Props) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { user } = useStoredUser();
   const createOrder = useCreateRazorpayOrder();
-  const addRent = useAddRentTransaction();
   const verifyPayment = useVerifyRazorpayPayment();
   const [error, setError] = useState('');
-  const processing = createOrder.isPending || addRent.isPending || verifyPayment.isPending;
+  const [processing, setProcessing] = useState(false);
+  const checkoutInProgress = useRef(false);
+
+  const completeRental = () => {
+    void queryClient.invalidateQueries({ queryKey: ['userRentContent'] });
+    onRented?.();
+    router.refresh();
+  };
 
   const rent = async () => {
+    if (checkoutInProgress.current) return;
     if (!user?.id) {
       router.push(`/login?redirect=${encodeURIComponent(window.location.pathname)}`);
       return;
@@ -59,40 +63,19 @@ export default function RentButton({
     }
 
     setError('');
+    checkoutInProgress.current = true;
+    setProcessing(true);
     try {
-      const transactionRes = await addRent.mutateAsync({
-        user_id: user.id,
-        video_type: videoType,
-        sub_video_type: subVideoType,
-        video_id: videoId,
-        payment_type: 0,
-        transaction_id: '',
-      });
-      const transaction = Array.isArray(transactionRes.result)
-        ? transactionRes.result[0]
-        : transactionRes.result;
-      const transactionId = (transaction as { id?: number } | undefined)?.id;
-      if (!transactionId) throw new Error('Rental transaction was not created.');
-
       const orderRes = await createOrder.mutateAsync({
-        user_id: user.id,
-        email: user.email,
-        mobile_number: user.mobile_number,
-        phone: user.mobile_number,
-        name: user.full_name,
-        full_name: user.full_name,
-        transaction_id: transactionId,
         transaction_type: 'rent',
         content_id: videoId,
-        video_id: videoId,
-        price: price,
-        validity_hours: rentDay * 24,
       });
       const rawOrder = Array.isArray(orderRes.result)
         ? orderRes.result[0]
-        : (orderRes.result ?? (orderRes as any).data ?? orderRes);
+        : (orderRes.result ?? orderRes);
       const order = rawOrder as {
-        id?: string;
+        gatewayOrderId?: string;
+        providerOrderId?: string;
         orderId?: string;
         order_id?: string;
         amount?: number;
@@ -100,13 +83,27 @@ export default function RentButton({
         currency?: string;
         key_id?: string;
         keyId?: string;
+        isFree?: boolean;
+        verified?: boolean;
       };
+      if (order?.isFree === true && order.verified === true) {
+        completeRental();
+        return;
+      }
+      const gatewayOrderId = order?.gatewayOrderId || order?.providerOrderId || order?.orderId || order?.order_id;
+      const key = order?.key_id || order?.keyId;
+      const amountPaise = order?.amount == null
+        ? Math.round(Number(order?.amountInRupees) * 100)
+        : Number(order.amount);
+      if (!gatewayOrderId?.startsWith('order_') || !key || !Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
+        throw new Error('The rental payment order is incomplete. Please try again.');
+      }
 
       await new Promise<void>((resolve, reject) => {
         const checkout = new window.Razorpay({
-          key: order.key_id || order.keyId || '',
-          order_id: order.id || order.orderId || order.order_id || '',
-          amount: order.amount ?? Math.round(Number(order.amountInRupees ?? price) * 100),
+          key,
+          order_id: gatewayOrderId,
+          amount: amountPaise,
           currency: order.currency ?? 'INR',
           name: 'MaxxPixels Rental',
           description: `${title} · ${rentDay} day${rentDay === 1 ? '' : 's'}`,
@@ -132,18 +129,15 @@ export default function RentButton({
             razorpay_signature: string;
           }) => {
             try {
-              await verifyPayment.mutateAsync({
-                user_id: user.id,
-                email: user.email,
-                transaction_id: transactionId,
-                transaction_type: 'rent',
+              const verification = await verifyPayment.mutateAsync({
                 razorpay_order_id: response.razorpay_order_id,
                 razorpay_payment_id: response.razorpay_payment_id,
                 razorpay_signature: response.razorpay_signature,
               });
+              if (!verification || !('verified' in verification) || verification.verified !== true) {
+                throw new Error('Rental payment could not be confirmed.');
+              }
               resolve();
-              onRented?.();
-              router.refresh();
             } catch (paymentError) {
               reject(paymentError);
             }
@@ -152,10 +146,14 @@ export default function RentButton({
         });
         checkout.open();
       });
+      completeRental();
     } catch (rentError) {
       if (rentError instanceof Error && rentError.message !== 'Payment cancelled') {
         setError(rentError.message || 'Rental payment failed.');
       }
+    } finally {
+      checkoutInProgress.current = false;
+      setProcessing(false);
     }
   };
 

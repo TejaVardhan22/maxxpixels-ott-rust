@@ -689,8 +689,6 @@ function ContentDetailInner({
                     {isTvodContent && !rented ? (
                       <RentButton
                         videoId={effectiveVid}
-                        videoType={effectiveVt}
-                        subVideoType={Number(content.sub_video_type ?? 0)}
                         price={Number(content.rent_price ?? (content as any).price ?? 99)}
                         rentDay={Number(
                           content.rent_day ??
@@ -884,8 +882,6 @@ function ContentDetailInner({
                   {isTvodContent && !rented ? (
                     <RentButton
                       videoId={effectiveVid}
-                      videoType={effectiveVt}
-                      subVideoType={Number(content.sub_video_type ?? 0)}
                       price={Number(content.rent_price ?? (content as any).price ?? 99)}
                       rentDay={Number(
                         content.rent_day ??

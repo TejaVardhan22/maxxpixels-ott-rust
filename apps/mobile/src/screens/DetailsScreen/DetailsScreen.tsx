@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Dimensions,
@@ -67,6 +67,7 @@ export const DetailsScreen: React.FC = () => {
   );
   const [loading, setLoading] = useState(true);
   const [inWatchlist, setInWatchlist] = useState(false);
+  const rentalCheckoutInProgress = useRef(false);
   const [rentalUnlocked, setRentalUnlocked] = useState(false);
   const [expandedSynopsis, setExpandedSynopsis] = useState(false);
   const [activeTab, setActiveTab] = useState<'more' | 'trailers' | 'cast'>('more');
@@ -165,7 +166,8 @@ export const DetailsScreen: React.FC = () => {
         'Rent Now',
         'Cancel'
       ).then(async (confirmed) => {
-        if (!confirmed) return;
+        if (!confirmed || rentalCheckoutInProgress.current) return;
+        rentalCheckoutInProgress.current = true;
         try {
           Toast.info('Preparing rental order...', 'Please wait');
           const order = await PaymentService.createRentOrder(movie);
@@ -182,20 +184,14 @@ export const DetailsScreen: React.FC = () => {
             return;
           }
 
-          // Launch Razorpay native checkout
-          const rzpOrderId =
-            (order.gatewayOrderId && String(order.gatewayOrderId).startsWith('order_') ? String(order.gatewayOrderId) : null) ||
-            (order.orderId && String(order.orderId).startsWith('order_') ? String(order.orderId) : null) ||
-            undefined;
-
           const options: any = {
             description: `Rental: ${movie.name}`,
             image: movie.thumbnail || 'https://maxxpixels.com/logo.png',
             currency: order.currency || 'INR',
             key: order.keyId,
-            amount: Math.round(order.amount * 100),
+            amount: order.amountPaise,
             name: 'MaxxPixels OTT',
-            ...(rzpOrderId ? { order_id: rzpOrderId } : {}),
+            order_id: order.orderId,
             prefill: {
               email: AuthService.currentUser?.email || '',
               contact: AuthService.currentUser?.phoneNumber || (AuthService.currentUser as any)?.mobile_number || '',
@@ -244,7 +240,7 @@ export const DetailsScreen: React.FC = () => {
           if (data && data.razorpay_payment_id) {
             Toast.info('Confirming rental access...', 'Almost there');
             await PaymentService.verifyPayment({
-              orderId: order.gatewayOrderId || order.orderId,
+              orderId: order.orderId,
               paymentId: data.razorpay_payment_id,
               signature: data.razorpay_signature,
               transactionType: 'rent',
@@ -261,6 +257,8 @@ export const DetailsScreen: React.FC = () => {
           }
         } catch (e: any) {
           Toast.error(e.message || 'Unable to complete rental transaction.', 'Rental Failed');
+        } finally {
+          rentalCheckoutInProgress.current = false;
         }
       });
       return;
