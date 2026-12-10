@@ -1,9 +1,9 @@
 'use client';
 
-import { useState } from 'react';
-import { useParams, usePathname } from 'next/navigation';
+import { Suspense } from 'react';
+import { useParams, usePathname, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { catalogApi, getChannelUrl, OttApiError, useChannels } from '@ott/shared';
+import { catalogApi, getChannelUrl, OttApiError, resolveImageUrl, useChannels } from '@ott/shared';
 import Link from 'next/link';
 import { Radio } from 'lucide-react';
 import VideoPlayer from '@/components/player/VideoPlayer';
@@ -18,6 +18,8 @@ function providerFrameURL(source: string): string | undefined {
     if (url.host === 'player.twitch.tv') {
       url.searchParams.set('parent', window.location.hostname);
     }
+    if (url.host === 'www.youtube.com') url.searchParams.set('mute', '1');
+    else url.searchParams.set('muted', 'true');
     return url.toString();
   } catch {
     return undefined;
@@ -25,6 +27,10 @@ function providerFrameURL(source: string): string | undefined {
 }
 
 export default function ChannelSlugPage() {
+  return <Suspense fallback={<PageShell><p>Opening live player…</p></PageShell>}><LiveChannelPlayer /></Suspense>;
+}
+
+function LiveChannelPlayer() {
   const { slug } = useParams<{ slug: string }>();
   const pathname = usePathname();
   const { user, isReady } = useStoredUser();
@@ -32,12 +38,14 @@ export default function ChannelSlugPage() {
   const channel = channels.data?.result?.find(item =>
     getChannelUrl(item) === pathname || String(item.id) === slug,
   );
-  const [selectedID, setSelectedID] = useState<number>();
+  const params = useSearchParams();
+  const group = params.get('section') === 'all-indian' ? 'all-indian' : 'kannada';
+  const backHref = `/channels?section=${group}`;
   const canRequest = Boolean(channel?.id && channel.isLive && isReady && (!channel.requiresSubscription || user?.id));
   const playback = useQuery({
     queryKey: ['live-channel-playback', channel?.id, user?.id],
     queryFn: () => catalogApi.getLiveChannelPlayback(channel!.id!),
-    enabled: canRequest && selectedID === channel?.id,
+    enabled: canRequest,
     retry: false,
     staleTime: 0,
     gcTime: 0,
@@ -45,16 +53,16 @@ export default function ChannelSlugPage() {
   });
   const failure = playback.error instanceof OttApiError ? playback.error : undefined;
   const needsPlan = (failure?.body as { code?: string } | undefined)?.code === 'SUBSCRIPTION_REQUIRED';
-  const href = `/login?redirect=${encodeURIComponent(pathname)}`;
+  const href = `/login?redirect=${encodeURIComponent(`${pathname}?section=${group}`)}`;
   const actionStyle = 'inline-flex rounded-lg bg-[#FF6D2E] px-4 py-2 text-sm font-bold text-white';
-  const source = canRequest && selectedID === channel?.id && !playback.isError ? playback.data : undefined;
+  const source = canRequest && !playback.isError ? playback.data : undefined;
   const frame = source?.kind === 'embed' ? providerFrameURL(source.streamUrl) : undefined;
 
   return (
     <PageShell>
       {channel ? (
         <>
-          <PageHero backHref="/channels" backLabel="Live TV" title={channel.name || 'Live channel'}
+          <PageHero backHref={backHref} backLabel="Live TV" title={channel.name || 'Live channel'}
             eyebrow={channel.isLive ? 'On air' : 'Off air'} description={channel.description || undefined} icon={Radio} />
           {frame ? (
             <div className="aspect-video min-h-[300px] overflow-hidden rounded-xl bg-black">
@@ -70,7 +78,7 @@ export default function ChannelSlugPage() {
             </div>
           ) : source && (source.kind === 'hls' || source.kind === 'video') ? (
             <div className="aspect-video overflow-hidden rounded-xl bg-black">
-              <VideoPlayer src={source.streamUrl} title={channel.name} forceHls={source.kind === 'hls'} autoPlay />
+              <VideoPlayer src={source.streamUrl} title={channel.name} poster={resolveImageUrl(channel.posterUrl || channel.logoUrl)} forceHls={source.kind === 'hls'} autoPlay startMuted />
             </div>
           ) : (
             <div className="rounded-xl border border-white/10 bg-black/30 p-6 text-white">
@@ -85,25 +93,18 @@ export default function ChannelSlugPage() {
                   </>
                 ) : source ? (
                   <p role="alert">This channel does not have a compatible in-app player.</p>
-                ) : (
+                ) : playback.isError ? (
                   <>
-                    {playback.isError && <p role="alert" className="mb-3">{playback.error.message}</p>}
-                    <button type="button" disabled={!canRequest || playback.isFetching} className={actionStyle}
-                      onClick={() => {
-                        if (selectedID === channel.id) void playback.refetch();
-                        else setSelectedID(channel.id);
-                      }}
-                    >
-                      {playback.isFetching ? 'Opening…' : 'Watch Live'}
-                    </button>
+                    <p role="alert" className="mb-3">{playback.error.message}</p>
+                    <button type="button" className={actionStyle} onClick={() => void playback.refetch()}>Try again</button>
                   </>
-                )}
+                ) : <p>Opening live stream…</p>}
             </div>
           )}
         </>
       ) : channels.isLoading ? <p>Loading live channels…</p> : (
         <EmptyState title={channels.isError ? 'Unable to load Live TV' : 'Live channel unavailable'}
-          description="Return to Live TV to see available channels." actionHref="/channels" actionLabel="Browse Live TV" icon={Radio} />
+          description="Return to Live TV to see available channels." actionHref={backHref} actionLabel="Browse Live TV" icon={Radio} />
       )}
     </PageShell>
   );

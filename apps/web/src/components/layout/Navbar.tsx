@@ -103,6 +103,10 @@ function NavbarContent() {
     .toLowerCase()
     .trim();
   const activeLang = rawLangParam || DEFAULT_LANGUAGE;
+  const liveTVSection = pathname.startsWith('/channels')
+    ? searchParams?.get('section') === 'all-indian' ? 'all-indian' : 'kannada'
+    : ['kn', 'kan', 'kannada'].includes(activeLang) ? 'kannada' : 'all-indian';
+  const liveTVHref = `/channels?section=${liveTVSection}`;
 
   const { isLoggedIn, user, session, logout } = useStoredUser();
   const brand = useBranding();
@@ -441,7 +445,7 @@ function NavbarContent() {
                 );
               })}
 
-              <Link href="/channels" className="whitespace-nowrap py-2 text-sm font-semibold text-white/80 hover:text-white">
+              <Link href={liveTVHref} className="whitespace-nowrap py-2 text-sm font-semibold text-white/80 hover:text-white">
                 Live TV
               </Link>
               {overflowMainTypes.length > 0 && (
@@ -951,7 +955,7 @@ function NavbarContent() {
               );
             })()}
 
-            <Link href="/channels" className="shrink-0 rounded-full border border-white/10 bg-[#141414]/85 px-3 py-1 text-xs font-bold text-white/80">
+            <Link href={liveTVHref} className="shrink-0 rounded-full border border-white/10 bg-[#141414]/85 px-3 py-1 text-xs font-bold text-white/80">
               Live TV
             </Link>
             {mainTypes.map((ct) => {

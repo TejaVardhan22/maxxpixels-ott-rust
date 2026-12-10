@@ -222,6 +222,7 @@ export interface Language {
 }
 
 export interface Channel {
+  languageCode?: string;
   slug?: string;
   description?: string;
   logoUrl?: string;

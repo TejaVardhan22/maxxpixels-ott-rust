@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ActivityIndicator, FlatList, Image, Pressable, RefreshControl, StyleSheet, Text, View,
+  ActivityIndicator, BackHandler, FlatList, Image, Pressable, RefreshControl, StyleSheet, Text, View,
 } from 'react-native';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrowLeft, Radio } from 'lucide-react-native';
+import { ArrowLeft, Play, Radio } from 'lucide-react-native';
 import Video from 'react-native-video';
 import { WebView } from 'react-native-webview';
 import { AppConfig } from '../../core/config';
@@ -12,21 +12,51 @@ import { AppTheme } from '../../core/theme';
 import { useAuth } from '../../context/AuthContext';
 import { AuthService } from '../../services/authService';
 import { ApiClient } from '../../services/apiClient';
+import { useAppSelector } from '../../store';
 
 type LiveChannel = {
   id: number;
   name: string;
   logoUrl?: string;
+  posterUrl?: string;
+  languageCode?: string;
   isLive: boolean;
   requiresSubscription: boolean;
 };
 type LiveSource = { streamUrl: string; kind: 'hls' | 'video' | 'embed' | 'external' };
 type LiveError = { message: string; action?: 'login' | 'subscribe' };
 
+function isKannada(code?: string) {
+  return /^(kn|kan|kannada)([-_]|$)/i.test(code?.trim() ?? '');
+}
+
+function ChannelArtwork({ channel }: { channel: LiveChannel }) {
+  const [failed, setFailed] = useState<string[]>([]);
+  const poster = AppConfig.normalizeMediaUrl(channel.posterUrl);
+  const logo = AppConfig.normalizeMediaUrl(channel.logoUrl);
+  const image = [poster, logo].find(url => url && !failed.includes(url));
+  return (
+    <View style={styles.artwork}>
+      {image ? (
+        <Image source={{ uri: image }} style={styles.image} resizeMode={image === poster ? 'cover' : 'contain'}
+          onError={() => setFailed(previous => [...previous, image])} />
+      ) : <Radio color={AppTheme.primary} size={28} />}
+      {channel.isLive && (
+        <>
+          <Text style={styles.liveBadge}>LIVE</Text>
+          <View style={styles.playBadge}><Play size={14} color="#FFF" fill="#FFF" /></View>
+        </>
+      )}
+    </View>
+  );
+}
+
 export default function LiveTVScreen() {
   const navigation = useNavigation<any>();
   const insets = useSafeAreaInsets();
   const focused = useIsFocused();
+  const portalMode = useAppSelector(state => state.catalog.portalMode);
+  const [section, setSection] = useState(portalMode === 'all_indian' ? 'all_indian' : 'kannada');
   const { user, isLoggedIn } = useAuth();
   const [channels, setChannels] = useState<LiveChannel[]>([]);
   const [refresh, setRefresh] = useState(0);
@@ -36,6 +66,7 @@ export default function LiveTVScreen() {
   const [source, setSource] = useState<LiveSource>();
   const [sourceError, setSourceError] = useState<LiveError>();
   const selectedID = selected?.id;
+  const visibleChannels = channels.filter(channel => isKannada(channel.languageCode) === (section === 'kannada'));
   const restricted = selected?.requiresSubscription;
   const embedURL = selectedID == null ? '' : `${AppConfig.apiBaseUrl}/live/channels/${selectedID}/embed`;
   const token = restricted ? AuthService.authToken : undefined;
@@ -91,6 +122,15 @@ export default function LiveTVScreen() {
     };
   }, [focused, isLoggedIn, refresh, restricted, selectedID, user?.id]);
 
+  useEffect(() => {
+    if (!focused || selectedID == null) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      setSelected(undefined);
+      return true;
+    });
+    return () => back.remove();
+  }, [focused, selectedID]);
+
   const selectChannel = (channel: LiveChannel) => {
     if (!channel.isLive || channel.id === selectedID) return;
     setSource(undefined);
@@ -101,14 +141,13 @@ export default function LiveTVScreen() {
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
       <View style={styles.heading}>
-        <Pressable accessibilityLabel="Go back" onPress={() => navigation.goBack()} hitSlop={12}>
+        <Pressable accessibilityLabel="Go back" onPress={() => selected ? setSelected(undefined) : navigation.goBack()} hitSlop={12}>
           <ArrowLeft size={24} color="white" />
         </Pressable>
-        <Text style={styles.title}>Live TV</Text>
+        <Text style={styles.title} numberOfLines={1}>{selected?.name || 'Live TV'}</Text>
       </View>
       {selected && (
         <View style={styles.playerPanel}>
-          <Text style={styles.channelName}>{selected.name}</Text>
           {focused && source && (source.kind === 'hls' || source.kind === 'video') ? (
             <Video
               key={source.streamUrl}
@@ -166,32 +205,48 @@ export default function LiveTVScreen() {
           ) : <ActivityIndicator color={AppTheme.primary} style={styles.status} />}
         </View>
       )}
-      <FlatList
-        data={channels}
-        keyExtractor={channel => String(channel.id)}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={() => setRefresh(value => value + 1)} tintColor={AppTheme.primary} />}
-        contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 24 }]}
-        ListHeaderComponent={listError ? <Text style={styles.note}>{listError}</Text> : undefined}
-        ListEmptyComponent={!loading && !listError ? <Text style={styles.note}>No live channels available.</Text> : undefined}
-        renderItem={({ item }) => {
-          const logo = AppConfig.normalizeMediaUrl(item.logoUrl);
-          return (
-            <Pressable
-              accessibilityRole="button"
-              disabled={!item.isLive}
-              onPress={() => selectChannel(item)}
-              style={[styles.channel, item.id === selected?.id && styles.selected, !item.isLive && styles.offAir]}
-            >
-              {logo ? <Image source={{ uri: logo }} style={styles.logo} resizeMode="contain" />
-                : <Radio color={AppTheme.primary} size={28} />}
-              <View style={styles.channelText}>
-                <Text style={styles.channelName}>{item.name}</Text>
-                <Text style={styles.note}>{item.isLive ? (item.requiresSubscription ? 'On air · Subscription' : 'On air') : 'Off air'}</Text>
-              </View>
-            </Pressable>
-          );
-        }}
-      />
+      {!selected && (
+        <>
+          <View style={styles.languageTabs}>
+            {([['kannada', 'Kannada'], ['all_indian', 'All Indian Languages']] as const).map(([value, label]) => (
+              <Pressable
+                key={value}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: section === value }}
+                onPress={() => setSection(value)}
+                style={[styles.tab, section === value && styles.activeTab]}
+              >
+                <Text style={styles.tabText}>{label}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <FlatList
+            data={visibleChannels}
+            numColumns={2}
+            columnWrapperStyle={styles.columns}
+            keyExtractor={channel => String(channel.id)}
+            refreshControl={<RefreshControl refreshing={loading} onRefresh={() => setRefresh(value => value + 1)} tintColor={AppTheme.primary} />}
+            contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 24 }]}
+            ListHeaderComponent={listError ? <Text style={styles.note}>{listError}</Text> : undefined}
+            ListEmptyComponent={!loading && !listError ? <Text style={styles.note}>No channels in this section.</Text> : undefined}
+            renderItem={({ item }) => (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={item.isLive ? `Watch ${item.name} live` : `${item.name}, off air`}
+                disabled={!item.isLive}
+                onPress={() => selectChannel(item)}
+                style={[styles.channel, !item.isLive && styles.offAir]}
+              >
+                <ChannelArtwork channel={item} />
+                <View style={styles.channelText}>
+                  <Text numberOfLines={1} style={styles.channelName}>{item.name}</Text>
+                  <Text numberOfLines={1} style={styles.note}>{item.isLive ? (item.requiresSubscription ? 'Subscription required' : 'On air') : 'Off air'}</Text>
+                </View>
+              </Pressable>
+            )}
+          />
+        </>
+      )}
     </View>
   );
 }
@@ -199,15 +254,22 @@ export default function LiveTVScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0A0A0A' },
   heading: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 18, paddingVertical: 14 },
-  title: { color: '#FFF', fontSize: 22, fontWeight: '800' },
+  title: { flex: 1, color: '#FFF', fontSize: 22, fontWeight: '800' },
   list: { padding: 16, gap: 10 },
-  channel: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 14, borderRadius: 12, backgroundColor: '#181818', borderWidth: 1, borderColor: '#262626' },
-  selected: { borderColor: AppTheme.primary },
+  columns: { gap: 10 },
+  channel: { flex: 1, maxWidth: '50%', overflow: 'hidden', borderRadius: 12, backgroundColor: '#181818', borderWidth: 1, borderColor: '#262626' },
+  languageTabs: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingHorizontal: 16, paddingBottom: 8 },
+  tab: { borderRadius: 20, borderWidth: 1, borderColor: '#393939', paddingHorizontal: 14, paddingVertical: 8 },
+  activeTab: { backgroundColor: AppTheme.primary, borderColor: AppTheme.primary },
+  tabText: { color: '#FFF', fontSize: 13, fontWeight: '700' },
+  artwork: { width: '100%', aspectRatio: 16 / 9, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', backgroundColor: '#242424' },
+  image: { width: '100%', height: '100%' },
+  liveBadge: { position: 'absolute', top: 7, right: 7, backgroundColor: '#B91C1C', color: '#FFF', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, fontSize: 10, fontWeight: '800' },
+  playBadge: { position: 'absolute', bottom: 7, left: 7, alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 14, backgroundColor: '#000A' },
   offAir: { opacity: 0.6 },
-  channelText: { flex: 1 },
+  channelText: { paddingHorizontal: 10, paddingVertical: 8 },
   channelName: { color: '#FFF', fontSize: 16, fontWeight: '700' },
   note: { color: '#BFC4CC', marginTop: 4 },
-  logo: { width: 42, height: 42 },
   playerPanel: { paddingHorizontal: 16, gap: 8 },
   video: { width: '100%', aspectRatio: 16 / 9, backgroundColor: '#000' },
   embed: { width: '100%', height: 300, backgroundColor: '#000' },

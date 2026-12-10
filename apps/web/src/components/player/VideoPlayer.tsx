@@ -33,6 +33,7 @@ interface Props {
   onBack?: () => void;
   subtitles?: SubtitleTrack[];
   autoPlay?: boolean;
+  startMuted?: boolean;
   onEnded?: () => void;
   /** Fires with media currentTime and duration (content or ad) */
   onTimeUpdate?: (currentTime: number, duration: number) => void;
@@ -126,6 +127,7 @@ export default function VideoPlayer({
   onBack,
   subtitles = [],
   autoPlay = false,
+  startMuted = false,
   onEnded,
   onTimeUpdate: onTimeUpdateProp,
   resumeAt = 0,
@@ -150,7 +152,7 @@ export default function VideoPlayer({
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState(0);
   const [volume, setVolume] = useState(1);
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState(startMuted);
   const [showVolumePopover, setShowVolumePopover] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [buffering, setBuffering] = useState(false);
@@ -716,6 +718,7 @@ export default function VideoPlayer({
       {/* Video element */}
       <video
         ref={videoRef}
+        muted={muted}
         className="h-full w-full object-contain pointer-events-auto select-none"
         poster={poster}
         playsInline
