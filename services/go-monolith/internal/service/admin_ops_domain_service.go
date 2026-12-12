@@ -405,14 +405,14 @@ func (s *AdminOpsDomainService) RecordAppErrorLog(ctx context.Context, input map
 	_ = s.repo.InsertAppErrorLog(ctx, row)
 }
 
-func (s *AdminOpsDomainService) ListAppErrorLogs(ctx context.Context, limit int, app, level, q string) ([]map[string]interface{}, error) {
+func (s *AdminOpsDomainService) ListAppErrorLogs(ctx context.Context, limit int, app, level, q string, summary bool, id int64) ([]map[string]interface{}, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
 	if s.repo == nil {
 		return []map[string]interface{}{}, nil
 	}
-	return s.repo.ListAppErrorLogs(ctx, limit, app, level, q)
+	return s.repo.ListAppErrorLogs(ctx, limit, app, level, q, summary, id)
 }
 
 func (s *AdminOpsDomainService) ListBackups(ctx context.Context) ([]map[string]interface{}, error) {

@@ -382,7 +382,9 @@ func (r *adminOpsGormRepo) ListServiceLogs(ctx context.Context, limit int, level
 	if r.db == nil {
 		return []map[string]interface{}{}, nil
 	}
-	dbq := r.db.WithContext(ctx).Table("admin_activity_logs").Order("id DESC").Limit(limit)
+	dbq := r.db.WithContext(ctx).Table("admin_activity_logs").
+		Select("id, module, method, path, action, status, latency_ms, actor_email, created_at").
+		Order("id DESC").Limit(limit)
 	switch strings.ToUpper(strings.TrimSpace(level)) {
 	case "ERROR":
 		dbq = dbq.Where("status >= 500")
@@ -401,7 +403,7 @@ func (r *adminOpsGormRepo) ListServiceLogs(ctx context.Context, limit int, level
 	}
 	rows := make([]map[string]interface{}, 0)
 	if err := dbq.Find(&rows).Error; err != nil {
-		return []map[string]interface{}{}, nil
+		return nil, err
 	}
 	out := make([]map[string]interface{}, 0, len(rows))
 	for _, row := range rows {
@@ -965,7 +967,7 @@ func (r *adminOpsGormRepo) InsertAppErrorLog(ctx context.Context, row map[string
 	return r.db.WithContext(ctx).Table("app_error_logs").Create(clean).Error
 }
 
-func (r *adminOpsGormRepo) ListAppErrorLogs(ctx context.Context, limit int, app, level, q string) ([]map[string]interface{}, error) {
+func (r *adminOpsGormRepo) ListAppErrorLogs(ctx context.Context, limit int, app, level, q string, summary bool, id int64) ([]map[string]interface{}, error) {
 	if r.db == nil {
 		return []map[string]interface{}{}, nil
 	}
@@ -973,6 +975,13 @@ func (r *adminOpsGormRepo) ListAppErrorLogs(ctx context.Context, limit int, app,
 		limit = 200
 	}
 	dbq := r.db.WithContext(ctx).Table("app_error_logs").Order("id DESC").Limit(limit)
+	if summary {
+		dbq = dbq.Select(`id, app, level, reference_id, method, path, status_code, user_id, user_email, created_at,
+			LEFT(COALESCE(NULLIF(message, ''), raw_error, ''), 300) AS message`)
+	}
+	if id > 0 {
+		dbq = dbq.Where("id = ?", id).Limit(1)
+	}
 	if a := strings.ToUpper(strings.TrimSpace(app)); a != "" && a != "ALL" {
 		dbq = dbq.Where("UPPER(COALESCE(app,'')) = ?", a)
 	}
@@ -988,7 +997,7 @@ func (r *adminOpsGormRepo) ListAppErrorLogs(ctx context.Context, limit int, app,
 	}
 	rows := make([]map[string]interface{}, 0)
 	if err := dbq.Find(&rows).Error; err != nil {
-		return []map[string]interface{}{}, nil
+		return nil, err
 	}
 	for i := range rows {
 		rows[i] = NormalizeRow(rows[i])

@@ -151,6 +151,7 @@ async function requestPortalResponse(
   try {
     res = await transport(resolveUrl(path), { ...options, headers });
   } catch (err) {
+    if (options.signal?.aborted) throw err;
     if (navigator.onLine !== false) {
       captureAdminException(err, { path, method: options.method || "GET" });
     }

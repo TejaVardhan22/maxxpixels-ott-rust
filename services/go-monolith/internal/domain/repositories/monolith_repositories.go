@@ -452,7 +452,7 @@ type AdminOpsRepository interface {
 	ListServiceLogs(ctx context.Context, limit int, level, service, q string) ([]map[string]interface{}, error)
 	EnsureAppErrorLogsTable()
 	InsertAppErrorLog(ctx context.Context, row map[string]interface{}) error
-	ListAppErrorLogs(ctx context.Context, limit int, app, level, q string) ([]map[string]interface{}, error)
+	ListAppErrorLogs(ctx context.Context, limit int, app, level, q string, summary bool, id int64) ([]map[string]interface{}, error)
 	ListOutboxEvents(ctx context.Context, status string, limit int) ([]map[string]interface{}, error)
 	RetryFailedOutboxEvents(ctx context.Context) (int64, error)
 	ListDRMRules(ctx context.Context) ([]map[string]interface{}, error)

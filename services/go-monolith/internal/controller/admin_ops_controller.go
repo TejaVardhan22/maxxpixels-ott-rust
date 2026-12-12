@@ -296,7 +296,11 @@ func (c *AdminOpsController) AdminServiceLogs(w http.ResponseWriter, r *http.Req
 	level := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("level")))
 	serviceName := strings.TrimSpace(r.URL.Query().Get("service"))
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	rows, _ := c.svc.ListServiceLogs(r.Context(), limit, level, serviceName, q)
+	rows, err := c.svc.ListServiceLogs(r.Context(), limit, level, serviceName, q)
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
 	WriteJSON(w, rows)
 }
 
@@ -309,7 +313,21 @@ func (c *AdminOpsController) AdminAppErrorLogs(w http.ResponseWriter, r *http.Re
 	app := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("app")))
 	level := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("level")))
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	rows, _ := c.svc.ListAppErrorLogs(r.Context(), limit, app, level, q)
+	var id int64
+	if rawID := r.URL.Query().Get("id"); rawID != "" {
+		var err error
+		id, err = strconv.ParseInt(rawID, 10, 64)
+		if err != nil || id <= 0 {
+			WriteErrorJSON(w, http.StatusBadRequest, "Invalid error log ID.")
+			return
+		}
+	}
+	summary := r.URL.Query().Get("view") == "summary"
+	rows, err := c.svc.ListAppErrorLogs(r.Context(), limit, app, level, q, summary, id)
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
 	WriteJSON(w, rows)
 }
 
@@ -343,7 +361,11 @@ func (c *AdminOpsController) AdminBackup(w http.ResponseWriter, r *http.Request)
 	path, _ := StripPrefixes(r.URL.Path, "api/v1/admin/backup", "api/admin/backup", "admin/backup")
 	switch {
 	case path == "list" && r.Method == http.MethodGet:
-		rows, _ := c.svc.ListBackups(ctx)
+		rows, err := c.svc.ListBackups(ctx)
+		if err != nil {
+			WriteServiceError(w, err)
+			return
+		}
 		WriteJSON(w, rows)
 		return
 	case path == "export" && r.Method == http.MethodPost:
