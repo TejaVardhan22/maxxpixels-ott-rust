@@ -178,17 +178,27 @@ async function requestPortalResponse(
     }
     throw new PortalHttpError("Please sign in to continue.", 401);
   }
-  const json = res.ok ? undefined : await readPortalJson(res);
   if (!res.ok) {
-    const rawMsg = String(json?.message || json?.error || `HTTP ${res.status}`);
+    const json = await readPortalJson(res);
+    const errorText = String(json?.message || json?.error || "");
+    const rawMsg = /^\s*<(?:!doctype\b|html\b)/i.test(errorText) || !errorText
+      ? `HTTP ${res.status}`
+      : errorText;
     const refId = typeof json?.referenceId === "string" ? json.referenceId : undefined;
+    const cloudflareRay = res.headers.get("cf-ray") || undefined;
     if (res.status >= 500) {
       captureAdminException(new Error(rawMsg), {
         path,
         method: options.method || "GET",
         status: res.status,
         referenceId: refId,
+        cloudflareRay,
       });
+    }
+    if (isForm && path.includes("/storage/upload") && (res.status === 504 || res.status === 524)) {
+      const reference = refId || cloudflareRay;
+      const suffix = reference ? ` (Ref: ${reference})` : "";
+      throw new PortalHttpError(`The storage upload timed out. Please try again.${suffix}`, res.status);
     }
     throw new PortalHttpError(sanitizePortalError(rawMsg, res.status, refId), res.status);
   }
@@ -196,6 +206,10 @@ async function requestPortalResponse(
 }
 
 async function readPortalJson(res: Response) {
+  if (!res.ok && res.headers.get("content-type")?.toLowerCase().includes("text/html")) {
+    void res.body?.cancel().catch(() => {});
+    return {};
+  }
   const text = await res.text();
   let json: any = {};
   try {

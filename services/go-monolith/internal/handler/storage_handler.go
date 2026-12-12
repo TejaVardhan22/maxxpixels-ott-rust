@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -18,6 +19,8 @@ import (
 	mediastreamer "github.com/maxxpixels/go-monolith/internal/media-streamer"
 	"github.com/maxxpixels/go-monolith/pkg/config"
 )
+
+const bunnyUploadTimeout = 25 * time.Second
 
 // StorageHandler handles file uploads to Bunny Storage (images) and Bunny Stream (videos).
 type StorageHandler struct {
@@ -38,15 +41,26 @@ func resolveBunnyStorageEndpoint() string {
 		region := strings.ToLower(strings.TrimSpace(os.Getenv("BUNNY_STORAGE_REGION")))
 		switch region {
 		case "", "sg":
-			ep = "https://sg.storage.bunnycdn.net"
+			ep = "https://sg.storage.bunnycdn.com"
 		case "de", "falkenstein":
 			ep = "https://storage.bunnycdn.com"
 		default:
-			ep = fmt.Sprintf("https://%s.storage.bunnycdn.net", region)
+			ep = fmt.Sprintf("https://%s.storage.bunnycdn.com", region)
 		}
 	}
 	if !strings.HasPrefix(ep, "http://") && !strings.HasPrefix(ep, "https://") {
 		ep = "https://" + ep
+	}
+	if endpoint, err := url.Parse(ep); err == nil {
+		host := strings.ToLower(endpoint.Hostname())
+		if host == "storage.bunnycdn.net" || strings.HasSuffix(host, ".storage.bunnycdn.net") {
+			port := endpoint.Port()
+			endpoint.Host = strings.TrimSuffix(host, ".net") + ".com"
+			if port != "" {
+				endpoint.Host += ":" + port
+			}
+			return endpoint.String()
+		}
 	}
 	return ep
 }
@@ -175,9 +189,17 @@ func (h *StorageHandler) upload(w http.ResponseWriter, r *http.Request, private 
 			return
 		}
 	} else if h.bunnyEnabled {
-		fileURL, err = h.uploadToBunny(folder, filename, data, contentType)
+		started := time.Now()
+		fileURL, err = h.uploadToBunny(r.Context(), folder, filename, data, contentType)
 		if err != nil {
-			writeHandlerError(w, http.StatusBadGateway, fmt.Errorf("bunny upload failed: %w", err))
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			status := http.StatusBadGateway
+			if errors.Is(err, context.DeadlineExceeded) {
+				status = http.StatusGatewayTimeout
+			}
+			writeHandlerError(w, status, fmt.Errorf("bunny upload to %q failed after %s: %w", folder, time.Since(started).Round(time.Millisecond), err))
 			return
 		}
 	} else {
@@ -344,7 +366,7 @@ func (h *StorageHandler) UploadBytes(folder, filename string, data []byte, _ str
 		return "", fmt.Errorf("unsupported image type")
 	}
 	if h.bunnyEnabled {
-		if u, err := h.uploadToBunny(folder, filename, data, contentType); err == nil {
+		if u, err := h.uploadToBunny(context.Background(), folder, filename, data, contentType); err == nil {
 			return u, nil
 		}
 	}
@@ -358,11 +380,13 @@ func encodePathSegments(p string) string {
 	}
 	return strings.Join(parts, "/")
 }
-func (h *StorageHandler) uploadToBunny(folder, filename string, data []byte, contentType string) (string, error) {
+func (h *StorageHandler) uploadToBunny(ctx context.Context, folder, filename string, data []byte, contentType string) (string, error) {
 	path := strings.Trim(fmt.Sprintf("%s/%s", folder, filename), "/")
 	uploadURL := fmt.Sprintf("%s/%s/%s", h.bunnyEndpoint, h.bunnyZoneName, encodePathSegments(path))
 
-	req, err := http.NewRequest(http.MethodPut, uploadURL, bytes.NewReader(data))
+	ctx, cancel := context.WithTimeout(ctx, bunnyUploadTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, bytes.NewReader(data))
 	if err != nil {
 		return "", err
 	}
@@ -378,8 +402,7 @@ func (h *StorageHandler) uploadToBunny(folder, filename string, data []byte, con
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return "", fmt.Errorf("bunny status %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		return "", fmt.Errorf("bunny status %d", resp.StatusCode)
 	}
 
 	// Return API proxy URL for reliable delivery (pull zone may have token/auth issues)
@@ -534,7 +557,7 @@ func (h *StorageHandler) streamFromBunny(w http.ResponseWriter, r *http.Request,
 		return false
 	}
 	endpoints := []string{h.bunnyEndpoint}
-	for _, ep := range []string{"https://sg.storage.bunnycdn.net", "https://storage.bunnycdn.com"} {
+	for _, ep := range []string{"https://sg.storage.bunnycdn.com", "https://storage.bunnycdn.com"} {
 		if ep != h.bunnyEndpoint {
 			endpoints = append(endpoints, ep)
 		}
