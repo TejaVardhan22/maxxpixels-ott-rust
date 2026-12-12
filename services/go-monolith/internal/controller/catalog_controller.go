@@ -40,7 +40,11 @@ func (c *CatalogController) PublicCategories(w http.ResponseWriter, r *http.Requ
 }
 
 func (c *CatalogController) PublicSections(w http.ResponseWriter, r *http.Request) {
-	out, _ := c.svc.ListPublicSections(r.Context())
+	out, err := c.svc.ListPublicSections(r.Context())
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
 	WriteJSON(w, map[string]interface{}{"sections": out, "data": out, "items": out})
 }
 
@@ -63,7 +67,12 @@ func (c *CatalogController) ByLanguage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *CatalogController) HomeIntroVideo(w http.ResponseWriter, r *http.Request) {
-	WriteJSON(w, c.svc.GetActiveIntroVideo(r.Context()))
+	out, err := c.svc.GetActiveIntroVideo(r.Context())
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
+	WriteJSON(w, out)
 }
 
 func (c *CatalogController) HomePortalBanners(w http.ResponseWriter, r *http.Request) {

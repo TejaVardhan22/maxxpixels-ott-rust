@@ -6,9 +6,15 @@ export interface ApiRequestOptions {
   timeoutMs?: number;
   headers?: Record<string, string>;
   isFormUrlEncoded?: boolean;
+  anonymous?: boolean;
+  reportNetworkErrors?: boolean;
 }
 
+const DEFAULT_TIMEOUT_MS = 25000;
+const PROFILE_READS = new Set(['payments/my-subscription', 'auth/profile', 'profiles']);
+
 export class ApiClient {
+  private static inFlightReads = new Map<string, Promise<any>>();
   private static userTokenGetter?: () => string | undefined;
   private static sessionRefresher?: () => Promise<boolean>;
   private static unauthorizedHandler?: () => void | Promise<void>;
@@ -69,7 +75,7 @@ export class ApiClient {
       ...(options?.headers || {}),
     };
 
-    const tokenToUse = options?.userToken || this.getUserToken();
+    const tokenToUse = options?.anonymous ? undefined : options?.userToken || this.getUserToken();
     if (tokenToUse) {
       headers['Authorization'] = tokenToUse.startsWith('Bearer ') ? tokenToUse : `Bearer ${tokenToUse}`;
     }
@@ -82,11 +88,12 @@ export class ApiClient {
     path: string,
     body?: any,
     options?: ApiRequestOptions,
-    retried = false
+    retried = false,
+    requestHeaders?: Record<string, string>
   ): Promise<any> {
     const url = this.buildUrl(path, options?.queryParams);
     const isForm = options?.isFormUrlEncoded === true;
-    const headers = this.buildHeaders(options, !isForm);
+    const headers = requestHeaders ?? this.buildHeaders(options, !isForm);
 
     const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
     if (isFormData) {
@@ -94,7 +101,10 @@ export class ApiClient {
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), options?.timeoutMs || 25000);
+    const timeoutMs = options?.timeoutMs || DEFAULT_TIMEOUT_MS;
+    const startedAt = Date.now();
+    let phase = 'headers';
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     const requestInit: RequestInit = {
       method,
@@ -116,9 +126,9 @@ export class ApiClient {
 
     try {
       const response = await fetch(url, requestInit);
-      clearTimeout(timeoutId);
-
+      phase = 'body';
       const responseText = await response.text();
+      clearTimeout(timeoutId);
       let payload: any = null;
       if (responseText && responseText.trim().length > 0) {
         try {
@@ -129,7 +139,7 @@ export class ApiClient {
       }
 
       const isAuthPath = path.replace(/^\/+/, '').startsWith('auth/');
-      if (response.status === 401 && !retried && !isAuthPath && this.getUserToken()) {
+      if (response.status === 401 && !retried && !isAuthPath && !options?.anonymous && this.getUserToken()) {
         let refreshed = false;
         if (this.sessionRefresher) {
           try {
@@ -246,28 +256,44 @@ export class ApiClient {
 
       return payload;
     } catch (e: any) {
-      clearTimeout(timeoutId);
-      if (e.name === 'AbortError') {
+      const extra = { method, path: path.split('?')[0], timeoutMs, elapsedMs: Date.now() - startedAt, phase };
+      if (controller.signal.aborted || e?.name === 'AbortError') {
         const timeoutErr = new Error('Request timed out. Please verify server connection.');
-        this.errorReporter?.(timeoutErr, {
-          action: 'API_TIMEOUT',
-          extra: { method, path },
-        });
+        if (options?.reportNetworkErrors !== false) {
+          this.errorReporter?.(timeoutErr, { action: 'API_TIMEOUT', extra });
+        }
         throw timeoutErr;
       }
       if (!e?.status) {
-        this.errorReporter?.(e, {
-          action: 'API_NETWORK_ERROR',
-          extra: { method, path },
-        });
+        if (options?.reportNetworkErrors !== false) {
+          this.errorReporter?.(e, { action: 'API_NETWORK_ERROR', extra });
+        }
         throw new Error('Unable to connect right now. Please check your internet connection and try again.');
       }
-      throw new Error(e.message || 'Unable to complete your request at this time. Please try again shortly.');
+      throw e;
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 
-  public static async getApi(path: string, options?: ApiRequestOptions): Promise<any> {
-    return this.executeRequest('GET', path, undefined, options);
+  public static getApi(path: string, options?: ApiRequestOptions): Promise<any> {
+    if (!PROFILE_READS.has(path.replace(/^\/+/, ''))) {
+      return this.executeRequest('GET', path, undefined, options);
+    }
+    const headers = this.buildHeaders(options, !options?.isFormUrlEncoded);
+    const key = JSON.stringify([
+      this.buildUrl(path, options?.queryParams),
+      Object.entries(headers).sort(),
+      options?.timeoutMs || DEFAULT_TIMEOUT_MS,
+      Boolean(options?.anonymous),
+      options?.reportNetworkErrors !== false,
+    ]);
+    const existing = this.inFlightReads.get(key);
+    if (existing) return existing;
+    const request = this.executeRequest('GET', path, undefined, options, false, headers)
+      .finally(() => this.inFlightReads.delete(key));
+    this.inFlightReads.set(key, request);
+    return request;
   }
 
   public static async postApi(path: string, body?: any, options?: ApiRequestOptions): Promise<any> {

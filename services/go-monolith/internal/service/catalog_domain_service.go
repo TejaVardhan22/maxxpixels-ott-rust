@@ -94,10 +94,13 @@ func (s *CatalogDomainService) ListPublishedByLanguage(ctx context.Context, lang
 	return s.repo.ListPublishedByLanguage(ctx, where, args)
 }
 
-func (s *CatalogDomainService) GetActiveIntroVideo(ctx context.Context) map[string]interface{} {
+func (s *CatalogDomainService) GetActiveIntroVideo(ctx context.Context) (map[string]interface{}, error) {
 	row, err := s.repo.GetActiveIntroVideo(ctx)
-	if err != nil || row == nil {
-		return map[string]interface{}{"data": nil, "videoUrl": "", "video_url": ""}
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return map[string]interface{}{"data": nil, "videoUrl": "", "video_url": ""}, nil
 	}
 	vurl := ""
 	for _, k := range []string{"videoUrl", "video_url", "hlsUrl", "hls_url", "streamUrl", "stream_url", "url"} {
@@ -108,7 +111,7 @@ func (s *CatalogDomainService) GetActiveIntroVideo(ctx context.Context) map[stri
 	}
 	row["videoUrl"] = vurl
 	row["video_url"] = vurl
-	return map[string]interface{}{"data": row, "result": row, "videoUrl": vurl, "video_url": vurl, "title": row["title"]}
+	return map[string]interface{}{"data": row, "result": row, "videoUrl": vurl, "video_url": vurl, "title": row["title"]}, nil
 }
 
 func (s *CatalogDomainService) ListActivePortalBanners(ctx context.Context, portalKey string) ([]map[string]interface{}, error) {

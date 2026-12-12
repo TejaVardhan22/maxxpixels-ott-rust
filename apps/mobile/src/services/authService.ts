@@ -208,10 +208,12 @@ class AuthServiceClass {
 
   public async refreshProfile(): Promise<User | null> {
     if (!this._authToken) return this._user;
+    const userId = this._user?.id;
 
     // Direct REST auth/profile endpoint
     try {
       const result = await ApiClient.getApi('auth/profile', { userToken: this._authToken });
+      if (!this._authToken || this._user?.id !== userId) return this._user;
       const userData = Array.isArray(result) ? result[0] : (result?.data || result?.user || result);
       if (userData && (userData.id || userData.fullName || userData.full_name || userData.phone)) {
         const parsed = parseUser(userData);
@@ -226,10 +228,14 @@ class AuthServiceClass {
         await this.saveSession(updated, this._authToken, this._refreshToken || undefined);
         return updated;
       }
-    } catch (e) {
+    } catch (e: any) {
       console.warn('refreshProfile via auth/profile notice:', e);
+      if (!this._authToken || this._user?.id !== userId || (e?.status !== 404 && e?.status !== 405)) {
+        return this._user;
+      }
       try {
         const result = await ApiClient.getApi('profiles', { userToken: this._authToken });
+        if (!this._authToken || this._user?.id !== userId) return this._user;
         if (Array.isArray(result) && result.length > 0) {
           const primaryProfile = result[0];
           const updated: User = {
@@ -545,8 +551,12 @@ class AuthServiceClass {
    */
   public async syncSubscriptionStatus(): Promise<{ ok: boolean; active: boolean }> {
     if (!this._authToken) return { ok: false, active: false };
+    const userId = this._user?.id;
     try {
       const result = await ApiClient.getApi('payments/my-subscription', { userToken: this._authToken });
+      if (!this._authToken || this._user?.id !== userId) {
+        return { ok: false, active: this.isSubscriptionActive() };
+      }
       const sub = Array.isArray(result) ? result[0] : (result?.data || result?.subscription || result);
       if (sub) {
         const subStatusUpper = String(sub.status || sub.subscription?.status || '').toUpperCase();
@@ -596,7 +606,13 @@ class AuthServiceClass {
             packageName,
             expiryDate: expiryDate || this._user.expiryDate,
           };
-          await this.saveSession(updatedUser, this._authToken, this._refreshToken || undefined);
+          if (
+            this._user.isBuy !== updatedUser.isBuy ||
+            this._user.packageName !== updatedUser.packageName ||
+            this._user.expiryDate !== updatedUser.expiryDate
+          ) {
+            await this.saveSession(updatedUser, this._authToken, this._refreshToken || undefined);
+          }
           return { ok: true, active: this.isSubscriptionActive(updatedUser) };
         }
         return { ok: true, active: isBuy === 1 };

@@ -31,6 +31,7 @@ export class CatalogService {
     const read = async (path: string, extraParams?: Record<string, any>): Promise<any[]> => {
       try {
         const result = await ApiClient.getApi(path, {
+          anonymous: true,
           queryParams: { ...queryParams, ...(extraParams || {}) },
         });
         if (Array.isArray(result)) return result;
@@ -334,7 +335,7 @@ export class CatalogService {
 
   public static async getLanguages(): Promise<CatalogLanguage[]> {
     try {
-      const result = await ApiClient.getApi('languages');
+      const result = await ApiClient.getApi('languages', { anonymous: true });
       const rows: any[] = Array.isArray(result?.languages) ? result.languages : this.unwrapContentList(result);
       return rows.filter((row) => row?.name || row?.code).map((row) => ({
         id: Number(row.id) || 0,

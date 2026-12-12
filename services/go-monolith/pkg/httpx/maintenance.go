@@ -1,23 +1,53 @@
 package httpx
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
 )
 
-type maintCache struct {
-	mu          sync.Mutex
-	on          bool
-	msg         string
-	checked     time.Time
-	schemaDone  bool
-	keyCol      string
-	valCol      string
+type maintenanceState struct {
+	on      bool
+	msg     string
+	checked time.Time
+}
+
+func loadMaintenanceState(db *gorm.DB, previous *maintenanceState) *maintenanceState {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	var rows []struct{ Key, Value string }
+	// Support both system_settings column layouts in one query.
+	err := db.WithContext(ctx).Raw(`
+		SELECT COALESCE(to_jsonb(s)->>'setting_key', to_jsonb(s)->>'key') AS key,
+		       COALESCE(to_jsonb(s)->>'setting_value', to_jsonb(s)->>'value', '') AS value
+		FROM system_settings s
+		WHERE COALESCE(to_jsonb(s)->>'setting_key', to_jsonb(s)->>'key') IN (?, ?)
+	`, "maintenanceMode", "maintenanceMessage").Scan(&rows).Error
+
+	state := &maintenanceState{checked: time.Now()}
+	if err != nil {
+		if previous != nil {
+			state.on, state.msg = previous.on, previous.msg
+		}
+		return state
+	}
+	for _, row := range rows {
+		value := strings.TrimSpace(row.Value)
+		switch row.Key {
+		case "maintenanceMode":
+			state.on = strings.EqualFold(value, "true") || value == "1"
+		case "maintenanceMessage":
+			state.msg = value
+		}
+	}
+	return state
 }
 
 func isPublicInfraPath(p string) bool {
@@ -37,47 +67,31 @@ func isPublicInfraPath(p string) bool {
 }
 
 func MaintenanceMiddleware(db *gorm.DB) func(http.Handler) http.Handler {
-	var c maintCache
+	var initial sync.Once
+	var current atomic.Pointer[maintenanceState]
+	var refreshing atomic.Bool
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodOptions || db == nil || isPublicInfraPath(r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			c.mu.Lock()
-			if !c.schemaDone {
-				c.keyCol = "key"
-				c.valCol = "value"
-				var cols []string
-				_ = db.Raw("SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'system_settings'").Scan(&cols).Error
-				hasSK, hasSV := false, false
-				for _, col := range cols {
-					if col == "setting_key" {
-						hasSK = true
-					} else if col == "setting_value" {
-						hasSV = true
+			initial.Do(func() { current.Store(loadMaintenanceState(db, nil)) })
+			state := current.Load()
+			if time.Since(state.checked) > 15*time.Second && refreshing.CompareAndSwap(false, true) {
+				go func() {
+					defer refreshing.Store(false)
+					latest := current.Load()
+					if time.Since(latest.checked) > 15*time.Second {
+						current.Store(loadMaintenanceState(db, latest))
 					}
-				}
-				if hasSK && hasSV {
-					c.keyCol = "setting_key"
-					c.valCol = "setting_value"
-				}
-				c.schemaDone = true
+				}()
 			}
-			if time.Since(c.checked) > 15*time.Second {
-				var row struct{ Value string }
-				db.Raw("SELECT COALESCE("+c.valCol+",'false') as value FROM system_settings WHERE "+c.keyCol+"='maintenanceMode' LIMIT 1").Scan(&row)
-				v := strings.ToLower(strings.TrimSpace(row.Value))
-				c.on = v == "true" || v == "1"
-				var msgRow struct{ Value string }
-				db.Raw("SELECT COALESCE("+c.valCol+",'') as value FROM system_settings WHERE "+c.keyCol+"='maintenanceMessage' LIMIT 1").Scan(&msgRow)
-				c.msg = strings.TrimSpace(msgRow.Value)
-				c.checked = time.Now()
-			}
-			on, msg := c.on, c.msg
-			c.mu.Unlock()
-			if on {
-				if msg == "" { msg = "We are currently performing scheduled maintenance. Please check back shortly." }
+			if state.on {
+				msg := state.msg
+				if msg == "" {
+					msg = "We are currently performing scheduled maintenance. Please check back shortly."
+				}
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Retry-After", "300")
 				w.WriteHeader(http.StatusServiceUnavailable)

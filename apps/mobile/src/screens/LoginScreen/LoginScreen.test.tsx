@@ -29,6 +29,7 @@ jest.mock('./OtpCaptchaModal', () => ({ OtpCaptchaModal: () => null }));
 it('signs in after confirming a listed device without submitting the OTP again', async () => {
   jest.useFakeTimers();
   const confirmation = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  jest.mocked(AuthService.syncSubscriptionStatus).mockImplementationOnce(() => new Promise(() => {}));
   jest.mocked(AuthService.loginWithMobileOtp).mockRejectedValueOnce({
     payload: {
       code: 'DEVICE_LIMIT_REACHED',

@@ -112,30 +112,10 @@ export const LoginScreen: React.FC = () => {
     };
   }, [route.params]);
 
-  const navigatePostAuth = async (userObj: any) => {
-    let hasActiveSub = false;
-    try {
-      const status = await Promise.race([
-        AuthService.syncSubscriptionStatus(),
-        new Promise<{ ok: boolean; active: boolean }>((resolve) =>
-          setTimeout(() => resolve({ ok: false, active: AuthService.isSubscriptionActive(userObj) }), 8000),
-        ),
-      ]);
-      hasActiveSub = status.ok ? status.active : AuthService.isSubscriptionActive();
-    } catch {
-      hasActiveSub = AuthService.isSubscriptionActive(userObj) || AuthService.isSubscriptionActive();
-    }
-
-    if (!hasActiveSub) {
-      Toast.info('Please choose a membership plan to activate streaming access.', 'Activate Subscription');
-      navigation.reset({
-        index: 0,
-        routes: [{ name: 'Main' }, { name: 'Subscription' }],
-      });
-    } else {
-      if (navigation.canGoBack()) navigation.goBack();
-      else navigation.replace('Main');
-    }
+  const navigatePostAuth = () => {
+    void AuthService.syncSubscriptionStatus();
+    if (navigation.canGoBack()) navigation.goBack();
+    else navigation.replace('Main');
   };
 
   // ---------- Sign In Handlers ----------
@@ -185,11 +165,11 @@ export const LoginScreen: React.FC = () => {
     loginInFlight.current = true;
     setOtpLoading(true);
     try {
-      const loggedInUser = await AuthService.loginWithMobileOtp(`${countryCode}${mobileNumber}`, code, undefined, {
+      await AuthService.loginWithMobileOtp(`${countryCode}${mobileNumber}`, code, undefined, {
         isRegistration: false,
       });
       Toast.success('Signed in successfully to MaxxPixels.', 'Welcome!');
-      await navigatePostAuth(loggedInUser);
+      navigatePostAuth();
     } catch (e: any) {
       const limit = e?.payload;
       if (limit?.code === 'DEVICE_LIMIT_REACHED' &&
@@ -239,9 +219,9 @@ export const LoginScreen: React.FC = () => {
     setReplacingDeviceId(deviceId);
     setReplacementError('');
     try {
-      const user = await AuthService.replaceLoginDevice(deviceReplacement.deviceReplacementToken, deviceId);
+      await AuthService.replaceLoginDevice(deviceReplacement.deviceReplacementToken, deviceId);
       Toast.success('Signed in successfully to MaxxPixels.', 'Welcome!');
-      await navigatePostAuth(user);
+      navigatePostAuth();
     } catch (e: any) {
       if (e?.payload?.code === 'DEVICE_REPLACEMENT_EXPIRED') {
         resetDeviceReplacement();
@@ -332,7 +312,7 @@ export const LoginScreen: React.FC = () => {
       }
       const referralCode = pendingRef;
 
-      const newUser = await AuthService.loginWithMobileOtp(`${countryCode}${signupMobile}`, code, signupFullName, {
+      await AuthService.loginWithMobileOtp(`${countryCode}${signupMobile}`, code, signupFullName, {
         firstName: signupFirstName.trim(),
         lastName: signupLastName.trim(),
         email: signupEmail,
@@ -346,7 +326,7 @@ export const LoginScreen: React.FC = () => {
       }
 
       Toast.success('Account created and verified successfully!', 'Account Created');
-      await navigatePostAuth(newUser);
+      navigatePostAuth();
     } catch (e: any) {
       Toast.error(e.message || 'Verification failed. Please check the code.', 'Registration Error');
     } finally {

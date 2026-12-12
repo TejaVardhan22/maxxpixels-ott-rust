@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -53,27 +54,54 @@ func (r *catalogAdminGormRepo) ListPublicTaxonomies(ctx context.Context, table s
 
 func (r *catalogAdminGormRepo) ListPublicSectionsWithItems(ctx context.Context) ([]map[string]interface{}, error) {
 	secs := make([]map[string]interface{}, 0)
-	r.db.WithContext(ctx).Table("sections").Where("COALESCE(is_active,true)=true").Order("display_order ASC, id ASC").Find(&secs)
-	out := make([]map[string]interface{}, 0, len(secs))
-	for _, s := range secs {
-		sn := NormalizeRow(s)
-		secID := ToInt64(sn["id"])
-		items := make([]map[string]interface{}, 0)
-		r.db.WithContext(ctx).Raw(`
-			SELECT c.* FROM section_items si
-			JOIN contents c ON c.id = si.content_id
-			WHERE si.section_id = ? AND UPPER(c.status) = 'PUBLISHED'
-			ORDER BY si.display_order ASC, si.id ASC
-			LIMIT 30
-		`, secID).Scan(&items)
-		for i := range items {
-			items[i] = publicContentRow(items[i])
-		}
-		sn["items"] = items
-		sn["data"] = items
-		out = append(out, sn)
+	if err := r.db.WithContext(ctx).Table("sections").Where("COALESCE(is_active,true)=true").
+		Order("display_order ASC, id ASC").Find(&secs).Error; err != nil {
+		return nil, err
 	}
-	return out, nil
+	if len(secs) == 0 {
+		return secs, nil
+	}
+
+	ids := make([]int64, 0, len(secs))
+	for _, s := range secs {
+		ids = append(ids, ToInt64(s["id"]))
+	}
+	var rows []map[string]interface{}
+	if err := r.db.WithContext(ctx).Raw(`
+		SELECT items.*
+		FROM sections s
+		CROSS JOIN LATERAL (
+			SELECT c.*, si.section_id AS cms_section_id, si.display_order AS cms_item_order, si.id AS cms_item_id
+			FROM section_items si
+			JOIN contents c ON c.id = si.content_id
+			WHERE si.section_id = s.id AND UPPER(c.status) = 'PUBLISHED'
+			ORDER BY si.display_order, si.id
+			LIMIT 30
+		) items
+		WHERE s.id IN ?
+		ORDER BY items.cms_section_id, items.cms_item_order, items.cms_item_id
+	`, ids).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	itemsBySection := make(map[int64][]map[string]interface{}, len(secs))
+	for _, id := range ids {
+		itemsBySection[id] = []map[string]interface{}{}
+	}
+	for _, row := range rows {
+		sectionID := ToInt64(row["cms_section_id"])
+		delete(row, "cms_section_id")
+		delete(row, "cms_item_order")
+		delete(row, "cms_item_id")
+		itemsBySection[sectionID] = append(itemsBySection[sectionID], publicContentRow(row))
+	}
+	for i, section := range secs {
+		items := itemsBySection[ids[i]]
+		section = NormalizeRow(section)
+		section["items"], section["data"] = items, items
+		secs[i] = section
+	}
+	return secs, nil
 }
 
 func (r *catalogAdminGormRepo) ListPublishedByLanguage(ctx context.Context, where string, args []interface{}) ([]map[string]interface{}, error) {
@@ -95,6 +123,9 @@ func (r *catalogAdminGormRepo) GetActiveIntroVideo(ctx context.Context) (map[str
 	err := r.db.WithContext(ctx).Table("intro_videos").
 		Where("COALESCE(is_active,true) = true").
 		Order("id DESC").Limit(1).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
 	if err != nil || len(row) == 0 {
 		return nil, err
 	}

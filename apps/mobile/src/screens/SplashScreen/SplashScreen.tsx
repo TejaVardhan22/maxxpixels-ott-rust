@@ -1,16 +1,11 @@
 import { AppTheme } from '../../core/theme';
 import { AppConfig } from '../../core/config';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  StyleSheet,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { StyleSheet, TouchableOpacity } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useNavigation } from '@react-navigation/native';
 import Video, { ResizeMode } from 'react-native-video';
 import { useAuth } from '../../context/AuthContext';
-import { AuthService } from '../../services/authService';
 import { ApiClient } from '../../services/apiClient';
 
 const INTRO_VIDEO_CACHE_KEY = '@maxx_intro_video_url';
@@ -24,20 +19,24 @@ export const SplashScreen: React.FC = () => {
   const [videoReady, setVideoReady] = useState(false);
   const [useFallbackVideo, setUseFallbackVideo] = useState(false);
 
-  // Load cached intro video immediately and refresh from backend (/api/v1/home/intro-video)
+  // Play the cached or bundled intro while refreshing it for the next launch.
   useEffect(() => {
     let mounted = true;
     const loadIntroVideo = async () => {
       try {
         const cached = await AsyncStorage.getItem(INTRO_VIDEO_CACHE_KEY);
-        if (mounted && cached) {
-          setRemoteVideoUrl(cached);
-          setVideoReady(true);
-        }
-      } catch {}
+        if (mounted && cached) setRemoteVideoUrl(cached);
+      } catch {
+        // Use the bundled video if local storage is unavailable.
+      } finally {
+        if (mounted) setVideoReady(true);
+      }
 
       try {
-        const res = await ApiClient.getApi('home/intro-video', { timeoutMs: 3500 });
+        const res = await ApiClient.getApi('home/intro-video', {
+          anonymous: true,
+          reportNetworkErrors: false,
+        });
         const rawUrl =
           res?.videoUrl ||
           res?.video_url ||
@@ -49,14 +48,11 @@ export const SplashScreen: React.FC = () => {
         const normalized = rawUrl ? AppConfig.normalizeMediaUrl(rawUrl) : undefined;
         if (normalized) {
           await AsyncStorage.setItem(INTRO_VIDEO_CACHE_KEY, normalized).catch(() => {});
-          if (mounted) setRemoteVideoUrl(normalized);
         } else {
           await AsyncStorage.removeItem(INTRO_VIDEO_CACHE_KEY).catch(() => {});
         }
       } catch {
-        // Fallback to cached or bundled splash video
-      } finally {
-        if (mounted) setVideoReady(true);
+        // Keep the cached intro if the refresh fails.
       }
     };
     void loadIntroVideo();
@@ -69,46 +65,16 @@ export const SplashScreen: React.FC = () => {
     if (hasNavigated.current || isLoadingSession) return;
     hasNavigated.current = true;
 
-    void (async () => {
-      if (!AuthService.isLoggedIn || !user) {
-        navigation.reset({
-          index: 0,
-          routes: [{ name: 'Login' }],
-        });
-        return;
-      }
-
-      // Fast path: locally-tracked active subscription (saved right after purchase).
-      let active = AuthService.isSubscriptionActive();
-
-      if (!active) {
-        // Authoritative server check before showing the paywall (max ~8s wait).
-        // Fixes the "asks for subscription on every launch" loop caused by a
-        // background sync racing/demoting the locally-purchased state.
-        try {
-          const status = await Promise.race([
-            AuthService.syncSubscriptionStatus(),
-            new Promise<{ ok: boolean; active: boolean }>((resolve) =>
-              setTimeout(() => resolve({ ok: false, active: false }), 8000),
-            ),
-          ]);
-          active = status.ok ? status.active : AuthService.isSubscriptionActive();
-        } catch {
-          active = AuthService.isSubscriptionActive();
-        }
-      }
-
-      navigation.reset({
-        index: 0,
-        routes: [{ name: active ? 'PortalSelection' : 'Subscription' }],
-      });
-    })();
+    navigation.reset({
+      index: 0,
+      routes: [{ name: isLoggedIn && user ? 'PortalSelection' : 'Login' }],
+    });
   }, [navigation, isLoggedIn, user, isLoadingSession]);
 
-  // Fallback safety timer (max 5s) to guarantee no frozen screen on low-RAM/slow decoder devices
+  // Allow navigation if the video stalls after the local session has loaded.
   useEffect(() => {
     if (isLoadingSession) return;
-    const timer = setTimeout(navigateNext, 12000);
+    const timer = setTimeout(navigateNext, 5000);
     return () => clearTimeout(timer);
   }, [isLoadingSession, navigateNext]);
 
