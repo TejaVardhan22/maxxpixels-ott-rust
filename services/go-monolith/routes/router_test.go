@@ -147,6 +147,15 @@ func TestRegisterAll_NoDuplicatePatternsAndSmoke(t *testing.T) {
 		}
 	}
 
+	for _, path := range []string{"/api/v1/ads/events", "/api/v1/ads/event"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"provider_code":"admob","event_type":"CLICK"}`))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("POST %s returned %d for an AdMob click, want 204", path, rec.Code)
+		}
+	}
+
 	// Newly added endpoints must be routed (not 404 from ServeMux default)
 	{
 		rec := doReq(mux, http.MethodPost, "/api/v1/auth/resend-otp", "")

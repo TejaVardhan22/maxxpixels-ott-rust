@@ -91,6 +91,10 @@ func (c *AdsController) AdminAdsRouter(w http.ResponseWriter, r *http.Request) {
 				WriteServiceError(w, svcErr)
 				return
 			}
+			if created == nil {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 			WriteStatusJSON(w, http.StatusCreated, created)
 			return
 		}
@@ -121,6 +125,10 @@ func (c *AdsController) TrackAdEvent(w http.ResponseWriter, r *http.Request) {
 	created, svcErr := c.svc.CreateAdEvent(r.Context(), body)
 	if svcErr != nil {
 		WriteServiceError(w, svcErr)
+		return
+	}
+	if created == nil {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	WriteStatusJSON(w, http.StatusCreated, created)

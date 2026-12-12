@@ -550,6 +550,10 @@ func (h *AdHandler) RecordEvent(w http.ResponseWriter, r *http.Request) {
 		EventType    string  `json:"event_type"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, "invalid JSON", 400); return }
+	if service.IsAdMobClick(req.ProviderCode, req.EventType) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	// Generate defaults if not provided
 	if req.SessionToken == "" {
 		b := make([]byte, 16)

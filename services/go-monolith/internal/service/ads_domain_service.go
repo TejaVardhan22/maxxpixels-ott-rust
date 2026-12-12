@@ -200,6 +200,18 @@ func (s *AdsDomainService) ListAdEvents(ctx context.Context) ([]map[string]inter
 	return s.repo.ListAdEvents(ctx)
 }
 
+func IsAdMobClick(provider, eventType string) bool {
+	if !strings.EqualFold(strings.TrimSpace(provider), "admob") {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(eventType)) {
+	case "CLICK", "CLICKED", "AD_CLICKED":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *AdsDomainService) CreateAdEvent(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
 	norm := map[string]interface{}{}
 	for k, v := range body {
@@ -227,6 +239,11 @@ func (s *AdsDomainService) CreateAdEvent(ctx context.Context, body map[string]in
 		"content_id": true, "producer_id": true, "dedup_key": true, "revenue_paise": true,
 		"metadata": true, "created_at": true,
 	})
+	provider, _ := clean["provider_code"].(string)
+	eventType, _ := clean["event_type"].(string)
+	if IsAdMobClick(provider, eventType) {
+		return nil, nil
+	}
 	if sessionToken, _ := clean["session_token"].(string); strings.TrimSpace(sessionToken) == "" {
 		clean["session_token"] = "ad-event-" + uuid.NewString()
 	}
@@ -236,7 +253,7 @@ func (s *AdsDomainService) CreateAdEvent(ctx context.Context, body map[string]in
 	if err := s.repo.CreateAdEvent(ctx, clean); err != nil {
 		return nil, err
 	}
-	if et, _ := clean["event_type"].(string); strings.EqualFold(et, "IMPRESSION") {
+	if strings.EqualFold(eventType, "IMPRESSION") {
 		if cid := repository.ToInt64(repository.FirstNonNil(clean["campaign_id"], clean["campaignId"])); cid > 0 {
 			_ = s.repo.IncrementCampaignImpressions(ctx, cid)
 		}
