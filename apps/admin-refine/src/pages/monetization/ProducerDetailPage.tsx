@@ -18,7 +18,6 @@ import {
   Row,
   Col,
   Divider,
-  Upload,
 } from "antd";
 import {
   ArrowLeftOutlined,
@@ -26,64 +25,14 @@ import {
   KeyOutlined,
   CopyOutlined,
   EditOutlined,
-  UploadOutlined,
 } from "@ant-design/icons";
-import { apiGet, apiPost, apiPut, apiUpload, extractArray } from "../../providers/api";
+import { apiGet, apiPost, apiPut, extractArray } from "../../providers/api";
 import { producerDocumentUrl } from "../../utils/externalUrl";
+import { ProducerDocumentUpload } from "../../components/ProducerDocumentUpload";
 import { ProducerMFASetting } from "../../components/ProducerMFASetting";
 
 const { Text } = Typography;
 const PRODUCER_PORTAL_URL = "https://producer.maxxpixels.com/login";
-
-const uploadDoc = async (file: File, folder: string) => {
-  const res = await apiUpload(`/admin/producers/documents?folder=${encodeURIComponent(folder)}`, file);
-  return res?.url || res?.fileUrl || res?.publicUrl || res?.path || res?.key || "";
-};
-
-const DocUpload: React.FC<{ value?: string; onChange?: (v: string) => void; folder: string; label: string }> = ({
-  value,
-  onChange,
-  folder,
-  label,
-}) => {
-  const [uploading, setUploading] = useState(false);
-  const href = producerDocumentUrl(value);
-  return (
-    <Space direction="vertical" style={{ width: "100%" }} size={4}>
-      <Upload
-        showUploadList={false}
-        accept=".pdf,.jpg,.jpeg,.png,.webp"
-        customRequest={async ({ file, onSuccess, onError }) => {
-          try {
-            setUploading(true);
-            const url = await uploadDoc(file as File, folder);
-            onChange?.(url);
-            message.success(`${label} uploaded`);
-            onSuccess?.({ url } as any);
-          } catch (e: any) {
-            message.error(e?.message || `Failed to upload ${label}`);
-            onError?.(e);
-          } finally {
-            setUploading(false);
-          }
-        }}
-      >
-        <Button size="small" icon={<UploadOutlined />} loading={uploading}>
-          {value ? `Replace ${label}` : `Upload ${label}`}
-        </Button>
-      </Upload>
-      {href ? (
-        <a href={href} target="_blank" rel="noreferrer">
-          View uploaded file
-        </a>
-      ) : (
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          No file uploaded
-        </Text>
-      )}
-    </Space>
-  );
-};
 
 const copyProducerLoginDetails = (email?: string, password?: string) => {
   const lines = [
@@ -109,6 +58,8 @@ export const ProducerDetailPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [pendingUploads, setPendingUploads] = useState(0);
+  const trackDocumentUpload = (uploading: boolean) => setPendingUploads(count => count + (uploading ? 1 : -1));
   const [editOpen, setEditOpen] = useState(false);
   const [producer, setProducer] = useState<any>(null);
   const [content, setContent] = useState<any[]>([]);
@@ -165,7 +116,7 @@ export const ProducerDetailPage: React.FC = () => {
   };
 
   const handleSaveEdit = async () => {
-    if (!id) return;
+    if (!id || pendingUploads > 0) return;
     try {
       const values = await form.validateFields();
       for (const key of ["aadharNumber", "panNumber", "gstNumber", "bankName", "bankAccountNumber", "ifscCode"]) {
@@ -366,7 +317,9 @@ export const ProducerDetailPage: React.FC = () => {
       <Modal
         title="Edit Producer Onboarding Details"
         open={editOpen}
-        onCancel={() => setEditOpen(false)}
+        onCancel={() => { if (pendingUploads === 0) setEditOpen(false); }}
+        okButtonProps={{ disabled: pendingUploads > 0 }}
+        cancelButtonProps={{ disabled: pendingUploads > 0 }}
         onOk={handleSaveEdit}
         okText="Save Changes"
         confirmLoading={saving}
@@ -472,22 +425,22 @@ export const ProducerDetailPage: React.FC = () => {
           <Row gutter={16}>
             <Col xs={24} md={12}>
               <Form.Item name="aadharDocUrl" label="Aadhaar Document">
-                <DocUpload folder="producer-kyc/aadhaar" label="Aadhaar" />
+                <ProducerDocumentUpload onUploadingChange={trackDocumentUpload} folder="producer-kyc/aadhaar" label="Aadhaar" />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
               <Form.Item name="panDocUrl" label="PAN Document">
-                <DocUpload folder="producer-kyc/pan" label="PAN" />
+                <ProducerDocumentUpload onUploadingChange={trackDocumentUpload} folder="producer-kyc/pan" label="PAN" />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
               <Form.Item name="bankDocUrl" label="Bank Proof">
-                <DocUpload folder="producer-kyc/bank" label="Bank Proof" />
+                <ProducerDocumentUpload onUploadingChange={trackDocumentUpload} folder="producer-kyc/bank" label="Bank Proof" />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
               <Form.Item name="agreementUrl" label="Signed Agreement">
-                <DocUpload folder="producer-agreements" label="Agreement" />
+                <ProducerDocumentUpload onUploadingChange={trackDocumentUpload} folder="producer-agreements" label="Agreement" />
               </Form.Item>
             </Col>
           </Row>

@@ -1,56 +1,24 @@
 import React, { useState } from "react";
 import { useNavigate } from "react-router";
 import {
-  Card, Form, Input, InputNumber, Select, Button, Row, Col, Space, Alert, Typography, message, Upload, Divider,
+  Card, Form, Input, InputNumber, Select, Button, Row, Col, Space, Alert, Typography, message, Divider,
 } from "antd";
-import { ArrowLeftOutlined, CheckCircleOutlined, CopyOutlined, UploadOutlined } from "@ant-design/icons";
-import { apiPost, apiUpload } from "../../providers/api";
-import { producerDocumentUrl } from "../../utils/externalUrl";
+import { ArrowLeftOutlined, CheckCircleOutlined, CopyOutlined } from "@ant-design/icons";
+import { apiPost } from "../../providers/api";
+import { ProducerDocumentUpload } from "../../components/ProducerDocumentUpload";
 
 const { Title, Text } = Typography;
-
-const uploadDoc = async (file: File, folder: string) => {
-  const res = await apiUpload(`/admin/producers/documents?folder=${encodeURIComponent(folder)}`, file);
-  return res?.url || res?.fileUrl || res?.publicUrl || res?.path || res?.key || "";
-};
-
-const DocUpload: React.FC<{ value?: string; onChange?: (v: string) => void; folder: string; label: string }> = ({ value, onChange, folder, label }) => {
-  const [uploading, setUploading] = useState(false);
-  const href = producerDocumentUrl(value);
-  return (
-    <Space direction="vertical" style={{ width: "100%" }} size={4}>
-      <Upload
-        showUploadList={false}
-        accept=".pdf,.jpg,.jpeg,.png,.webp"
-        customRequest={async ({ file, onSuccess, onError }) => {
-          try {
-            setUploading(true);
-            const url = await uploadDoc(file as File, folder);
-            onChange?.(url);
-            message.success(`${label} uploaded`);
-            onSuccess?.({ url } as any);
-          } catch (e: any) {
-            message.error(e?.message || `Failed to upload ${label}`);
-            onError?.(e);
-          } finally {
-            setUploading(false);
-          }
-        }}
-      >
-        <Button icon={<UploadOutlined />} loading={uploading}>Upload {label}</Button>
-      </Upload>
-      {href ? <a href={href} target="_blank" rel="noreferrer">View uploaded file</a> : <Text type="secondary" style={{ fontSize: 12 }}>No file uploaded</Text>}
-    </Space>
-  );
-};
 
 export const ProducerOnboardingPage: React.FC = () => {
   const navigate = useNavigate();
   const [form] = Form.useForm();
   const [saving, setSaving] = useState(false);
+  const [pendingUploads, setPendingUploads] = useState(0);
+  const trackDocumentUpload = (uploading: boolean) => setPendingUploads(count => count + (uploading ? 1 : -1));
   const [receipt, setReceipt] = useState<any>(null);
 
   const onFinish = async (values: any) => {
+    if (pendingUploads > 0) return;
     setSaving(true);
     try {
       const res = await apiPost<any>("/admin/producers/onboard", values);
@@ -176,22 +144,22 @@ export const ProducerOnboardingPage: React.FC = () => {
           <Row gutter={16}>
             <Col xs={24} md={12}>
               <Form.Item name="aadharDocUrl" label="Aadhaar Document Upload">
-                <DocUpload folder="producer-kyc/aadhaar" label="Aadhaar" />
+                <ProducerDocumentUpload onUploadingChange={trackDocumentUpload} folder="producer-kyc/aadhaar" label="Aadhaar" />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
               <Form.Item name="panDocUrl" label="PAN Document Upload">
-                <DocUpload folder="producer-kyc/pan" label="PAN" />
+                <ProducerDocumentUpload onUploadingChange={trackDocumentUpload} folder="producer-kyc/pan" label="PAN" />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
               <Form.Item name="bankDocUrl" label="Bank Proof Upload (Cheque / Passbook)">
-                <DocUpload folder="producer-kyc/bank" label="Bank Proof" />
+                <ProducerDocumentUpload onUploadingChange={trackDocumentUpload} folder="producer-kyc/bank" label="Bank Proof" />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
               <Form.Item name="agreementUrl" label="Agreement Upload">
-                <DocUpload folder="producer-agreements" label="Agreement" />
+                <ProducerDocumentUpload onUploadingChange={trackDocumentUpload} folder="producer-agreements" label="Agreement" />
               </Form.Item>
             </Col>
           </Row>
@@ -207,8 +175,8 @@ export const ProducerOnboardingPage: React.FC = () => {
           </Row>
 
           <Space>
-            <Button type="primary" htmlType="submit" loading={saving}>Onboard Producer</Button>
-            <Button onClick={() => { form.resetFields(); setReceipt(null); }}>Reset</Button>
+            <Button type="primary" htmlType="submit" loading={saving} disabled={pendingUploads > 0}>Onboard Producer</Button>
+            <Button disabled={pendingUploads > 0} onClick={() => { form.resetFields(); setReceipt(null); }}>Reset</Button>
           </Space>
         </Form>
       </Card>

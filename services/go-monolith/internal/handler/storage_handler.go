@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +23,7 @@ import (
 )
 
 const bunnyUploadTimeout = 25 * time.Second
+const maxStorageFileBytes = 32 << 20
 
 // StorageHandler handles file uploads to Bunny Storage (images) and Bunny Stream (videos).
 type StorageHandler struct {
@@ -101,7 +104,48 @@ func (h *StorageHandler) Upload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *StorageHandler) UploadProducerDocument(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && r.Header.Get("Content-Type") == "application/octet-stream" {
+		h.uploadProducerDocumentStream(w, r)
+		return
+	}
 	h.upload(w, r, true)
+}
+
+func (h *StorageHandler) uploadProducerDocumentStream(w http.ResponseWriter, r *http.Request) {
+	folder := strings.Trim(strings.TrimSpace(r.URL.Query().Get("folder")), "/")
+	if !validUploadFolder(folder) || !isProducerDocumentPath(folder) {
+		writeHandlerError(w, http.StatusBadRequest, errors.New("invalid document folder"))
+		return
+	}
+	if r.ContentLength > maxStorageFileBytes {
+		writeHandlerError(w, http.StatusRequestEntityTooLarge, errors.New("Document exceeds 32 MB."))
+		return
+	}
+	body := bufio.NewReader(http.MaxBytesReader(w, r.Body, maxStorageFileBytes))
+	sample, err := body.Peek(512)
+	if err != nil && !errors.Is(err, io.EOF) {
+		writeHandlerError(w, http.StatusBadRequest, errors.New("Could not read the document."))
+		return
+	}
+	contentType, name := safeUploadType("document", sample)
+	if contentType != "application/pdf" && !strings.HasPrefix(contentType, "image/") {
+		writeHandlerError(w, http.StatusUnsupportedMediaType, errors.New("Choose a PDF or a supported image."))
+		return
+	}
+	fileURL, size, err := h.saveProducerDocument(r.Context(), folder, rand.Text()+filepath.Ext(name), body)
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		writeHandlerError(w, http.StatusRequestEntityTooLarge, errors.New("Document exceeds 32 MB."))
+	case r.Context().Err() != nil:
+		return
+	case err != nil:
+		writeHandlerError(w, http.StatusInternalServerError, fmt.Errorf("producer document upload failed: %w", err))
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"url": fileURL, "size": size})
+	}
 }
 
 func (h *StorageHandler) upload(w http.ResponseWriter, r *http.Request, private bool) {
@@ -155,18 +199,17 @@ func (h *StorageHandler) upload(w http.ResponseWriter, r *http.Request, private 
 		return
 	}
 
-	const maxFileBytes = 32 << 20
-	if header.Size > maxFileBytes {
+	if header.Size > maxStorageFileBytes {
 		http.Error(w, "file is too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
+	data, err := io.ReadAll(io.LimitReader(file, maxStorageFileBytes+1))
 	if err != nil {
 		http.Error(w, "failed to read file", 500)
 		return
 	}
 
-	if len(data) > maxFileBytes {
+	if len(data) > maxStorageFileBytes {
 		http.Error(w, "file is too large", http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -183,7 +226,7 @@ func (h *StorageHandler) upload(w http.ResponseWriter, r *http.Request, private 
 			return
 		}
 		filename = rand.Text() + filepath.Ext(filename)
-		fileURL, err = h.saveProducerDocument(folder, filename, data)
+		fileURL, _, err = h.saveProducerDocument(r.Context(), folder, filename, bytes.NewReader(data))
 		if err != nil {
 			writeHandlerError(w, http.StatusInternalServerError, fmt.Errorf("producer document upload failed: %w", err))
 			return
@@ -486,15 +529,25 @@ func isProducerDocumentPath(filePath string) bool {
 	return false
 }
 
-func (h *StorageHandler) saveProducerDocument(folder, filename string, data []byte) (string, error) {
+func (h *StorageHandler) saveProducerDocument(ctx context.Context, folder, filename string, data io.Reader) (string, int64, error) {
 	dir := filepath.Join(h.producerDocsDir, folder)
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+		return "", 0, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, filename), data, 0600); err != nil {
-		return "", err
+	file, err := os.CreateTemp(dir, ".upload-*")
+	if err != nil {
+		return "", 0, err
 	}
-	return "/api/v1/admin/producers/documents/" + encodePathSegments(folder+"/"+filename), nil
+	defer os.Remove(file.Name())
+	size, copyErr := io.Copy(file, data)
+	closeErr := file.Close()
+	if err := errors.Join(copyErr, closeErr, ctx.Err()); err != nil {
+		return "", 0, err
+	}
+	if err := os.Rename(file.Name(), filepath.Join(dir, filename)); err != nil {
+		return "", 0, err
+	}
+	return "/api/v1/admin/producers/documents/" + encodePathSegments(folder+"/"+filename), size, nil
 }
 
 // ServeProducerDocument retrieves private documents and legacy documents through the admin route.

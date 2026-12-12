@@ -139,6 +139,7 @@ async function requestPortalResponse(
   path: string,
   options: RequestInit = {},
   allowRefresh = true,
+  transport: typeof fetch = fetch,
 ): Promise<Response> {
   const isForm = options.body instanceof FormData;
   const headers: Record<string, string> = {
@@ -148,12 +149,15 @@ async function requestPortalResponse(
 
   let res: Response;
   try {
-    res = await fetch(resolveUrl(path), { ...options, headers });
+    res = await transport(resolveUrl(path), { ...options, headers });
   } catch (err) {
     if (navigator.onLine !== false) {
       captureAdminException(err, { path, method: options.method || "GET" });
     }
     const rawNetMsg = err instanceof Error ? err.message : "Network error";
+    if (err instanceof Error && err.name === "TimeoutError") {
+      throw new Error("The document upload timed out. Please try again.");
+    }
     throw new Error(sanitizePortalError(rawNetMsg));
   }
   if (res.status === 401 && options.credentials !== "omit" && path !== "/auth/portal-login") {
@@ -162,7 +166,7 @@ async function requestPortalResponse(
       const refreshed = await refreshPortalSession().catch(() => {
         throw new Error("Unable to verify your session right now. Check your connection and try again.");
       });
-      if (refreshed) return requestPortalResponse(path, options, false);
+      if (refreshed) return requestPortalResponse(path, options, false, transport);
     }
     void clearPortalSession();
     const isProducerRoute =
@@ -195,7 +199,8 @@ async function requestPortalResponse(
         cloudflareRay,
       });
     }
-    if (isForm && path.includes("/storage/upload") && (res.status === 504 || res.status === 524)) {
+    const isUpload = (isForm && path.includes("/storage/upload")) || path.startsWith("/admin/producers/documents?");
+    if (isUpload && (res.status === 504 || res.status === 524)) {
       const reference = refId || cloudflareRay;
       const suffix = reference ? ` (Ref: ${reference})` : "";
       throw new PortalHttpError(`The storage upload timed out. Please try again.${suffix}`, res.status);
@@ -238,6 +243,40 @@ export async function apiUpload(path: string, file: File, fieldName = "file"): P
   const fd = new FormData();
   fd.append(fieldName, file);
   return apiRequest(path, { method: "POST", body: fd });
+}
+
+export async function apiUploadProducerDocument(file: File, folder: string, onProgress: (percent: number) => void): Promise<string> {
+  if (file.size > 32 * 1024 * 1024) throw new Error("Document exceeds 32 MB.");
+  const path = `/admin/producers/documents?folder=${encodeURIComponent(folder)}`;
+  const res = await requestPortalResponse(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: file,
+  }, true, (input, options) => new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", String(input));
+    xhr.timeout = 110_000;
+    new Headers(options?.headers).forEach((value, key) => xhr.setRequestHeader(key, value));
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(Math.floor(event.loaded * 100 / event.total));
+    };
+    xhr.onload = () => {
+      const headers = new Headers();
+      for (const line of xhr.getAllResponseHeaders().trim().split(/[\r\n]+/)) {
+        const colon = line.indexOf(":");
+        if (colon > 0) headers.append(line.slice(0, colon), line.slice(colon + 1).trim());
+      }
+      resolve(new Response(xhr.responseText || null, { status: xhr.status, headers }));
+    };
+    xhr.onerror = () => reject(new Error("Network error"));
+    xhr.onabort = () => reject(new DOMException("Document upload cancelled", "AbortError"));
+    xhr.ontimeout = () => reject(new DOMException("Document upload timed out", "TimeoutError"));
+    onProgress(0);
+    xhr.send(file);
+  }));
+  const data = await readPortalJson(res);
+  if (typeof data?.url !== "string" || !data.url) throw new Error("The server did not return a document link.");
+  return data.url;
 }
 
 export function extractArray<T = any>(data: any): T[] {
