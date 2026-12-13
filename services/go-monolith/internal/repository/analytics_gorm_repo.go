@@ -392,7 +392,7 @@ func (r *analyticsGormRepo) SumTVODMonthlyRevenue(ctx context.Context) float64 {
 		SELECT COALESCE(SUM(COALESCE(cp.amount_paid, cp.price, 0)), 0)
 		FROM content_purchases cp
 		WHERE UPPER(COALESCE(cp.status,'ACTIVE')) IN ('ACTIVE','COMPLETED','PAID','SUCCESS')
-		  AND COALESCE(cp.purchased_at, cp.created_at) >= NOW() - INTERVAL '30 days'
+		  AND cp.purchased_at >= NOW() - INTERVAL '30 days'
 	`).Scan(&tvodRev)
 	return tvodRev
 }

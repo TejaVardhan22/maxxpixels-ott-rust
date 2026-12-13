@@ -76,6 +76,10 @@ interface DashboardContentRow extends DashboardTopView {
   totalRevenue?: number;
 }
 
+interface RevenueAttribution {
+  monthly?: { svod?: number; tvod?: number; ads?: number; total?: number };
+}
+
 interface DashboardLive {
   metrics: {
     totalViews: number;
@@ -141,7 +145,7 @@ const DashboardPage: React.FC = () => {
   // Depth intelligence
   const [arpu, setArpu] = useState(0);
   const [arppu, setArppu] = useState(0);
-  const [revenueAttribution, setRevenueAttribution] = useState<any>({});
+  const [revenueAttribution, setRevenueAttribution] = useState<RevenueAttribution>({});
   const [subscriptionMetrics, setSubscriptionMetrics] = useState<any>({});
   const [paymentMetrics, setPaymentMetrics] = useState<any>({});
   const [engagementMetrics, setEngagementMetrics] = useState<any>({});
@@ -294,7 +298,10 @@ const DashboardPage: React.FC = () => {
   };
 
   const fmtCurrency = (v: number) =>
-    `₹${Number(v || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    `₹${Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const monthlyRevenue = revenueAttribution.monthly;
+  const tvodRevenue = monthlyRevenue?.tvod == null ? "—" : fmtCurrency(monthlyRevenue.tvod);
+  const avodRevenue = monthlyRevenue?.ads == null ? "—" : fmtCurrency(monthlyRevenue.ads);
 
   const currentTrends = trendsMap[timeframe] || [];
   const contentRows: DashboardContentRow[] = live?.metrics.topViews?.map(({ id, title, contentType, totalViews, rating }) => {
@@ -376,34 +383,48 @@ const DashboardPage: React.FC = () => {
           title={liveError ? "Live metrics are unavailable. Displayed values may be stale." : "Historical reports could not be refreshed."} />
       )}
 
-      {/* 2. 7 EXECUTIVE KPI CARDS */}
+      {/* Executive KPIs */}
       <Row gutter={[14, 14]} style={{ marginBottom: 20 }}>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={24} sm={12} lg={8}>
           <Card size="small">
             <Space style={{ marginBottom: 4 }}><UserOutlined style={{ color: "#00d2ff" }} /><Text type="secondary">Total Registered Users</Text></Space>
             <div style={{ fontSize: 24, fontWeight: 800 }}>{Number(metrics.totalUsers).toLocaleString()}</div>
             <Text style={{ fontSize: 12, color: "#52c41a" }}>{metrics.dailyActiveUsers} active in the last 24h</Text>
           </Card>
         </Col>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={24} sm={12} lg={8}>
           <Card size="small">
             <Space style={{ marginBottom: 4 }}><CreditCardOutlined style={{ color: "#c725a3" }} /><Text type="secondary">Active Subscribers</Text></Space>
             <div style={{ fontSize: 24, fontWeight: 800 }}>{Number(metrics.activeSubscribers).toLocaleString()}</div>
             <Text style={{ fontSize: 12, color: "#52c41a" }}>{conversionPct}% of registered users</Text>
           </Card>
         </Col>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={24} sm={12} lg={8}>
+          <Card size="small">
+            <Space style={{ marginBottom: 4 }}><WifiOutlined style={{ color: "#00d2ff" }} /><Text type="secondary">Daily Active Users (DAU)</Text></Space>
+            <div style={{ fontSize: 24, fontWeight: 800 }}>{Number(metrics.dailyActiveUsers).toLocaleString()}</div>
+            <Text style={{ fontSize: 12, color: "#52c41a" }}>{metrics.concurrentStreams} Active Live Streams</Text>
+          </Card>
+        </Col>
+        <Col xs={24} sm={12} lg={8}>
           <Card size="small">
             <Space style={{ marginBottom: 4 }}><BankOutlined style={{ color: "#ffab00" }} /><Text type="secondary">Net Payments (30d)</Text></Space>
             <div style={{ fontSize: 24, fontWeight: 800 }}>{fmtCurrency(metrics.monthlyRevenue)}</div>
             <Text style={{ fontSize: 12, color: "#52c41a" }}>ARPU ₹{arpu.toFixed(2)}</Text>
           </Card>
         </Col>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={24} sm={12} lg={8}>
           <Card size="small">
-            <Space style={{ marginBottom: 4 }}><WifiOutlined style={{ color: "#00d2ff" }} /><Text type="secondary">Daily Active Users (DAU)</Text></Space>
-            <div style={{ fontSize: 24, fontWeight: 800 }}>{Number(metrics.dailyActiveUsers).toLocaleString()}</div>
-            <Text style={{ fontSize: 12, color: "#52c41a" }}>{metrics.concurrentStreams} Active Live Streams</Text>
+            <Space style={{ marginBottom: 4 }}><CreditCardOutlined style={{ color: "#a855f7" }} /><Text type="secondary">TVOD Revenue (30d)</Text></Space>
+            <div style={{ fontSize: 24, fontWeight: 800 }}>{tvodRevenue}</div>
+            <Text type="secondary" style={{ fontSize: 12 }}>Paid rentals</Text>
+          </Card>
+        </Col>
+        <Col xs={24} sm={12} lg={8}>
+          <Card size="small">
+            <Space style={{ marginBottom: 4 }}><BarChartOutlined style={{ color: "#52c41a" }} /><Text type="secondary">AVOD Revenue (30d)</Text></Space>
+            <div style={{ fontSize: 24, fontWeight: 800 }}>{avodRevenue}</div>
+            <Text type="secondary" style={{ fontSize: 12 }}>Recorded ad revenue</Text>
           </Card>
         </Col>
         <Col xs={24} sm={12} lg={8}>
@@ -618,12 +639,12 @@ const DashboardPage: React.FC = () => {
 
             <Row gutter={[12, 12]}>
               <Col xs={24} md={12}>
-                <Card size="small" title="Revenue Attribution (Monthly)">
-                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}><span>SVOD</span><strong>{fmtCurrency(revenueAttribution?.monthly?.svod)}</strong></div>
-                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}><span>TVOD</span><strong>{fmtCurrency(revenueAttribution?.monthly?.tvod)}</strong></div>
-                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}><span>Ads</span><strong>{fmtCurrency(revenueAttribution?.monthly?.ads)}</strong></div>
+                <Card size="small" title="Revenue Attribution (30d)">
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}><span>SVOD</span><strong>{fmtCurrency(monthlyRevenue?.svod ?? 0)}</strong></div>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}><span>TVOD Rentals</span><strong>{tvodRevenue}</strong></div>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}><span>AVOD Ads</span><strong>{avodRevenue}</strong></div>
                   <div style={{ display: "flex", justifyContent: "space-between", borderTop: "1px solid #202030", paddingTop: 6, color: "#52c41a" }}>
-                    <span>Total Attributed</span><strong>{fmtCurrency(revenueAttribution?.monthly?.total)}</strong>
+                    <span>Total Attributed</span><strong>{fmtCurrency(monthlyRevenue?.total ?? 0)}</strong>
                   </div>
                 </Card>
               </Col>
