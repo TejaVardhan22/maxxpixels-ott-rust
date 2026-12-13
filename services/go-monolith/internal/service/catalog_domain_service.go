@@ -15,6 +15,7 @@ import (
 	"github.com/maxxpixels/go-monolith/internal/notification"
 	"github.com/maxxpixels/go-monolith/internal/repository"
 	"github.com/maxxpixels/go-monolith/pkg/async"
+	"gorm.io/gorm"
 )
 
 var (
@@ -165,10 +166,10 @@ func (s *CatalogDomainService) listMovies(ctx context.Context, page, size int, f
 
 func (s *CatalogDomainService) GetAdminMovie(ctx context.Context, id int64) (map[string]interface{}, error) {
 	row, err := s.repo.GetAdminMovie(ctx, id, os.Getenv("BUNNY_STREAM_CDN_HOSTNAME"))
-	if err != nil {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, NotFoundErr("not found")
 	}
-	return row, nil
+	return row, err
 }
 
 func (s *CatalogDomainService) resolveProducerOnContent(ctx context.Context, body map[string]interface{}) {

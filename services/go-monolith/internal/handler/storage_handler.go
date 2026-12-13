@@ -103,6 +103,39 @@ func (h *StorageHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	h.upload(w, r, false)
 }
 
+func (h *StorageHandler) DirectVideoUploadToken(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeHandlerError(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	title := strings.TrimSpace(r.URL.Query().Get("title"))
+	if title == "" || len(title) > 512 {
+		writeHandlerError(w, http.StatusBadRequest, errors.New("Enter a video title of up to 512 bytes."))
+		return
+	}
+	if h.bunnyStream == nil || h.bunnyStream.APIKey == "" || h.bunnyStream.LibraryID == "" {
+		writeHandlerError(w, http.StatusServiceUnavailable, errors.New("bunny stream is not configured"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	video, err := h.bunnyStream.CreateVideo(ctx, title)
+	if err != nil {
+		writeHandlerError(w, http.StatusBadGateway, fmt.Errorf("create direct video upload: %w", err))
+		return
+	}
+	expire := time.Now().Add(2 * time.Hour).Unix()
+	metadata := h.bunnyStream.BuildMetadata(video.GUID, title)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"videoId": video.GUID, "libraryId": metadata.LibraryID, "hlsUrl": metadata.HLSURL,
+		"authorizationExpire": expire, "authorizationSignature": h.bunnyStream.UploadSignature(video.GUID, expire),
+	})
+}
+
 func (h *StorageHandler) UploadProducerDocument(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost && r.Header.Get("Content-Type") == "application/octet-stream" {
 		h.uploadProducerDocumentStream(w, r)

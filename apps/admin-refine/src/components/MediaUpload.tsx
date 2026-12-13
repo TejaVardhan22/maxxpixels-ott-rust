@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { openGoogleDriveSignIn } from "../providers/googleDrive";
-import { Button, Input, Space, Modal, Segmented, List, Tag, message, Spin, Image } from "antd";
+import { Button, Input, Space, Modal, Segmented, List, Tag, message, Spin, Image, Progress } from "antd";
 import { UploadOutlined, CloudOutlined, LinkOutlined, SearchOutlined } from "@ant-design/icons";
 import { apiUpload, authHeaders } from "../providers/api";
+import { uploadVideo } from "../providers/videoUpload";
 
 interface MediaUploadProps {
   value?: string;
@@ -11,6 +12,7 @@ interface MediaUploadProps {
   folder?: string;
   placeholder?: string;
   accept?: string;
+  onUploadingChange?: (uploading: boolean) => void;
 }
 
 export const MediaUpload: React.FC<MediaUploadProps> = ({
@@ -20,8 +22,12 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
   folder = "posters",
   placeholder = "Paste URL or upload / import from Google Drive",
   accept,
+  onUploadingChange,
 }) => {
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const uploadController = useRef<AbortController | null>(null);
+  useEffect(() => () => uploadController.current?.abort(), []);
   const [driveOpen, setDriveOpen] = useState(false);
   const [driveConnected, setDriveConnected] = useState(false);
   const [driveFiles, setDriveFiles] = useState<any[]>([]);
@@ -61,10 +67,20 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
   };
 
   const handleDirectUpload = async (file: File) => {
+    if (uploadController.current) return;
+    const controller = new AbortController();
+    uploadController.current = controller;
     setUploading(true);
+    onUploadingChange?.(true);
     try {
-      const endpoint = type === "video" ? "/storage/upload-video" : `/storage/upload?folder=${folder}`;
-      const data = await apiUpload(endpoint, file);
+      if (type === "video") {
+        setUploadProgress(0);
+        const video = await uploadVideo(file, setUploadProgress, controller.signal);
+        onChange?.(video.hlsUrl);
+        message.success("Video uploaded. Bunny Stream is encoding it for playback.");
+        return;
+      }
+      const data = await apiUpload(`/storage/upload?folder=${encodeURIComponent(folder)}`, file);
       const url = data?.url || data?.hlsUrl || data?.streamUrl || data?.path || "";
       if (url) {
         onChange?.(url);
@@ -73,9 +89,12 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
         message.warning("Upload succeeded but no URL returned");
       }
     } catch (e: any) {
-      message.error(e?.message || "Upload failed");
+      if (!controller.signal.aborted) message.error(e?.message || "Upload failed");
     } finally {
+      uploadController.current = null;
       setUploading(false);
+      setUploadProgress(null);
+      onUploadingChange?.(false);
     }
   };
 
@@ -163,10 +182,17 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
         }}>
           Upload
         </Button>
-        <Button icon={<CloudOutlined />} onClick={() => setDriveOpen(true)}>
+        <Button icon={<CloudOutlined />} disabled={uploading} onClick={() => setDriveOpen(true)}>
           Drive
         </Button>
       </Space.Compact>
+
+      {uploadProgress !== null && (
+        <Space style={{ width: "100%" }}>
+          <Progress percent={uploadProgress} status="active" size="small" style={{ width: 220 }} />
+          <Button size="small" onClick={() => uploadController.current?.abort()}>Cancel upload</Button>
+        </Space>
+      )}
 
       {type === "image" && value && (
         <Image src={value} height={80} style={{ borderRadius: 6, objectFit: "cover" }} fallback="" />

@@ -1,9 +1,12 @@
 package controller
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/internal/service"
@@ -256,7 +259,13 @@ func (c *CatalogController) AdminMoviesItem(w http.ResponseWriter, r *http.Reque
 
 	switch r.Method {
 	case http.MethodGet:
-		out, svcErr := c.svc.GetAdminMovie(r.Context(), id)
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		defer cancel()
+		out, svcErr := c.svc.GetAdminMovie(ctx, id)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			WriteServiceError(w, service.NewServiceError(http.StatusGatewayTimeout, "load content details: database request timed out"))
+			return
+		}
 		if svcErr != nil {
 			WriteServiceError(w, svcErr)
 			return

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import {
   Table,
@@ -30,7 +30,7 @@ import {
   ClearOutlined,
   FilterOutlined,
 } from "@ant-design/icons";
-import { apiGet, apiDelete, extractArray } from "../../providers/api";
+import { apiGet, apiDelete, extractArray, getAdminContentDetails } from "../../providers/api";
 
 function formatTypeLabel(slug: string): string {
   if (!slug || slug === "ALL") return "All Catalog";
@@ -78,19 +78,29 @@ export const MoviesPage: React.FC = () => {
   const [viewOpen, setViewOpen] = useState(false);
   const [viewLoading, setViewLoading] = useState(false);
   const [viewItem, setViewItem] = useState<any>(null);
+  const viewRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => viewRequest.current?.abort(), []);
 
   const openView = async (rec: any) => {
+    viewRequest.current?.abort();
+    const controller = new AbortController();
+    viewRequest.current = controller;
     setViewOpen(true);
     setViewItem(rec);
     setViewLoading(true);
     try {
-      const detail = await apiGet<any>(`/admin/movies/${rec.id}`);
-      setViewItem({ ...rec, ...(detail || {}) });
+      const detail = await getAdminContentDetails(rec.id, controller.signal);
+      if (!controller.signal.aborted) setViewItem({ ...rec, ...(detail || {}) });
     } catch (e: any) {
-      message.error(e?.message || "Failed to load full content details");
+      if (!controller.signal.aborted) message.error(e?.message || "Failed to load full content details");
     } finally {
-      setViewLoading(false);
+      if (!controller.signal.aborted) setViewLoading(false);
     }
+  };
+
+  const closeView = () => {
+    viewRequest.current?.abort();
+    setViewOpen(false);
   };
 
   useEffect(() => {
@@ -389,7 +399,7 @@ export const MoviesPage: React.FC = () => {
       <Drawer
         title={viewItem?.title || "Content Details"}
         open={viewOpen}
-        onClose={() => setViewOpen(false)}
+        onClose={closeView}
         width={640}
         extra={
           viewItem?.id ? (
@@ -397,7 +407,7 @@ export const MoviesPage: React.FC = () => {
               type="primary"
               icon={<EditOutlined />}
               onClick={() => {
-                setViewOpen(false);
+                closeView();
                 navigate(`/admin/movies/${viewItem.id}/edit`);
               }}
             >

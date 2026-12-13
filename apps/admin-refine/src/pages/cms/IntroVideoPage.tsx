@@ -30,6 +30,8 @@ export const IntroVideoPage: React.FC = () => {
   const [items, setItems] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
+  const [videoUploading, setVideoUploading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<any>(null);
   const [form] = Form.useForm();
 
@@ -61,6 +63,8 @@ export const IntroVideoPage: React.FC = () => {
   };
 
   const saveItem = async () => {
+    if (videoUploading || saving) return;
+    setSaving(true);
     try {
       const values = await form.validateFields();
       if (editing?.id) {
@@ -75,6 +79,8 @@ export const IntroVideoPage: React.FC = () => {
     } catch (e: any) {
       if (e?.errorFields) return;
       message.error(e.message || "Failed to save intro video");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -172,7 +178,10 @@ export const IntroVideoPage: React.FC = () => {
         title={editing ? "Edit Intro Video" : "Add Intro Video"}
         open={modalOpen}
         onOk={saveItem}
-        onCancel={() => setModalOpen(false)}
+        onCancel={() => { if (!videoUploading && !saving) setModalOpen(false); }}
+        okButtonProps={{ disabled: videoUploading }}
+        cancelButtonProps={{ disabled: videoUploading || saving }}
+        confirmLoading={saving}
         width={640}
       >
         <Form form={form} layout="vertical">
@@ -186,7 +195,7 @@ export const IntroVideoPage: React.FC = () => {
             <Input.TextArea rows={2} />
           </Form.Item>
           <Form.Item name="videoUrl" label="Intro Video" rules={[{ required: true }]}>
-            <MediaUpload type="video" folder="intro-video" />
+            <MediaUpload type="video" folder="intro-video" onUploadingChange={setVideoUploading} />
           </Form.Item>
           <Form.Item name="posterUrl" label="Poster Image">
             <MediaUpload type="image" folder="intro-video" />

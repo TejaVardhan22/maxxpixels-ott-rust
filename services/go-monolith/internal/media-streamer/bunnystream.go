@@ -152,9 +152,8 @@ func (c *BunnyStreamClient) UploadResumableStream(
 		return c.UploadStream(ctx, videoID, reader, contentLength)
 	}
 
-	expire := time.Now().Unix() + 86400
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s%s%d%s", c.LibraryID, c.APIKey, expire, videoID)))
-	signature := hex.EncodeToString(sum[:])
+	expire := time.Now().Add(24 * time.Hour).Unix()
+	signature := c.UploadSignature(videoID, expire)
 
 	tusEndpoint := "https://video.bunnycdn.com/tusupload"
 	createReq, err := http.NewRequestWithContext(ctx, "POST", tusEndpoint, nil)
@@ -169,7 +168,8 @@ func (c *BunnyStreamClient) UploadResumableStream(
 	createReq.Header.Set("LibraryId", c.LibraryID)
 	createReq.Header.Set(
 		"Upload-Metadata",
-		fmt.Sprintf("filename %s,filetype %s",
+		fmt.Sprintf("title %s,filename %s,filetype %s",
+			base64.StdEncoding.EncodeToString([]byte(title)),
 			base64.StdEncoding.EncodeToString([]byte(title+".mp4")),
 			base64.StdEncoding.EncodeToString([]byte("video/mp4")),
 		),
@@ -283,6 +283,12 @@ func (c *BunnyStreamClient) UploadResumableStream(
 	}
 
 	return nil
+}
+
+// UploadSignature scopes a Bunny TUS upload credential to a single video and expiration.
+func (c *BunnyStreamClient) UploadSignature(videoID string, expires int64) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s%s%d%s", c.LibraryID, c.APIKey, expires, videoID)))
+	return hex.EncodeToString(sum[:])
 }
 
 // BuildMetadata formats complete playback and preview URLs for client applications.

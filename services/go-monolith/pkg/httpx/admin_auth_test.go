@@ -52,6 +52,8 @@ func TestAdminRouteAccess(t *testing.T) {
 		{"/api/v1/system-settings", "", "", http.StatusUnauthorized},
 		{"/api/v1/analytics/overview", "", "", http.StatusUnauthorized},
 		{"/api/v1/storage/upload", "", "", http.StatusUnauthorized},
+		{"/api/v1/storage/direct-upload-token", "", "", http.StatusUnauthorized},
+		{"/api/v1/storage/direct-upload-token", "ROLE_CONTENT_MANAGER", "access", http.StatusOK},
 		{"/api/gdrive/files", "ROLE_CONTENT_MANAGER", "access", http.StatusOK},
 		{"/api/jobs", "ROLE_SUPER_ADMIN", "refresh", http.StatusUnauthorized},
 		{"/api/v1/investor/dashboard", "ROLE_INVESTOR", "access", http.StatusOK},

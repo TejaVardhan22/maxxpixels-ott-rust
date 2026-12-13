@@ -3,6 +3,10 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -10,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	mediastreamer "github.com/maxxpixels/go-monolith/internal/media-streamer"
 )
 
 func TestResolveBunnyStorageEndpoint(t *testing.T) {
@@ -33,6 +39,45 @@ type storageTestTransport func(*http.Request) (*http.Response, error)
 
 func (f storageTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestDirectVideoUploadToken(t *testing.T) {
+	const apiKey = "test-bunny-key"
+	h := &StorageHandler{bunnyStream: &mediastreamer.BunnyStreamClient{
+		LibraryID:   "123",
+		APIKey:      apiKey,
+		CDNHostname: "stream.example.test",
+		HTTPClient: &http.Client{Transport: storageTestTransport(func(req *http.Request) (*http.Response, error) {
+			if req.Method != http.MethodPost || req.URL.Host != "video.bunnycdn.com" || req.URL.Path != "/library/123/videos" ||
+				req.Header.Get("AccessKey") != apiKey {
+				t.Fatalf("unexpected Bunny create video request: %s %s", req.Method, req.URL)
+			}
+			if _, ok := req.Context().Deadline(); !ok {
+				t.Fatal("video creation request is missing a deadline")
+			}
+			return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader(`{"guid":"fixture-guid"}`))}, nil
+		})},
+	}}
+	rec := httptest.NewRecorder()
+	h.DirectVideoUploadToken(rec, httptest.NewRequest(http.MethodPost, "/api/v1/storage/direct-upload-token?title=Intro", nil))
+	if rec.Code != http.StatusCreated || rec.Header().Get("Cache-Control") != "private, no-store" ||
+		strings.Contains(rec.Body.String(), apiKey) {
+		t.Fatalf("unexpected direct upload token response: %d %s", rec.Code, rec.Body)
+	}
+	var ticket struct {
+		VideoID, LibraryID, HLSURL, AuthorizationSignature string
+		AuthorizationExpire                                int64
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ticket); err != nil {
+		t.Fatal(err)
+	}
+	sig := sha256.Sum256([]byte(fmt.Sprintf("123%s%dfixture-guid", apiKey, ticket.AuthorizationExpire)))
+	if ticket.VideoID != "fixture-guid" || ticket.LibraryID != "123" ||
+		ticket.HLSURL != "https://stream.example.test/fixture-guid/playlist.m3u8" ||
+		ticket.AuthorizationExpire <= time.Now().Unix() ||
+		ticket.AuthorizationSignature != hex.EncodeToString(sig[:]) {
+		t.Fatal("direct upload credentials were not scoped to the expected video")
+	}
 }
 
 func TestStorageImageUpload(t *testing.T) {

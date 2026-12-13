@@ -19,7 +19,7 @@ func registerMediaRoutes(r *http.ServeMux, c *wire.Container) {
 		r.HandleFunc(pfx+"/upload", sth.Upload)
 		r.HandleFunc(pfx+"/upload-video", sth.Upload)
 		r.HandleFunc(pfx+"/upload-async", sth.Upload)
-		r.HandleFunc(pfx+"/direct-upload-token", sth.Upload)
+		r.HandleFunc(pfx+"/direct-upload-token", sth.DirectVideoUploadToken)
 	}
 	for _, pfx := range []string{"/api/v1/bunny/{path...}", "/api/bunny/{path...}", "/bunny/{path...}"} {
 		r.HandleFunc(pfx, sth.ServeBunnyFile)

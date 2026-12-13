@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { openGoogleDriveSignIn } from "../../providers/googleDrive";
 import { useNavigate, useParams } from "react-router";
 import {
+  Alert,
   Card,
   Form,
   Input,
@@ -35,7 +36,7 @@ import {
   CheckCircleOutlined,
   UserAddOutlined,
 } from "@ant-design/icons";
-import { apiGet, apiPost, apiPut, apiUpload, authHeaders, extractArray } from "../../providers/api";
+import { apiGet, apiPost, apiPut, apiRequest, apiUpload, authHeaders, extractArray, getAdminContentDetails } from "../../providers/api";
 import { MediaUpload } from "../../components/MediaUpload";
 import { CalendarDatePicker, CalendarDateTimePicker, TimerPicker } from "../../components/DateTimePickers";
 
@@ -107,7 +108,11 @@ export const MovieFormPage: React.FC = () => {
   const navigate = useNavigate();
   const [form] = Form.useForm();
 
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(isEdit);
+  const [loadedId, setLoadedId] = useState<string>();
+  const [loadError, setLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const editPending = isEdit && loadedId !== id;
   const [saving, setSaving] = useState(false);
   const [activeStep, setActiveStep] = useState(1);
 
@@ -158,45 +163,47 @@ export const MovieFormPage: React.FC = () => {
   const watchedRentPrice = Form.useWatch("rentPrice", form);
   const watchedValidity = Form.useWatch("validityHours", form);
 
-  const loadMasterData = async () => {
-    try {
-      const [ctRes, catRes, genRes, langRes, castRes, prodRes] = await Promise.all([
-        apiGet("/admin/content-types").catch(() => []),
-        apiGet("/admin/categories").catch(() => []),
-        apiGet("/admin/genres").catch(() => []),
-        apiGet("/admin/languages").catch(() => []),
-        apiGet("/admin/cast").catch(() => []),
-        apiGet("/admin/producers").catch(() => []),
-      ]);
-      const cts = extractArray(ctRes);
-      setMainTypes(
-        cts
-          .map((c: any) => {
-            const label = c.title || c.name || c.slug || "";
-            const value = String(c.slug || c.code || c.title || c.name || "")
-              .trim()
-              .toUpperCase()
-              .replace(/[\s-]+/g, "_");
-            return { value, label };
-          })
-          .filter((c: any) => c.value && c.label)
-      );
-      setCategories(extractArray(catRes).map((c: any) => c.name || c).filter(Boolean));
-      setGenres(extractArray(genRes).map((g: any) => g.name || g).filter(Boolean));
-      const langs = extractArray(langRes).map((l: any) => l.name || l).filter(Boolean);
-      if (langs.length) setLanguages(langs);
-      setCastList(extractArray(castRes));
-      setProducers(extractArray(prodRes).map((p: any) => p.studioName || p.companyName || p.name).filter(Boolean));
-    } catch {
-      // ignore
-    }
+  const loadMasterData = async (signal?: AbortSignal) => {
+    const timeout = AbortSignal.timeout(12_000);
+    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const fetchOptions = (path: string) => apiRequest(path, { signal: requestSignal }).then(extractArray).catch(() => undefined);
+    await Promise.all([
+      fetchOptions("/admin/content-types").then((rows) => {
+        if (!rows || signal?.aborted) return;
+        const options = rows.map((c: any) => {
+          const label = c.title || c.name || c.slug || "";
+          const value = String(c.slug || c.code || c.title || c.name || "").trim().toUpperCase().replace(/[\s-]+/g, "_");
+          return { value, label };
+        }).filter((option) => option.value && option.label);
+        const selected = form.getFieldValue("contentType");
+        setMainTypes(selected && !options.some(({ value }) => value === selected) ? [...options, { value: selected, label: selected }] : options);
+      }),
+      fetchOptions("/admin/categories").then((rows) => {
+        if (rows && !signal?.aborted) setCategories(ensureInList(rows.map((c: any) => c.name || c).filter(Boolean), ...(form.getFieldValue("category") ?? [])));
+      }),
+      fetchOptions("/admin/genres").then((rows) => {
+        if (rows && !signal?.aborted) setGenres(ensureInList(rows.map((g: any) => g.name || g).filter(Boolean), ...(form.getFieldValue("genres") ?? [])));
+      }),
+      fetchOptions("/admin/languages").then((rows) => {
+        if (rows?.length && !signal?.aborted) setLanguages(ensureInList(rows.map((l: any) => l.name || l).filter(Boolean), form.getFieldValue("originalLanguage")));
+      }),
+      fetchOptions("/admin/cast").then((rows) => {
+        if (!rows || signal?.aborted) return;
+        const selected: string[] = form.getFieldValue("cast") ?? [];
+        setCastList([...rows, ...selected.filter((name) => !rows.some((actor: any) => (actor.name || actor) === name)).map((name) => ({ name }))]);
+      }),
+      fetchOptions("/admin/producers").then((rows) => {
+        if (rows && !signal?.aborted) setProducers(ensureInList(rows.map((p: any) => p.studioName || p.companyName || p.name).filter(Boolean), ...(form.getFieldValue("producer") ?? [])));
+      }),
+    ]);
   };
 
-  const loadMovie = async () => {
-    if (!id) return;
+  const loadMovie = async (movieId: string, signal: AbortSignal) => {
     setLoading(true);
+    setLoadError("");
     try {
-      const raw = await apiGet<any>(`/admin/movies/${id}`);
+      const raw = await getAdminContentDetails(movieId, signal);
+      if (signal.aborted) return;
       // apiGet already unwraps one 'data' level from the API response.
       // The Go handler returns { success: true, data: { movie fields } }.
       // After unwrap, rec is the flat movie object with all fields.
@@ -205,8 +212,7 @@ export const MovieFormPage: React.FC = () => {
         : raw;
 
       if (!rec || (!rec.id && !rec.title)) {
-        message.error("Movie data not found");
-        return;
+        throw new Error("Content details were not found.");
       }
 
       // Helper to extract a field from multiple possible locations
@@ -230,12 +236,12 @@ export const MovieFormPage: React.FC = () => {
         "contentType", "type", "mainType", "main_type",
         "content_type", "contentType"
       );
-      const normContentType = String(rawContentType)
+      const normContentType = String(rawContentType ?? "")
         .trim()
         .toUpperCase()
         .replace(/[\s-]+/g, "_");
-      if (normContentType && !mainTypes.some((t) => t.value === normContentType)) {
-        setMainTypes((prev) => [...prev, { label: normContentType, value: normContentType }]);
+      if (normContentType) {
+        setMainTypes((prev) => prev.some((t) => t.value === normContentType) ? prev : [...prev, { label: normContentType, value: normContentType }]);
       }
 
       // Normalize categories - handle both array and single value, and objects
@@ -294,9 +300,7 @@ export const MovieFormPage: React.FC = () => {
           "language_code", "lang"
         ) || "Telugu"
       );
-      if (!languages.find((l) => l.toLowerCase() === mappedLang.toLowerCase()) && mappedLang) {
-        setLanguages((prev) => [...prev, mappedLang]);
-      }
+      setLanguages((prev) => ensureInList(prev, mappedLang));
 
       const secs = Number(getField("durationSeconds", "duration_seconds") || 0)
         || Number(getField("durationMinutes", "duration_minutes") || 0) * 60;
@@ -441,37 +445,44 @@ export const MovieFormPage: React.FC = () => {
         });
       }
 
-    } catch (e: any) {
-      message.error(e.message || "Failed to load movie");
+      setLoadedId(movieId);
+    } catch (error) {
+      if (!signal.aborted) setLoadError(error instanceof Error ? error.message : "Failed to load content details.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
-    // Load master data FIRST, then load movie data so dropdowns are populated
-    // before form values are set (fixes blank category/genre/producer on edit)
-    (async () => {
-      await loadMasterData();
-      if (isEdit) {
-        await loadMovie();
-      } else {
-        form.setFieldsValue({
-          originalLanguage: "Telugu",
-          maturityRating: "UA_13+",
-          trailerType: "Server Video",
-          monetization: "SVOD",
-          rentPrice: 99,
-          validityHours: 48,
-          drmSystem: "NONE",
-          geoRestrictions: ["GLOBAL"],
-          status: "PUBLISHED",
-          subtitles: [{ languageName: "English", fileUrl: "" }],
-          audioTracks: [],
-        });
-      }
-    })();
-  }, [id]);
+    const controller = new AbortController();
+    form.resetFields();
+    if (id) {
+      void loadMovie(id, controller.signal);
+    } else {
+      setLoading(false);
+      setLoadError("");
+      form.setFieldsValue({
+        originalLanguage: "Telugu",
+        maturityRating: "UA_13+",
+        trailerType: "Server Video",
+        monetization: "SVOD",
+        rentPrice: 99,
+        validityHours: 48,
+        drmSystem: "NONE",
+        geoRestrictions: ["GLOBAL"],
+        status: "PUBLISHED",
+        subtitles: [{ languageName: "English", fileUrl: "" }],
+        audioTracks: [],
+      });
+    }
+    return () => controller.abort();
+  }, [id, loadAttempt]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadMasterData(controller.signal);
+    return () => controller.abort();
+  }, []);
 
   const scrollToSection = (secId: string, step: number) => {
     setActiveStep(step);
@@ -644,6 +655,7 @@ export const MovieFormPage: React.FC = () => {
   };
 
   const submitWithStatus = async (status: "DRAFT" | "SCHEDULED" | "PUBLISHED") => {
+    if (loading || editPending || saving) return;
     form.setFieldValue("status", status);
     try {
       const values = await form.validateFields();
@@ -755,10 +767,10 @@ export const MovieFormPage: React.FC = () => {
             <Button size="small" icon={<ArrowLeftOutlined />} onClick={() => navigate("/admin/movies")}>
               Catalog
             </Button>
-            <Button size="small" icon={<FileTextOutlined />} loading={saving} onClick={() => submitWithStatus("DRAFT")}>
+            <Button size="small" icon={<FileTextOutlined />} loading={saving} disabled={loading || editPending} onClick={() => submitWithStatus("DRAFT")}>
               Save Draft
             </Button>
-            <Button size="small" icon={<ClockCircleOutlined />} loading={saving} onClick={() => submitWithStatus("SCHEDULED")}>
+            <Button size="small" icon={<ClockCircleOutlined />} loading={saving} disabled={loading || editPending} onClick={() => submitWithStatus("SCHEDULED")}>
               Schedule
             </Button>
             <Button
@@ -767,6 +779,7 @@ export const MovieFormPage: React.FC = () => {
               danger
               icon={isEdit ? <SaveOutlined /> : <CloudUploadOutlined />}
               loading={saving}
+              disabled={loading || editPending}
               onClick={() => submitWithStatus("PUBLISHED")}
             >
               {isEdit ? "Update & Publish" : "Publish Now"}
@@ -775,7 +788,13 @@ export const MovieFormPage: React.FC = () => {
         </div>
       </Card>
 
-      <Form form={form} layout="vertical" disabled={loading}>
+      {loadError ? (
+        <Alert type="error" showIcon title={loadError} style={{ marginBottom: 16 }}
+          action={<Button onClick={() => setLoadAttempt((attempt) => attempt + 1)}>Retry</Button>} />
+      ) : (loading || editPending) && (
+        <Alert type="info" showIcon title="Loading content details…" style={{ marginBottom: 16 }} />
+      )}
+      <Form form={form} layout="vertical" disabled={loading || editPending}>
         <Card style={{ marginBottom: 16 }}>
           <Tag color="red" style={{ marginBottom: 8 }}>CONTENT STUDIO · {watchedType}</Tag>
           <Title level={3} style={{ margin: "0 0 4px" }}>
@@ -1394,10 +1413,10 @@ export const MovieFormPage: React.FC = () => {
             </Space>
             <Space wrap>
               <Button onClick={() => navigate("/admin/movies")}>Cancel</Button>
-              <Button icon={<FileTextOutlined />} loading={saving} onClick={() => submitWithStatus("DRAFT")}>
+              <Button icon={<FileTextOutlined />} loading={saving} disabled={loading || editPending} onClick={() => submitWithStatus("DRAFT")}>
                 Save Draft
               </Button>
-              <Button icon={<ClockCircleOutlined />} loading={saving} onClick={() => submitWithStatus("SCHEDULED")}>
+              <Button icon={<ClockCircleOutlined />} loading={saving} disabled={loading || editPending} onClick={() => submitWithStatus("SCHEDULED")}>
                 Schedule Publish
               </Button>
               <Button
@@ -1405,6 +1424,7 @@ export const MovieFormPage: React.FC = () => {
                 danger
                 icon={isEdit ? <SaveOutlined /> : <CloudUploadOutlined />}
                 loading={saving}
+                disabled={loading || editPending}
                 onClick={() => submitWithStatus("PUBLISHED")}
               >
                 {isEdit ? "Update & Publish" : "Publish Now"}

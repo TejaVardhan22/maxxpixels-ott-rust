@@ -25,7 +25,7 @@ let portalRefresh: Promise<boolean> | undefined;
 
 function refreshPortalSession(): Promise<boolean> {
   const request = async () => {
-    const res = await fetch(`${API_BASE}/auth/portal/refresh`, { method: "POST" });
+    const res = await fetch(`${API_BASE}/auth/portal/refresh`, { method: "POST", signal: AbortSignal.timeout(10_000) });
     if (res.ok) return true;
     if (res.status === 401 || res.status === 403) return false;
     throw new Error(`Session refresh failed with HTTP ${res.status}`);
@@ -233,6 +233,19 @@ export async function apiRequest<T = any>(path: string, options: RequestInit = {
 
 export const apiGetBlob = async (path: string) => (await requestPortalResponse(path, { method: "GET" })).blob();
 export const apiGet = <T = any>(path: string) => apiRequest<T>(path, { method: "GET" });
+
+export async function getAdminContentDetails(id: string | number, signal: AbortSignal): Promise<any> {
+  const timeout = AbortSignal.timeout(16_000);
+  try {
+    return await apiRequest(`/admin/movies/${encodeURIComponent(id)}`, { signal: AbortSignal.any([signal, timeout]) });
+  } catch (error) {
+    if (timeout.aborted || (error instanceof PortalHttpError && [504, 524].includes(error.status))) {
+      throw new Error("Content details took too long to load. Please try again.");
+    }
+    throw error;
+  }
+}
+
 export const getPublicSettings = <T = any>() => apiRequest<T>("/settings/public", { credentials: "omit" });
 export const apiPost = <T = any>(path: string, body?: any) =>
   apiRequest<T>(path, { method: "POST", body: body !== undefined ? JSON.stringify(body) : undefined });
