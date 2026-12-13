@@ -16,6 +16,7 @@ import (
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
 	"github.com/maxxpixels/go-monolith/pkg/auth"
 	"github.com/maxxpixels/go-monolith/pkg/httpx"
+	"gorm.io/gorm"
 )
 
 func computeTestHMAC(payload, secret string) string {
@@ -903,6 +904,7 @@ func TestAuthDeviceLimitEnforcement(t *testing.T) {
 
 type stubPlaybackRepo struct {
 	repositories.PlaybackAdminRepository
+	contentErr  error
 	revoked     bool
 	otherActive int64
 	maxStreams  int
@@ -910,12 +912,39 @@ type stubPlaybackRepo struct {
 }
 
 func (s *stubPlaybackRepo) GetContentForPlayback(_ context.Context, contentID int64) (map[string]interface{}, error) {
+	if s.contentErr != nil {
+		return nil, s.contentErr
+	}
 	return map[string]interface{}{
 		"id":           contentID,
 		"status":       "PUBLISHED",
 		"monetization": "SVOD",
 		"hls_url":      "https://cdn.example.com/movie.m3u8",
 	}, nil
+}
+
+func TestPlayVideoDistinguishesMissingContentFromLookupFailure(t *testing.T) {
+	lookupFailure := errors.New("database query failed")
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"missing title", gorm.ErrRecordNotFound, http.StatusNotFound},
+		{"database failure", lookupFailure, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewPlaybackDomainService(&stubPlaybackRepo{contentErr: tc.err}, nil, nil)
+			_, err := svc.PlayVideo(context.Background(), 42, 128, 0, "ANDROID", "", nil)
+			status, _, _ := ExtractServiceError(err)
+			if status != tc.status {
+				t.Fatalf("status = %d, want %d (error %v)", status, tc.status, err)
+			}
+			if tc.err == lookupFailure && !errors.Is(err, lookupFailure) {
+				t.Fatalf("lookup failure was lost: %v", err)
+			}
+		})
+	}
 }
 func (s *stubPlaybackRepo) IsAdminUser(_ context.Context, _ int64) bool { return false }
 func (s *stubPlaybackRepo) HasActiveSubscription(_ context.Context, _ int64) (bool, map[string]interface{}) {

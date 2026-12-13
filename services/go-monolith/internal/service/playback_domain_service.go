@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -19,6 +20,7 @@ import (
 	"github.com/maxxpixels/go-monolith/pkg/auth"
 	"github.com/maxxpixels/go-monolith/pkg/cache"
 	"github.com/maxxpixels/go-monolith/pkg/dashboardevents"
+	"gorm.io/gorm"
 )
 
 // PlaybackDomainService orchestrates playback authorization, ad stitching, sessions, view counts, and watch history.
@@ -187,8 +189,12 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 		return nil, BadRequestErr("video_id or contentId required")
 	}
 	content, err := s.repo.GetContentForPlayback(ctx, contentID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		slog.Info("playback content lookup found no title", "content_id", contentID, "platform", deviceType)
+		return nil, NotFoundErr("Content not found")
+	}
 	if err != nil {
-		return nil, NewServiceJSONError(404, map[string]interface{}{"error": "Content not found", "message": "Content not found"})
+		return nil, fmt.Errorf("look up playback content %d: %w", contentID, err)
 	}
 	cn := repository.NormalizeRow(content)
 	isTrailer := false
@@ -222,6 +228,7 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 		isAdmin = portalVerified && IsIPAllowedByCIDR(clientIP, policy.AllowedIPCIDRBlocks) && s.repo.IsAdminUser(ctx, uid)
 	}
 	if !isAdmin && !strings.EqualFold(fmt.Sprint(cn["status"]), "PUBLISHED") {
+		slog.Info("playback content is not published", "content_id", contentID, "platform", deviceType)
 		return nil, NotFoundErr("Content not found")
 	}
 	var episode map[string]interface{}
