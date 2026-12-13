@@ -3,23 +3,32 @@ package controller
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
+	"github.com/maxxpixels/go-monolith/internal/repository"
 	"github.com/maxxpixels/go-monolith/internal/service"
 )
 
 // CatalogController handles HTTP routes for public catalog lists, movies, series, taxonomies, cast, live, and CMS.
 type CatalogController struct {
-	svc *service.CatalogDomainService
+	svc          *service.CatalogDomainService
+	rentalStatus func(context.Context, int64, int64) (map[string]interface{}, error)
+	jwtSecret    string
 }
 
 // NewCatalogController creates a CatalogController.
 func NewCatalogController(svc *service.CatalogDomainService) *CatalogController {
 	return &CatalogController{svc: svc}
+}
+
+func (c *CatalogController) SetRentalStatus(commerce *service.CommerceDomainService, jwtSecret string) {
+	c.rentalStatus = commerce.TVODRentalStatus
+	c.jwtSecret = jwtSecret
 }
 
 func (c *CatalogController) PublicContentTypes(w http.ResponseWriter, r *http.Request) {
@@ -121,12 +130,7 @@ func (c *CatalogController) PublicCatalogRouter(w http.ResponseWriter, r *http.R
 	}
 	// Handle /catalog/content/id/{id}
 	if len(parts) >= 3 && parts[0] == "content" && parts[1] == "id" {
-		detail, err := c.svc.GetPublicCatalogDetail(r.Context(), parts[2])
-		if err != nil {
-			WriteServiceError(w, err)
-			return
-		}
-		WriteJSON(w, map[string]interface{}{"data": detail, "result": detail, "content": detail})
+		c.writeCatalogDetail(w, r, parts[2])
 		return
 	}
 	// Handle /catalog or /catalog/content -> published movie/content list
@@ -142,10 +146,33 @@ func (c *CatalogController) PublicCatalogRouter(w http.ResponseWriter, r *http.R
 		return
 	}
 	// Handle /catalog/{idOrSlug}
-	detail, err := c.svc.GetPublicCatalogDetail(r.Context(), parts[0])
+	c.writeCatalogDetail(w, r, parts[0])
+}
+
+func (c *CatalogController) writeCatalogDetail(w http.ResponseWriter, r *http.Request, idOrSlug string) {
+	detail, err := c.svc.GetPublicCatalogDetail(r.Context(), idOrSlug)
 	if err != nil {
 		WriteServiceError(w, err)
 		return
+	}
+	mode := repository.StrVal(detail, "monetization")
+	if mode == "" {
+		mode = repository.StrVal(detail, "accessType")
+	}
+	if strings.EqualFold(mode, "TVOD") {
+		w.Header().Set("Cache-Control", "private, no-store")
+		userID := ExtractUserID(r, c.jwtSecret)
+		if c.rentalStatus != nil && userID > 0 {
+			contentID := repository.ToInt64(detail["id"])
+			status, err := c.rentalStatus(r.Context(), userID, contentID)
+			if err != nil {
+				slog.Warn("catalog rental status unavailable", "contentID", contentID, "error", err)
+			} else if status["active"] == true {
+				// Existing Android releases read these fields from catalog detail.
+				detail["isRented"] = 1
+				detail["is_rented"] = 1
+			}
+		}
 	}
 	WriteJSON(w, map[string]interface{}{"data": detail, "result": detail, "content": detail})
 }

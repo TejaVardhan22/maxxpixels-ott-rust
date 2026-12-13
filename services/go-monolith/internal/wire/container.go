@@ -301,6 +301,7 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, redisStore *cache.Store) *
 	// --- Controllers ---
 	authCtrl := controller.NewAuthController(authDomainSvc, cfg.JWTSecret)
 	catalogCtrl := controller.NewCatalogController(catalogDomainSvc)
+	catalogCtrl.SetRentalStatus(commerceDomainSvc, cfg.JWTSecret)
 	playbackCtrl := controller.NewPlaybackController(playbackDomainSvc, cfg.JWTSecret)
 	commerceCtrl := controller.NewCommerceController(commerceDomainSvc, cfg.JWTSecret)
 	adsCtrl := controller.NewAdsController(adsDomainSvc)
