@@ -98,7 +98,11 @@ func (r *commerceGormRepo) ApplyRazorpaySubscriptionCharge(ctx context.Context, 
 		if (sub.ID > 0 && sub.UserID != userID) || !strings.EqualFold(charge.Currency, currency) {
 			return errors.New("Razorpay subscription charge does not match its local mandate")
 		}
-		result.UserID, result.PlanID = userID, sub.PlanID
+		planID := sub.PlanID
+		if planID == 0 {
+			planID = ToInt64(order["plan_id"])
+		}
+		result.UserID, result.PlanID = userID, planID
 
 		var payment map[string]interface{}
 		err = tx.Table("payments").Where("provider_payment_id = ? OR (provider_payment_id IS NULL AND payment_id = ?)", charge.PaymentID, charge.PaymentID).
@@ -128,8 +132,32 @@ func (r *commerceGormRepo) ApplyRazorpaySubscriptionCharge(ctx context.Context, 
 			row["payment_method"] = strings.ToUpper(charge.Method)
 		}
 		amount := float64(charge.AmountPaise) / 100
+		chargeOrderKey := "razorpay_charge_" + charge.PaymentID
 		if payment == nil {
+			localOrderID := orderID
+			if !charge.Initial || localOrderID == 0 {
+				// Give each renewal its own order so refunds and retries cannot change the checkout order.
+				// Keep the provider order/subscription IDs on the payment so this order isn't selected as a checkout.
+				status := "PAID"
+				if charge.Failed {
+					status = "FAILED"
+				}
+				chargeOrder := map[string]interface{}{
+					"order_id": chargeOrderKey, "user_id": userID, "plan_id": planID,
+					"order_type": "SUBSCRIPTION", "provider": "RAZORPAY", "status": status,
+					"amount": amount, "original_amount": amount, "final_amount": amount, "discount_amount": 0,
+					"currency": charge.Currency, "created_at": charge.PaidAt, "updated_at": charge.PaidAt,
+				}
+				if err := tx.Table("payment_orders").Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}}}).Create(&chargeOrder).Error; err != nil {
+					return fmt.Errorf("create local Razorpay charge order: %w", err)
+				}
+				localOrderID = ToInt64(chargeOrder["id"])
+				if localOrderID <= 0 {
+					return errors.New("Razorpay charge order is missing its local ID")
+				}
+			}
 			row["user_id"], row["provider"] = userID, "RAZORPAY"
+			row["payment_order_id"] = localOrderID
 			row["amount"], row["currency"], row["status"] = amount, charge.Currency, "CAPTURED"
 			row["created_at"] = charge.PaidAt
 			if charge.Failed {
@@ -150,6 +178,12 @@ func (r *commerceGormRepo) ApplyRazorpaySubscriptionCharge(ctx context.Context, 
 			default:
 				row["amount"], row["currency"], row["status"] = amount, charge.Currency, "CAPTURED"
 				result.Recorded = true
+				if localOrderID := ToInt64(payment["payment_order_id"]); localOrderID > 0 {
+					if err := tx.Table("payment_orders").Where("id = ? AND order_id = ? AND status = 'FAILED'", localOrderID, chargeOrderKey).
+						Updates(map[string]interface{}{"status": "PAID", "updated_at": time.Now().UTC()}).Error; err != nil {
+						return err
+					}
+				}
 			}
 			// Repeated invoice scans should only write fields that changed.
 			for key, value := range row {
