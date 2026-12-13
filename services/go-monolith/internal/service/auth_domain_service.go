@@ -28,6 +28,7 @@ import (
 	"github.com/maxxpixels/go-monolith/pkg/httpx"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/sync/errgroup"
+	"gorm.io/gorm"
 )
 
 type loginOTPStore interface {
@@ -717,7 +718,15 @@ func (s *AuthDomainService) DeleteAvatar(ctx context.Context, userID int64) (map
 
 // RefreshToken validates a refresh JWT and issues fresh access and refresh tokens.
 func (s *AuthDomainService) RefreshToken(ctx context.Context, refreshToken string) (map[string]interface{}, error) {
-	return s.refreshToken(ctx, refreshToken, false)
+	result, err := s.refreshToken(ctx, refreshToken, false)
+	var rejection *ServiceError
+	if errors.As(err, &rejection) && rejection.Status == http.StatusUnauthorized {
+		return nil, NewServiceJSONError(http.StatusUnauthorized, map[string]interface{}{
+			"code": "REFRESH_REJECTED", "message": rejection.Message,
+			"error": rejection.Message, "status": http.StatusUnauthorized,
+		})
+	}
+	return result, err
 }
 
 func (s *AuthDomainService) RefreshPortalToken(ctx context.Context, refreshToken string) (map[string]interface{}, error) {
@@ -747,8 +756,11 @@ func (s *AuthDomainService) refreshToken(ctx context.Context, refreshToken strin
 		return nil, UnauthorizedErr("invalid refresh token subject")
 	}
 	u, err := s.repo.GetUserSummaryByID(ctx, uid)
-	if err != nil || u == nil {
+	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && u == nil) {
 		return nil, UnauthorizedErr("user not found")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("check refresh account: %w", err)
 	}
 	if !AccountAllowsLogin(bodyStr(u, "status")) {
 		return nil, UnauthorizedErr("account is unavailable")
@@ -783,8 +795,11 @@ func (s *AuthDomainService) refreshToken(ctx context.Context, refreshToken strin
 	phone, _ := u["phone"].(string)
 	if claims.DeviceID != "" {
 		if err := s.CheckDeviceAccess(ctx, uid, claims.DeviceID, time.Unix(0, claims.DeviceAuthTime)); err != nil {
-			_ = s.tokenManager.RevokeRefreshToken(ctx, refreshToken)
-			return nil, err
+			if errors.Is(err, auth.ErrDeviceRevoked) {
+				_ = s.tokenManager.RevokeRefreshToken(ctx, refreshToken)
+				return nil, UnauthorizedErr("This device has been signed out")
+			}
+			return nil, fmt.Errorf("check refresh device: %w", err)
 		}
 	}
 	access, err := s.tokenManager.SignDeviceAccessTokenAt(uid, email, phone, roles, claims.DeviceID, ttl, claims.AuthenticatedAt(), claims.LoginMethod)
@@ -1061,7 +1076,7 @@ func (s *AuthDomainService) CheckDeviceAccess(ctx context.Context, userID int64,
 		return err
 	}
 	if !active {
-		return UnauthorizedErr("This device has been signed out")
+		return auth.ErrDeviceRevoked
 	}
 	return nil
 }

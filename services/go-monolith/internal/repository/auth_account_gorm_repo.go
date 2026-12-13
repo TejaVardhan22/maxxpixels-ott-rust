@@ -401,7 +401,7 @@ func (r *authAccountGormRepo) GetUserSummaryByID(ctx context.Context, userID int
 		return nil, err
 	}
 	if u.ID == 0 {
-		return nil, fmt.Errorf("user not found")
+		return nil, gorm.ErrRecordNotFound
 	}
 	return map[string]interface{}{
 		"id":            u.ID,

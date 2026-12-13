@@ -389,12 +389,17 @@ func TestProducerDomainService_IDORAndNilAsyncSafety(t *testing.T) {
 
 type stubRefreshAuthRepo struct {
 	repositories.AuthAccountRepository
-	roles []string
+	roles     []string
+	userErr   error
+	deviceErr error
 }
 
 func (s *stubRefreshAuthRepo) EnsureDevicesSchema() {}
 
 func (s *stubRefreshAuthRepo) GetUserSummaryByID(_ context.Context, userID int64) (map[string]interface{}, error) {
+	if s.userErr != nil {
+		return nil, s.userErr
+	}
 	return map[string]interface{}{"id": userID, "email": "u@maxxpixels.com", "phone": "+919876543210"}, nil
 }
 
@@ -406,7 +411,7 @@ func (s *stubRefreshAuthRepo) GetUserRoleNames(_ context.Context, _ int64) ([]st
 }
 
 func (s *stubRefreshAuthRepo) DeviceAllowsCredential(context.Context, int64, string, time.Time) (bool, error) {
-	return true, nil
+	return s.deviceErr == nil, s.deviceErr
 }
 
 type testRefreshSessions map[string]string
@@ -428,6 +433,30 @@ func (s testRefreshSessions) RotateRefreshSession(_ context.Context, _ int64, si
 func (s testRefreshSessions) RevokeRefreshSession(_ context.Context, _ int64, sid string) error {
 	delete(s, sid)
 	return nil
+}
+
+func TestRefreshDoesNotRevokeSessionOnLookupFailure(t *testing.T) {
+	ctx := context.Background()
+	tm := auth.NewTokenManager("test-secret-xyz", time.Hour, 24*time.Hour)
+	tm.SetRefreshSessions(testRefreshSessions{})
+	token, err := tm.IssueDeviceRefreshToken(ctx, 42, "test-device", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := &stubRefreshAuthRepo{userErr: errors.New("user lookup unavailable")}
+	svc := NewAuthDomainService(repo, tm, nil, nil, nil)
+	if _, err := svc.RefreshToken(ctx, token); !errors.Is(err, repo.userErr) {
+		t.Fatalf("expected temporary account lookup error, got %v", err)
+	}
+	repo.userErr = nil
+	repo.deviceErr = errors.New("device lookup unavailable")
+	if _, err := svc.RefreshToken(ctx, token); !errors.Is(err, repo.deviceErr) {
+		t.Fatalf("expected temporary device lookup error, got %v", err)
+	}
+	repo.deviceErr = nil
+	if _, err := svc.RefreshToken(ctx, token); err != nil {
+		t.Fatalf("token was unusable after temporary failures: %v", err)
+	}
 }
 
 func TestAuthDomainService_RefreshToken(t *testing.T) {

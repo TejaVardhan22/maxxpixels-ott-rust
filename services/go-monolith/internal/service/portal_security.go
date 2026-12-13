@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/maxxpixels/go-monolith/pkg/auth"
 	"github.com/maxxpixels/go-monolith/pkg/httpx"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 )
 
 func portalPasswordHash(password string) ([]byte, error) {
@@ -46,11 +48,14 @@ func hasPortalRole(roles []string) bool {
 
 func (s *UserService) CheckAccountSession(ctx context.Context, userID int64, authenticatedAt time.Time) error {
 	u, err := s.GetProfile(ctx, userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return auth.ErrAccountUnavailable
+	}
 	if err != nil {
 		return err
 	}
 	if u == nil || !AccountAllowsLogin(u.Status) {
-		return UnauthorizedErr("This account is unavailable")
+		return auth.ErrAccountUnavailable
 	}
 	if u.SessionsRevokedAt != nil && !authenticatedAt.After(*u.SessionsRevokedAt) {
 		return auth.ErrSessionRevoked

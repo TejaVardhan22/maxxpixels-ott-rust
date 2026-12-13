@@ -22,7 +22,7 @@ func TestDeviceAccessUsesOriginalAuthenticationTime(t *testing.T) {
 		if id != 42 || device != "registered-device" || !issued.Equal(authenticatedAt) {
 			t.Fatalf("unexpected credential binding: %d %s %s", id, device, issued)
 		}
-		return errors.New("device revoked")
+		return ErrDeviceRevoked
 	}
 	handler := tm.CheckDeviceAccess(check)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -33,6 +33,34 @@ func TestDeviceAccessUsesOriginalAuthenticationTime(t *testing.T) {
 	handler.ServeHTTP(res, req)
 	if res.Code != http.StatusUnauthorized {
 		t.Fatalf("revoked device returned %d", res.Code)
+	}
+}
+
+func TestTemporaryCredentialCheckFailureReturnsUnavailable(t *testing.T) {
+	tm := NewTokenManager("device-test-only", time.Hour, time.Hour)
+	raw, err := tm.SignDeviceAccessToken(42, "", "", nil, "registered-device", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, accountFails := range []bool{true, false} {
+		handler := tm.CheckDeviceAccess(
+			func(context.Context, int64, string, time.Time) error { return errors.New("database unavailable") },
+			func(context.Context, int64, time.Time) error {
+				if accountFails {
+					return errors.New("database unavailable")
+				}
+				return nil
+			},
+		)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Fatal("failed credential check reached protected handler")
+		}))
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/profile", nil)
+		req.Header.Set("Authorization", "Bearer "+raw)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != http.StatusServiceUnavailable {
+			t.Fatalf("accountFails=%t: status = %d, want 503", accountFails, res.Code)
+		}
 	}
 }
 

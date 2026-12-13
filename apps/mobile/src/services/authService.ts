@@ -2,7 +2,7 @@ import * as Keychain from 'react-native-keychain';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { User, parseUser } from '../types';
-import { ApiClient } from './apiClient';
+import { ApiClient, SessionRefreshResult } from './apiClient';
 import { AppConfig } from '../core/config';
 import { getMobileDeviceMetadata, getPersistentDeviceId, registerCurrentDevice } from './deviceService';
 import { setupPushNotifications } from './pushNotificationService';
@@ -39,7 +39,7 @@ class AuthServiceClass {
   private _isLoadingSession = true;
   private listeners: Set<Listener> = new Set();
   private initPromise: Promise<void> | null = null;
-  private refreshPromise: Promise<boolean> | null = null;
+  private refreshRequest?: { version: number; promise: Promise<SessionRefreshResult> };
   private sessionVersion = 0;
   private storageQueue = Promise.resolve();
 
@@ -53,32 +53,41 @@ class AuthServiceClass {
     if (!await Keychain.setGenericPassword('session', session, KEYCHAIN_OPTIONS)) {
       throw new Error('Unable to save credentials');
     }
-    await Promise.all([SESSION_KEY, REFRESH_TOKEN_KEY].map(key => AsyncStorage.removeItem(key)));
+    await Promise.all([SESSION_KEY, REFRESH_TOKEN_KEY, LAST_ACTIVE_KEY].map(key => AsyncStorage.removeItem(key))).catch(() => {});
   }
 
   constructor() {
-    ApiClient.setAuthTokenGetter(() => this._authToken || undefined);
+    ApiClient.setAuthTokenGetter(() => this._authToken || undefined, () => this.sessionVersion);
     ApiClient.setSessionRefresher(() => this.refreshSession());
-    ApiClient.setUnauthorizedHandler(() => {
-      void this.logout();
-    });
+    ApiClient.setUnauthorizedHandler(() => this.clearSession(false));
   }
 
-  public async refreshSession(): Promise<boolean> {
-    if (this.refreshPromise) return this.refreshPromise;
-    if (!this._refreshToken || !this._user) return false;
+  public async refreshSession(): Promise<SessionRefreshResult> {
     const version = this.sessionVersion;
-    this.refreshPromise = (async () => {
+    if (this.refreshRequest?.version === version) return this.refreshRequest.promise;
+    const previousRefresh = this._refreshToken;
+    if (!this._user) return 'unavailable';
+    if (!previousRefresh) return 'rejected';
+    const promise = (async (): Promise<SessionRefreshResult> => {
       try {
-        const response = await ApiClient.postApi('auth/refresh', { refreshToken: this._refreshToken });
-        if (version !== this.sessionVersion) return false;
+        const response = await ApiClient.postApi('auth/refresh', { refreshToken: previousRefresh }, { anonymous: true });
+        if (version !== this.sessionVersion || !this._user) return 'unavailable';
         const { user, accessToken, refreshToken } = this.parseAuthResponse(response);
-        await this.saveSession(user, accessToken, refreshToken);
-        return true;
-      } catch { return false; }
-      finally { this.refreshPromise = null; }
+        if (user.id !== this._user.id) return 'unavailable';
+        await this.saveSession(null, accessToken, refreshToken, 'refresh');
+        return version === this.sessionVersion && this._authToken === accessToken ? 'refreshed' : 'unavailable';
+      } catch (error: any) {
+        const payload = error?.payload;
+        // Older APIs return a message for an expired or already revoked refresh token.
+        const rejected = payload?.code === 'REFRESH_REJECTED' ||
+          ['invalid or expired refresh token', 'invalid or expired refresh session'].includes(payload?.message);
+        return version === this.sessionVersion && error?.status === 401 && rejected ? 'rejected' : 'unavailable';
+      } finally {
+        if (this.refreshRequest?.version === version) this.refreshRequest = undefined;
+      }
     })();
-    return this.refreshPromise;
+    this.refreshRequest = { version, promise };
+    return promise;
   }
 
   public get user(): User | null {
@@ -123,17 +132,7 @@ class AuthServiceClass {
     const version = this.sessionVersion;
     try {
       const credentials = await Keychain.getGenericPassword(KEYCHAIN_OPTIONS);
-      const lastActive = await AsyncStorage.getItem(LAST_ACTIVE_KEY);
       if (version !== this.sessionVersion) return;
-
-      if (lastActive && Date.now() - Date.parse(lastActive) >= 30 * 86400 * 1000) {
-        await this.queueStorage(async () => {
-          await Keychain.resetGenericPassword(KEYCHAIN_OPTIONS);
-          await Promise.all([SESSION_KEY, REFRESH_TOKEN_KEY, LAST_ACTIVE_KEY].map(key => AsyncStorage.removeItem(key)));
-        });
-        return;
-      }
-
       const legacy = credentials ? null : await AsyncStorage.getItem(SESSION_KEY);
       const raw = credentials ? credentials.password : legacy && decodeLegacySession(legacy);
       if (!raw || version !== this.sessionVersion) return;
@@ -144,15 +143,14 @@ class AuthServiceClass {
         if (legacyRefresh) session.refreshToken = decodeLegacySession(legacyRefresh);
       }
       if (version !== this.sessionVersion) return;
-      await this.queueStorage(async () => {
-        if (legacy) await this.writeCredentials(JSON.stringify(session));
-        else await Promise.all([SESSION_KEY, REFRESH_TOKEN_KEY].map(key => AsyncStorage.removeItem(key)));
-        await AsyncStorage.setItem(LAST_ACTIVE_KEY, new Date().toISOString());
-      });
-      if (version !== this.sessionVersion) return;
       this._user = parseUser(session.user);
       this._authToken = session.authToken;
       this._refreshToken = session.refreshToken || null;
+      void this.queueStorage(async () => {
+        if (version !== this.sessionVersion) return;
+        if (legacy) await this.writeCredentials(JSON.stringify(session));
+        else await Promise.all([SESSION_KEY, REFRESH_TOKEN_KEY, LAST_ACTIVE_KEY].map(key => AsyncStorage.removeItem(key)));
+      }).catch(() => {});
       this.syncSubscription().catch(() => {});
       registerCurrentDevice(session.authToken).catch(() => {});
       setupPushNotifications(session.authToken).catch(() => {});
@@ -184,36 +182,42 @@ class AuthServiceClass {
     return { user: userObj, accessToken, refreshToken };
   }
 
-  private async saveSession(user: User, accessToken?: string, refreshToken?: string): Promise<void> {
-    const sameAccount = this._user?.id === user.id;
-    const nextAccess = accessToken ?? (sameAccount ? this._authToken : null);
-    const nextRefresh = refreshToken ?? (sameAccount ? this._refreshToken : null);
-    const credentialsChanged = !sameAccount || nextAccess !== this._authToken || nextRefresh !== this._refreshToken;
-    if (!credentialsChanged && JSON.stringify(this._user) === JSON.stringify(user)) return;
-    const version = ++this.sessionVersion;
+  private async saveSession(user: User | null, accessToken?: string, refreshToken?: string, reason?: 'login' | 'refresh'): Promise<void> {
+    const version = reason === 'login' ? ++this.sessionVersion : this.sessionVersion;
     await this.queueStorage(async () => {
-      await this.writeCredentials(JSON.stringify({ user, authToken: nextAccess, refreshToken: nextRefresh }));
-      await AsyncStorage.setItem(LAST_ACTIVE_KEY, new Date().toISOString());
+      if (version !== this.sessionVersion || (reason !== 'login' && !this._user)) return;
+      const nextAccess = accessToken ?? this._authToken;
+      const nextRefresh = refreshToken ?? (reason === 'login' ? null : this._refreshToken);
+      const nextUser = { ...(user ?? this._user), authToken: nextAccess ?? undefined };
+      try {
+        await this.writeCredentials(JSON.stringify({ user: nextUser, authToken: nextAccess, refreshToken: nextRefresh }));
+      } catch (error) {
+        if (reason !== 'refresh') throw error;
+        // The server has already rotated the token. Keep the new credentials for this run.
+        console.warn('Unable to persist refreshed credentials.');
+      }
+      if (version !== this.sessionVersion) return;
+      if (reason === 'login') this.sessionVersion++;
+      this._user = nextUser;
+      this._authToken = nextAccess;
+      this._refreshToken = nextRefresh;
+      if (reason === 'login') {
+        registerCurrentDevice(nextAccess || undefined).catch(() => {});
+        setupPushNotifications(nextAccess || undefined).catch(() => {});
+      }
+      this.notify();
     });
-    if (version !== this.sessionVersion) return;
-    this._user = user;
-    this._authToken = nextAccess;
-    this._refreshToken = nextRefresh;
-    if (credentialsChanged) {
-      registerCurrentDevice(nextAccess || undefined).catch(() => {});
-      setupPushNotifications(nextAccess || undefined).catch(() => {});
-    }
-    this.notify();
   }
 
   public async refreshProfile(): Promise<User | null> {
     if (!this._authToken) return this._user;
+    const version = this.sessionVersion;
     const userId = this._user?.id;
 
     // Direct REST auth/profile endpoint
     try {
       const result = await ApiClient.getApi('auth/profile', { userToken: this._authToken });
-      if (!this._authToken || this._user?.id !== userId) return this._user;
+      if (version !== this.sessionVersion || !this._authToken || this._user?.id !== userId) return this._user;
       const userData = Array.isArray(result) ? result[0] : (result?.data || result?.user || result);
       if (userData && (userData.id || userData.fullName || userData.full_name || userData.phone)) {
         const parsed = parseUser(userData);
@@ -225,17 +229,17 @@ class AuthServiceClass {
           expiryDate: parsed.expiryDate || this._user?.expiryDate,
           authToken: this._authToken,
         };
-        await this.saveSession(updated, this._authToken, this._refreshToken || undefined);
+        await this.saveSession(updated);
         return updated;
       }
     } catch (e: any) {
       console.warn('refreshProfile via auth/profile notice:', e);
-      if (!this._authToken || this._user?.id !== userId || (e?.status !== 404 && e?.status !== 405)) {
+      if (version !== this.sessionVersion || !this._authToken || this._user?.id !== userId || (e?.status !== 404 && e?.status !== 405)) {
         return this._user;
       }
       try {
         const result = await ApiClient.getApi('profiles', { userToken: this._authToken });
-        if (!this._authToken || this._user?.id !== userId) return this._user;
+        if (version !== this.sessionVersion || !this._authToken || this._user?.id !== userId) return this._user;
         if (Array.isArray(result) && result.length > 0) {
           const primaryProfile = result[0];
           const updated: User = {
@@ -247,7 +251,7 @@ class AuthServiceClass {
             isBuy: this._user?.isBuy,
             expiryDate: this._user?.expiryDate,
           };
-          await this.saveSession(updated, this._authToken, this._refreshToken || undefined);
+          await this.saveSession(updated);
           return updated;
         }
       } catch (fallbackErr) {
@@ -331,7 +335,7 @@ class AuthServiceClass {
     const result = await ApiClient.postApi('auth/verify-otp', payload);
 
     const { user, accessToken, refreshToken } = this.parseAuthResponse(result);
-    await this.saveSession(user, accessToken, refreshToken);
+    await this.saveSession(user, accessToken, refreshToken, 'login');
     return user;
   }
 
@@ -342,7 +346,7 @@ class AuthServiceClass {
       deviceId: await this.getDeviceId(),
     });
     const { user, accessToken, refreshToken } = this.parseAuthResponse(result);
-    await this.saveSession(user, accessToken, refreshToken);
+    await this.saveSession(user, accessToken, refreshToken, 'login');
     return user;
   }
 
@@ -358,7 +362,7 @@ class AuthServiceClass {
       platform: Platform.OS.toUpperCase(),
     });
     const { user, accessToken, refreshToken } = this.parseAuthResponse(result);
-    await this.saveSession(user, accessToken, refreshToken);
+    await this.saveSession(user, accessToken, refreshToken, 'login');
     return user;
   }
 
@@ -410,7 +414,7 @@ class AuthServiceClass {
       platform: Platform.OS.toUpperCase(),
     });
     const { user, accessToken, refreshToken } = this.parseAuthResponse(result);
-    await this.saveSession(user, accessToken, refreshToken);
+    await this.saveSession(user, accessToken, refreshToken, 'login');
     return user;
   }
 
@@ -421,7 +425,7 @@ class AuthServiceClass {
     if (version !== this.sessionVersion || !this._user) throw new Error('Sign in to update your email address.');
     const result = response?.data ?? response;
     if (typeof result?.email === 'string') {
-      await this.saveSession({ ...this._user, email: result.email }, this._authToken || undefined, this._refreshToken || undefined);
+      await this.saveSession({ ...this._user, email: result.email });
     }
     return result;
   }
@@ -444,6 +448,7 @@ class AuthServiceClass {
     };
   }): Promise<User> {
     if (!this._user) throw new Error('You must be signed in to update your profile.');
+    const version = this.sessionVersion;
     
     const name = params.fullName || [params.firstName, params.lastName].filter(Boolean).join(' ') || this._user.fullName;
     const dob = params.dateOfBirth || params.dob || this._user.dateOfBirth || this._user.dob;
@@ -484,6 +489,7 @@ class AuthServiceClass {
       throw e instanceof Error ? e : new Error(e?.message || 'Failed to update profile.');
     }
 
+    if (version !== this.sessionVersion || !this._user) throw new Error('Sign in to update your profile.');
     const updatedUser: User = {
       ...this._user,
       fullName: name,
@@ -494,7 +500,7 @@ class AuthServiceClass {
       image: avatar || this._user.image,
     };
 
-    await this.saveSession(updatedUser, this._authToken || undefined, this._refreshToken || undefined);
+    await this.saveSession(updatedUser);
     return updatedUser;
   }
 
@@ -534,7 +540,7 @@ class AuthServiceClass {
       isBuy: 1,
       expiryDate: expiryDate || this._user.expiryDate,
     };
-    await this.saveSession(updatedUser, this._authToken || undefined, this._refreshToken || undefined);
+    await this.saveSession(updatedUser);
   }
 
   public async syncSubscription(): Promise<boolean> {
@@ -551,10 +557,11 @@ class AuthServiceClass {
    */
   public async syncSubscriptionStatus(): Promise<{ ok: boolean; active: boolean }> {
     if (!this._authToken) return { ok: false, active: false };
+    const version = this.sessionVersion;
     const userId = this._user?.id;
     try {
       const result = await ApiClient.getApi('payments/my-subscription', { userToken: this._authToken });
-      if (!this._authToken || this._user?.id !== userId) {
+      if (version !== this.sessionVersion || !this._authToken || this._user?.id !== userId) {
         return { ok: false, active: this.isSubscriptionActive() };
       }
       const sub = Array.isArray(result) ? result[0] : (result?.data || result?.subscription || result);
@@ -611,7 +618,7 @@ class AuthServiceClass {
             this._user.packageName !== updatedUser.packageName ||
             this._user.expiryDate !== updatedUser.expiryDate
           ) {
-            await this.saveSession(updatedUser, this._authToken, this._refreshToken || undefined);
+            await this.saveSession(updatedUser);
           }
           return { ok: true, active: this.isSubscriptionActive(updatedUser) };
         }
@@ -624,7 +631,11 @@ class AuthServiceClass {
     }
   }
 
-  public async logout(): Promise<void> {
+  public logout(): Promise<void> {
+    return this.clearSession(true);
+  }
+
+  private async clearSession(revoke: boolean): Promise<void> {
     const refreshToken = this._refreshToken;
     const accessToken = this._authToken;
     this.sessionVersion++;
@@ -632,7 +643,7 @@ class AuthServiceClass {
     this._authToken = null;
     this._refreshToken = null;
     this.notify();
-    const remote = refreshToken || accessToken
+    const remote = revoke && (refreshToken || accessToken)
       ? ApiClient.postApi('auth/logout', { refreshToken }, { userToken: accessToken || undefined }).catch(() => {})
       : Promise.resolve();
     await this.queueStorage(async () => {

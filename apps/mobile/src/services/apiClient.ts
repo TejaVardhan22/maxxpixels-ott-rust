@@ -12,11 +12,14 @@ export interface ApiRequestOptions {
 
 const DEFAULT_TIMEOUT_MS = 25000;
 const PROFILE_READS = new Set(['payments/my-subscription', 'auth/profile', 'profiles']);
+const AUTHENTICATED_AUTH_PATHS = new Set(['auth/profile', 'auth/me', 'auth/email-change']);
+export type SessionRefreshResult = 'refreshed' | 'rejected' | 'unavailable';
 
 export class ApiClient {
   private static inFlightReads = new Map<string, Promise<any>>();
   private static userTokenGetter?: () => string | undefined;
-  private static sessionRefresher?: () => Promise<boolean>;
+  private static sessionVersionGetter?: () => number;
+  private static sessionRefresher?: () => Promise<SessionRefreshResult>;
   private static unauthorizedHandler?: () => void | Promise<void>;
   private static errorReporter?: (error: any, context: { action?: string; extra?: Record<string, any> }) => void;
 
@@ -26,12 +29,13 @@ export class ApiClient {
     this.errorReporter = reporter;
   }
 
-  public static setSessionRefresher(refresher: () => Promise<boolean>) {
+  public static setSessionRefresher(refresher: () => Promise<SessionRefreshResult>) {
     this.sessionRefresher = refresher;
   }
 
-  public static setAuthTokenGetter(getter: () => string | undefined) {
+  public static setAuthTokenGetter(getter: () => string | undefined, sessionVersionGetter?: () => number) {
     this.userTokenGetter = getter;
+    this.sessionVersionGetter = sessionVersionGetter;
   }
 
   public static setUnauthorizedHandler(handler: () => void | Promise<void>) {
@@ -94,6 +98,10 @@ export class ApiClient {
     const url = this.buildUrl(path, options?.queryParams);
     const isForm = options?.isFormUrlEncoded === true;
     const headers = requestHeaders ?? this.buildHeaders(options, !isForm);
+    const sessionToken = this.getUserToken();
+    const sessionVersion = this.sessionVersionGetter?.();
+    const usesCurrentSession = !options?.anonymous && sessionToken && headers.Authorization === `Bearer ${sessionToken.replace(/^Bearer /, '')}`;
+    const isCurrentSession = () => this.getUserToken() && this.sessionVersionGetter?.() === sessionVersion;
 
     const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
     if (isFormData) {
@@ -138,31 +146,35 @@ export class ApiClient {
         }
       }
 
-      const isAuthPath = path.replace(/^\/+/, '').startsWith('auth/');
-      if (response.status === 401 && !retried && !isAuthPath && !options?.anonymous && this.getUserToken()) {
-        let refreshed = false;
-        if (this.sessionRefresher) {
+      const requestPath = path.replace(/^\/+/, '').split('?')[0];
+      const canRefresh = !requestPath.startsWith('auth/') || AUTHENTICATED_AUTH_PATHS.has(requestPath);
+      if (response.status === 401 && canRefresh && usesCurrentSession && isCurrentSession()) {
+        let result: SessionRefreshResult = 'unavailable';
+        if (this.getUserToken() !== sessionToken) {
+          result = 'refreshed';
+        } else if (payload?.code === 'SESSION_REVOKED') {
+          result = 'rejected';
+        } else if (!retried && this.sessionRefresher) {
           try {
-            refreshed = await this.sessionRefresher();
-          } catch {
-            refreshed = false;
-          }
+            result = await this.sessionRefresher();
+          } catch {}
         }
-        if (refreshed) {
+        if (result === 'refreshed' && !retried && isCurrentSession()) {
           return this.executeRequest(method, path, body, { ...options, userToken: this.getUserToken() }, true);
         }
-        // Unrecoverable auth failure (expired/invalid token and refresh failed or unavailable)
-        try {
-          await this.unauthorizedHandler?.();
-        } catch {}
-        const sessionErr: any = new Error('Session expired. Please sign in again.');
-        sessionErr.isSessionExpired = true;
-        sessionErr.status = 401;
-        sessionErr.originalMessage =
-          payload && typeof payload === 'object'
-            ? payload.message || payload.error || payload.errors
-            : payload;
-        throw sessionErr;
+        if (result === 'rejected' && isCurrentSession() && this.getUserToken() === sessionToken) {
+          try {
+            await this.unauthorizedHandler?.();
+          } catch {}
+          throw Object.assign(new Error('Session expired. Please sign in again.'), {
+            status: 401, payload, isSessionExpired: true,
+          });
+        }
+        if (isCurrentSession()) {
+          throw Object.assign(new Error('Unable to verify your session right now. Please try again.'), {
+            status: 503, payload,
+          });
+        }
       }
 
       if (!response.ok || payload?.success === false || (typeof payload?.status === 'number' && payload.status >= 400)) {

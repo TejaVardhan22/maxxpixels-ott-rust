@@ -90,8 +90,10 @@ type AccessRevocations interface {
 }
 
 var (
-	ErrInvalidRefresh = errors.New("invalid refresh session")
-	ErrSessionRevoked = errors.New("session revoked")
+	ErrInvalidRefresh     = errors.New("invalid refresh session")
+	ErrSessionRevoked     = errors.New("session revoked")
+	ErrDeviceRevoked      = errors.New("device revoked")
+	ErrAccountUnavailable = errors.New("account unavailable")
 )
 
 type TokenManager struct {
@@ -335,14 +337,24 @@ func (tm *TokenManager) CheckDeviceAccess(check func(context.Context, int64, str
 						if err := account[0](r.Context(), uid, claims.AuthenticatedAt()); errors.Is(err, ErrSessionRevoked) {
 							httpx.Error(w, http.StatusUnauthorized, "This session has been signed out", "SESSION_REVOKED")
 							return
-						} else if err != nil {
+						} else if errors.Is(err, ErrAccountUnavailable) {
 							httpx.Error(w, http.StatusUnauthorized, "This account is unavailable", "ACCOUNT_UNAVAILABLE")
+							return
+						} else if err != nil {
+							httpx.Error(w, http.StatusServiceUnavailable, "Sign-in verification is temporarily unavailable", "AUTH_UNAVAILABLE")
 							return
 						}
 					}
-					if claims.DeviceID != "" && check(r.Context(), uid, claims.DeviceID, time.Unix(0, claims.DeviceAuthTime)) != nil {
-						httpx.Error(w, http.StatusUnauthorized, "This device has been signed out", "DEVICE_REVOKED")
-						return
+					if claims.DeviceID != "" {
+						err := check(r.Context(), uid, claims.DeviceID, time.Unix(0, claims.DeviceAuthTime))
+						if errors.Is(err, ErrDeviceRevoked) {
+							httpx.Error(w, http.StatusUnauthorized, "This device has been signed out", "DEVICE_REVOKED")
+							return
+						}
+						if err != nil {
+							httpx.Error(w, http.StatusServiceUnavailable, "Sign-in verification is temporarily unavailable", "AUTH_UNAVAILABLE")
+							return
+						}
 					}
 					r = r.WithContext(context.WithValue(r.Context(), claimsCtxKey, claims))
 				}
