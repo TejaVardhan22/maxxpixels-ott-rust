@@ -76,6 +76,17 @@ func (c *CommerceController) TvodPurchases(w http.ResponseWriter, r *http.Reques
 	WriteJSON(w, resp)
 }
 
+func (c *CommerceController) TVODRentalStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	contentID, _ := strconv.ParseInt(r.PathValue("contentID"), 10, 64)
+	status, err := c.svc.TVODRentalStatus(r.Context(), ExtractUserID(r, c.jwtSecret), contentID)
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
+	WriteJSON(w, status)
+}
+
 func (c *CommerceController) TvodPurchase(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

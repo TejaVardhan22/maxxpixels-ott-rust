@@ -67,14 +67,22 @@ func (r *playbackGormRepo) IsAdminUser(ctx context.Context, userID int64) bool {
 	return adminCnt > 0
 }
 
-const activeRentalCondition = "UPPER(COALESCE(cp.status,'ACTIVE')) = 'ACTIVE' AND (COALESCE(cp.expires_at, cp.valid_until) IS NULL OR COALESCE(cp.expires_at, cp.valid_until) > NOW())"
+const rentalStatus = "UPPER(BTRIM(COALESCE(cp.status,'ACTIVE')))"
+const rentalExpiry = "COALESCE(cp.expires_at, cp.valid_until)"
+const activeRentalCondition = rentalStatus + " IN ('ACTIVE','PAID','CAPTURED','COMPLETED','SUCCESS') AND (" +
+	rentalExpiry + " > NOW() OR (" + rentalExpiry + " IS NULL AND " + rentalStatus + " = 'ACTIVE'))"
 
-func (r *playbackGormRepo) HasActiveTVODPurchase(ctx context.Context, userID, contentID int64) bool {
-	var purchCnt int64
-	r.db.WithContext(ctx).Table("content_purchases cp").
+func findActiveTVODRental(db *gorm.DB, userID, contentID int64) (bool, *time.Time, error) {
+	var rental struct{ ExpiresAt *time.Time }
+	result := db.Table("content_purchases cp").Select(rentalExpiry+" AS expires_at").
 		Where("cp.user_id = ? AND cp.content_id = ? AND "+activeRentalCondition, userID, contentID).
-		Count(&purchCnt)
-	return purchCnt > 0
+		Order(rentalExpiry + " DESC NULLS FIRST").Limit(1).Scan(&rental)
+	return result.RowsAffected > 0, rental.ExpiresAt, result.Error
+}
+
+func (r *playbackGormRepo) HasActiveTVODPurchase(ctx context.Context, userID, contentID int64) (bool, error) {
+	active, _, err := findActiveTVODRental(r.db.WithContext(ctx), userID, contentID)
+	return active, err
 }
 
 func (r *playbackGormRepo) HasActiveSubscription(ctx context.Context, userID int64) (bool, map[string]interface{}) {

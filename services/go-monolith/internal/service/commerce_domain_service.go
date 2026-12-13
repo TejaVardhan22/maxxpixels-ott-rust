@@ -288,6 +288,20 @@ func (s *CommerceDomainService) ListTVODPurchases(ctx context.Context, uid int64
 	return map[string]interface{}{"data": out, "result": out, "purchases": out}, nil
 }
 
+func (s *CommerceDomainService) TVODRentalStatus(ctx context.Context, uid, contentID int64) (map[string]interface{}, error) {
+	if uid <= 0 {
+		return nil, UnauthorizedErr("Sign in to check your rental")
+	}
+	if contentID <= 0 {
+		return nil, BadRequestErr("Content ID is required")
+	}
+	active, expiry, err := s.repo.GetActiveTVODRental(ctx, uid, contentID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{"active": active, "expiresAt": expiry}, nil
+}
+
 func (s *CommerceDomainService) PurchaseTVOD(ctx context.Context, uid int64, body map[string]interface{}) (map[string]interface{}, error) {
 	if uid <= 0 {
 		return nil, UnauthorizedErr("Authentication required for TVOD purchase")
@@ -450,6 +464,16 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 		planRow = pn
 	} else if contentID > 0 {
 		orderType = "TVOD"
+		active, expiry, err := s.repo.GetActiveTVODRental(ctx, uid, contentID)
+		if err != nil {
+			return nil, fmt.Errorf("check existing TVOD rental: %w", err)
+		}
+		if active {
+			return nil, NewServiceJSONError(http.StatusConflict, map[string]interface{}{
+				"code": "TVOD_ALREADY_RENTED", "message": "You already have an active rental for this title.",
+				"expiresAt": expiry,
+			})
+		}
 		offer, err := s.repo.GetTVODOffer(ctx, contentID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, NotFoundErr("This title is not available to rent")

@@ -37,7 +37,7 @@ import { AppTheme } from '../../core/theme';
 import { AppConfig } from '../../core/config';
 import { CatalogService } from '../../services/catalogService';
 import { EngagementService } from '../../services/engagementService';
-import { PaymentService } from '../../services/paymentService';
+import { PaymentService, type TVODRentalStatus } from '../../services/paymentService';
 import { CatalogItem, getBackgroundUrl, getPosterUrl } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { AuthService } from '../../services/authService';
@@ -69,7 +69,10 @@ export const DetailsScreen: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [inWatchlist, setInWatchlist] = useState(false);
   const rentalCheckoutInProgress = useRef(false);
-  const [rentalUnlocked, setRentalUnlocked] = useState(false);
+  const [rentalStatus, setRentalStatus] = useState<{ key: string; status: TVODRentalStatus }>();
+  const [checkingRental, setCheckingRental] = useState(false);
+  const rentalCheckInProgress = useRef(false);
+  const rentalRequestId = useRef(0);
   const [expandedSynopsis, setExpandedSynopsis] = useState(false);
   const [activeTab, setActiveTab] = useState<'more' | 'trailers' | 'cast'>('more');
   const [recommendations, setRecommendations] = useState<CatalogItem[]>([]);
@@ -77,6 +80,41 @@ export const DetailsScreen: React.FC = () => {
 
   const activeMovieId = route.params?.movie?.id || route.params?.id || movie.id;
   const isFocused = useIsFocused();
+  const isTvod = movie.isRent === 1 || movie.is_rent === 1 ||
+    String(movie.monetization || '').toUpperCase() === 'TVOD';
+  const rentalContentId = Number(movie.id);
+  const rentalKey = `${user?.id ?? ''}:${movie.id}`;
+  const rental = isLoggedIn && rentalStatus?.key === rentalKey ? rentalStatus.status : undefined;
+  const expiresAt = rental?.expiresAt ? Date.parse(rental.expiresAt) : undefined;
+  const isRented = rental?.active === true && (expiresAt == null || expiresAt > Date.now());
+
+  const refreshRental = async () => {
+    const request = ++rentalRequestId.current;
+    if (!Number.isSafeInteger(rentalContentId) || rentalContentId <= 0) throw new Error('Invalid rental title.');
+    const status = await PaymentService.getRentalStatus(rentalContentId);
+    if (request === rentalRequestId.current && AuthService.currentUser?.id === user?.id) {
+      setRentalStatus({ key: rentalKey, status });
+    }
+    return status;
+  };
+
+  useEffect(() => {
+    if (!isFocused || !isLoggedIn || !isTvod || !Number.isSafeInteger(rentalContentId) || rentalContentId <= 0) return;
+    void refreshRental().catch(() => {});
+    return () => { rentalRequestId.current++; };
+  }, [isFocused, isLoggedIn, isTvod, rentalKey]);
+
+  useEffect(() => {
+    if (!rental?.active || expiresAt == null || !Number.isFinite(expiresAt)) return;
+    const remaining = expiresAt - Date.now();
+    if (remaining > 2_147_483_647) return;
+    const timer = setTimeout(() => {
+      setRentalStatus(current => current?.key === rentalKey && current.status === rental
+        ? { key: rentalKey, status: { active: false, expiresAt: null } }
+        : current);
+    }, Math.max(0, remaining));
+    return () => clearTimeout(timer);
+  }, [expiresAt, rental, rentalKey]);
 
   useEffect(() => {
     if (route.params?.movie && route.params.movie.id && route.params.movie.id !== movie.id) {
@@ -93,9 +131,6 @@ export const DetailsScreen: React.FC = () => {
     CatalogService.getContentDetail(targetItem)
       .then((detail) => {
         if (isMounted && detail) {
-          if (detail.isRented === 1 || (detail as any).is_rented === 1 || detail.rentBuy === 1) {
-            setRentalUnlocked(true);
-          }
           setMovie((prev) => ({
             ...prev,
             ...detail,
@@ -142,21 +177,26 @@ export const DetailsScreen: React.FC = () => {
       return;
     }
 
-    const isRented =
-      movie.isRented === 1 ||
-      movie.rentBuy === 1 ||
-      (movie as any).is_rented === 1 ||
-      rentalUnlocked;
+    if (rentalCheckInProgress.current || rentalCheckoutInProgress.current) return;
+    let activeRental = isRented;
+    if (isTvod && !activeRental) {
+      rentalCheckInProgress.current = true;
+      setCheckingRental(true);
+      try {
+        const status = await refreshRental();
+        if (AuthService.currentUser?.id !== user?.id) return;
+        activeRental = status.active;
+      } catch {
+        Toast.error('Unable to check your rental. Please try again.', 'Rental Status Unavailable');
+        return;
+      } finally {
+        rentalCheckInProgress.current = false;
+        setCheckingRental(false);
+      }
+    }
 
-    const isTvod =
-      movie.isRent === 1 ||
-      (movie as any).is_rent === 1 ||
-      String(movie.monetization || (movie as any).monetization || '').toUpperCase() === 'TVOD';
-
-    const isRentable = isTvod && !isRented;
-    const rentalOffer = getRentalOffer(movie);
-
-    if (isRentable) {
+    if (isTvod && !activeRental) {
+      const rentalOffer = getRentalOffer(movie);
       if (!rentalOffer) {
         Toast.error('Rental pricing or duration is unavailable for this title.', 'Rental Unavailable');
         return;
@@ -175,13 +215,8 @@ export const DetailsScreen: React.FC = () => {
           const order = await PaymentService.createRentOrder(movie);
 
           if (order.isFree) {
-            setRentalUnlocked(true);
-            setMovie((prev) => ({
-              ...prev,
-              isRented: 1,
-              is_rented: 1,
-              rentBuy: 1,
-            }));
+            setRentalStatus(undefined);
+            await refreshRental().catch(() => {});
             Toast.success('Your movie rental is ready! Enjoy watching.', 'Rental Activated');
             return;
           }
@@ -256,17 +291,17 @@ export const DetailsScreen: React.FC = () => {
               transactionType: 'rent',
             });
 
-            setRentalUnlocked(true);
-            setMovie((prev) => ({
-              ...prev,
-              isRented: 1,
-              is_rented: 1,
-              rentBuy: 1,
-            }));
+            setRentalStatus(undefined);
+            await refreshRental().catch(() => {});
             Toast.success('Your movie rental is ready! Enjoy watching.', 'Rental Activated');
           }
         } catch (e: any) {
-          Toast.error(e.message || 'Unable to complete rental transaction.', 'Rental Failed');
+          if (e?.payload?.code === 'TVOD_ALREADY_RENTED') {
+            setRentalStatus({ key: rentalKey, status: { active: true, expiresAt: e.payload.expiresAt ?? null } });
+            Toast.info('Your rental is still active. You can watch it now.', 'Rental Active');
+          } else {
+            Toast.error(e.message || 'Unable to complete rental transaction.', 'Rental Failed');
+          }
         } finally {
           rentalCheckoutInProgress.current = false;
         }
@@ -409,16 +444,8 @@ export const DetailsScreen: React.FC = () => {
   };
 
   const backdrop = getBackgroundUrl(movie) || getPosterUrl(movie);
-  const isRented =
-    movie.isRented === 1 ||
-    movie.rentBuy === 1 ||
-    (movie as any).is_rented === 1 ||
-    rentalUnlocked;
-  const isTvod =
-    movie.isRent === 1 ||
-    (movie as any).is_rent === 1 ||
-    String(movie.monetization || (movie as any).monetization || '').toUpperCase() === 'TVOD';
-  const isRentable = isTvod && !isRented;
+  const needsRentalCheck = isTvod && isLoggedIn && !rental;
+  const isRentable = isTvod && !isRented && !needsRentalCheck;
   const rentalOffer = isRentable ? getRentalOffer(movie) : null;
 
   // Format duration string
@@ -544,7 +571,7 @@ export const DetailsScreen: React.FC = () => {
               <View style={[styles.vipBadge, { backgroundColor: 'rgba(16, 185, 129, 0.18)', borderColor: '#10B981' }]}>
                 <Check size={11} color="#10B981" />
                 <Text style={[styles.vipBadgeText, { color: '#10B981' }]}>
-                  RENTED{movie.rentExpiryDate ? ` · Until ${new Date(movie.rentExpiryDate).toLocaleDateString()}` : ''}
+                  RENTED{rental?.expiresAt ? ` · Until ${new Date(rental.expiresAt).toLocaleString()}` : ''}
                 </Text>
               </View>
             ) : movie.isPremium === 1 ? (
@@ -587,6 +614,7 @@ export const DetailsScreen: React.FC = () => {
           <TouchableOpacity
             activeOpacity={0.88}
             onPress={handlePlayOrRent}
+            disabled={checkingRental}
             style={[
               styles.primaryWatchButton,
               isRentable && { backgroundColor: AppTheme.gold, shadowColor: AppTheme.gold },
@@ -603,7 +631,7 @@ export const DetailsScreen: React.FC = () => {
                 isRentable && { color: AppTheme.textDark },
               ]}
             >
-              {isRentable
+              {checkingRental ? 'Checking rental…' : needsRentalCheck ? 'Check Rental Access' : isRentable
                 ? (rentalOffer ? `Rent for ${rentalOffer.priceLabel} • ${rentalOffer.durationLabel}` : 'Rental Unavailable')
                 : 'Watch Now'}
             </Text>

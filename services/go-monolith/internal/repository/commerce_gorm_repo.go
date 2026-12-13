@@ -109,11 +109,15 @@ func (r *commerceGormRepo) ListActiveUserTVODPurchases(ctx context.Context, user
 	err := r.db.WithContext(ctx).Table("content_purchases cp").
 		Select("cp.*, COALESCE(c.title,'') as title, COALESCE(c.slug,'') as slug, COALESCE(c.poster_url,'') as poster_url, COALESCE(c.landscape_image_url, c.backdrop_url, c.poster_url, '') as landscape_image_url, COALESCE(c.description,'') as description, COALESCE(c.content_type,'MOVIE') as content_type, COALESCE(c.duration_seconds,0) as duration_seconds").
 		Joins("LEFT JOIN contents c ON c.id = cp.content_id").
-		Where("cp.user_id=? AND UPPER(COALESCE(cp.status,'ACTIVE'))='ACTIVE'", userID).Order("cp.purchased_at DESC").Find(&rows).Error
+		Where("cp.user_id=? AND "+activeRentalCondition, userID).Order("cp.purchased_at DESC").Find(&rows).Error
 	for i := range rows {
 		rows[i] = NormalizeRow(rows[i])
 	}
 	return rows, err
+}
+
+func (r *commerceGormRepo) GetActiveTVODRental(ctx context.Context, userID, contentID int64) (bool, *time.Time, error) {
+	return findActiveTVODRental(r.db.WithContext(ctx), userID, contentID)
 }
 
 func (r *commerceGormRepo) GetContentByID(ctx context.Context, contentID int64) (map[string]interface{}, error) {

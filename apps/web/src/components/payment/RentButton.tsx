@@ -8,9 +8,11 @@ import { KeyRound, Loader2 } from 'lucide-react';
 import {
   useCreateRazorpayOrder,
   useVerifyRazorpayPayment,
+  OttApiError,
 } from '@ott/shared';
 import { useStoredUser } from '@/lib/auth';
 import { formatRentalDuration, type getRentalOffer } from '@/lib/rentalOffer';
+import { rentalStatusKey } from '@/lib/rentalAccess';
 
 declare global {
   interface Window {
@@ -22,14 +24,12 @@ type Props = {
   videoId: number;
   offer: ReturnType<typeof getRentalOffer>;
   title: string;
-  onRented?: () => void;
 };
 
 export default function RentButton({
   videoId,
   offer,
   title,
-  onRented,
 }: Props) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -42,7 +42,7 @@ export default function RentButton({
 
   const completeRental = () => {
     void queryClient.invalidateQueries({ queryKey: ['userRentContent'] });
-    onRented?.();
+    void queryClient.invalidateQueries({ queryKey: rentalStatusKey(user?.id, videoId) });
     router.refresh();
   };
 
@@ -151,7 +151,9 @@ export default function RentButton({
       });
       completeRental();
     } catch (rentError) {
-      if (rentError instanceof Error && rentError.message !== 'Payment cancelled') {
+      if (rentError instanceof OttApiError && (rentError.body as { code?: string } | undefined)?.code === 'TVOD_ALREADY_RENTED') {
+        completeRental();
+      } else if (rentError instanceof Error && rentError.message !== 'Payment cancelled') {
         setError(rentError.message || 'Rental payment failed.');
       }
     } finally {

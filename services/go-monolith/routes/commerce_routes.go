@@ -45,6 +45,7 @@ func registerCommerceRoutes(r *http.ServeMux, c *wire.Container) {
 	r.HandleFunc("/api/v1/payments", cc.PublicPaymentList)
 	r.HandleFunc("/api/v1/tvod/products", cc.TvodProducts)
 	r.HandleFunc("/api/v1/tvod/purchases", cc.TvodPurchases)
+	r.HandleFunc("GET /api/v1/tvod/rental-status/{contentID}", cc.TVODRentalStatus)
 	r.HandleFunc("/api/v1/tvod/purchase", cc.TvodPurchase)
 	r.HandleFunc("/api/payments/order", cc.PaymentCreateOrder)
 	r.HandleFunc("/api/payments/create-order", cc.PaymentCreateOrder)

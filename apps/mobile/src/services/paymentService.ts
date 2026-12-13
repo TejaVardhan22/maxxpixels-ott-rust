@@ -2,7 +2,18 @@ import { CatalogItem, SubscriptionPlan, parseSubscriptionPlan } from '../types';
 import { ApiClient } from './apiClient';
 import { AuthService } from './authService';
 
+export interface TVODRentalStatus {
+  active: boolean;
+  expiresAt: string | null;
+}
+
 export class PaymentService {
+  public static async getRentalStatus(contentId: number): Promise<TVODRentalStatus> {
+    const status = await ApiClient.getApi(`tvod/rental-status/${contentId}`);
+    if (typeof status?.active !== 'boolean') throw new Error('Unable to check rental access.');
+    return status;
+  }
+
   public static async validateCoupon(code: string, amountInPaise: number, planId?: string | number): Promise<number> {
     const amountInRupees = amountInPaise / 100;
     const result = await ApiClient.getApi('coupons/validate', {

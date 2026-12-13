@@ -41,6 +41,7 @@ import { setPendingPlayback } from '@/lib/playbackSession';
 import TrailerPlayerModal from '@/components/trailer/TrailerPlayerModal';
 import RentButton from '@/components/payment/RentButton';
 import { getRentalOffer } from '@/lib/rentalOffer';
+import { getRentalStatus, rentalStatusKey } from '@/lib/rentalAccess';
 
 interface ContentDetailPageProps {
   slug?: string;
@@ -229,7 +230,7 @@ function ContentDetailInner({
   const [trailerOpen, setTrailerOpen] = useState(false);
   const [playbackError, setPlaybackError] = useState('');
   const [renewalOpen, setRenewalOpen] = useState(false);
-  const [rented, setRented] = useState(false);
+
   const [imageIndex, setImageIndex] = useState(0);
   const [posterIndex, setPosterIndex] = useState(0);
   const resumeAt = parsePositiveSeconds(
@@ -254,9 +255,6 @@ function ContentDetailInner({
 
   useEffect(() => {
     if (!content) return;
-    setRented(
-      Number(content.rent_buy ?? 0) === 1 || Number((content as any).is_rented ?? 0) === 1,
-    );
     trackEvent(EVENTS.CONTENT_VIEW, {
       content_id: effectiveVid,
       content_name: content.name ?? '',
@@ -285,6 +283,27 @@ function ContentDetailInner({
       }).catch(() => {});
     }
   }, [content, effectiveVid, user?.auth_token]);
+
+  const raw = content as Record<string, unknown> | undefined;
+  const accessMode = String(raw?.monetization || raw?.accessType || raw?.access_type || '').toUpperCase();
+  const isTvodContent = accessMode
+    ? accessMode === 'TVOD'
+    : content?.is_rent === 1 || (content?.rent_buy === 0 && Number(content?.rent_price || 0) > 0);
+  const rentalQuery = useQuery({
+    queryKey: rentalStatusKey(user?.id, effectiveVid),
+    queryFn: ({ signal }) => getRentalStatus(effectiveVid, user?.auth_token, signal),
+    enabled: isTvodContent && Boolean(user?.id) && effectiveVid > 0,
+    retry: false,
+  });
+  const rentalExpiry = rentalQuery.data?.expiresAt ? Date.parse(rentalQuery.data.expiresAt) : undefined;
+  const rented = Boolean(user?.id && rentalQuery.data?.active && (rentalExpiry == null || rentalExpiry > Date.now()));
+  useEffect(() => {
+    if (rentalExpiry == null || !rented || !Number.isFinite(rentalExpiry)) return;
+    const remaining = rentalExpiry - Date.now();
+    if (remaining > 2_147_483_647) return;
+    const timer = setTimeout(() => void rentalQuery.refetch(), Math.max(0, remaining));
+    return () => clearTimeout(timer);
+  }, [rentalExpiry, rented, rentalQuery.refetch]);
 
   const isLoading =
     (Boolean(slugParam) && contentBySlugQuery.isLoading) ||
@@ -328,12 +347,7 @@ function ContentDetailInner({
     );
   }
 
-  const raw = content as Record<string, unknown> | undefined;
   const trailerVisible = Boolean(raw && getTrailerUrl(raw));
-  const accessMode = String(raw?.monetization || raw?.accessType || raw?.access_type || '').toUpperCase();
-  const isTvodContent = accessMode
-    ? accessMode === 'TVOD'
-    : content.is_rent === 1 || (content.rent_buy === 0 && Number(content.rent_price || 0) > 0);
   const rentalOffer = getRentalOffer(content);
   const isPremiumContent =
     !isTvodContent && accessMode !== 'AVOD' && accessMode !== 'FREE' &&
@@ -344,11 +358,6 @@ function ContentDetailInner({
       router.push(
         `/login?redirect=${encodeURIComponent(getWatchUrl(content as any, undefined, resumeAt))}`,
       );
-      return;
-    }
-
-    if (isTvodContent && !rented) {
-      setPlaybackError('Please rent this title to start streaming.');
       return;
     }
 
@@ -416,6 +425,11 @@ function ContentDetailInner({
       }
       setPlaybackError('This title is not available for streaming yet. Please check back later.');
     } catch (e: any) {
+      if (isTvodContent && playbackErrorAction(e) === 'rent') {
+        void rentalQuery.refetch();
+        setPlaybackError('Please rent this title to start streaming.');
+        return;
+      }
       if (playbackErrorAction(e) === 'subscribe') {
         setRenewalOpen(true);
         return;
@@ -428,6 +442,19 @@ function ContentDetailInner({
       );
     }
   };
+
+  const primaryAction = isTvodContent && !rented ? (
+    user?.id && (rentalQuery.isFetching || !rentalQuery.data || rentalQuery.isError) ? (
+      <button type="button" disabled={rentalQuery.isFetching} onClick={() => void rentalQuery.refetch()}
+        className="inline-flex h-11 items-center rounded-md bg-white/15 px-5 text-sm font-bold text-white disabled:opacity-60">
+        {rentalQuery.isFetching ? 'Checking rental…' : 'Retry rental check'}
+      </button>
+    ) : (
+      <RentButton videoId={effectiveVid} offer={rentalOffer} title={firstText(content.name)} />
+    )
+  ) : (
+    <PlayButtonGuard user={user} isPremium={isPremiumContent} contentTitle={firstText(content.name)} onPlay={startMainPlayback} />
+  );
 
   const startEpisodePlayback = async (ep: Episode) => {
     const eid = Number(ep.id);
@@ -674,21 +701,7 @@ function ContentDetailInner({
 
                   {/* Primary CTA Row (Tablet/Desktop) */}
                   <div className="mt-5 hidden flex-wrap items-center gap-3 sm:flex">
-                    {isTvodContent && !rented ? (
-                      <RentButton
-                        videoId={effectiveVid}
-                        offer={rentalOffer}
-                        title={firstText(content.name)}
-                        onRented={() => setRented(true)}
-                      />
-                    ) : (
-                      <PlayButtonGuard
-                        user={user}
-                        isPremium={isPremiumContent}
-                        contentTitle={firstText(content.name)}
-                        onPlay={startMainPlayback}
-                      />
-                    )}
+                    {primaryAction}
 
                     {trailerVisible && (
                       <button
@@ -861,21 +874,7 @@ function ContentDetailInner({
                 )}
 
                 <div className="mt-3.5 flex flex-wrap items-center gap-2">
-                  {isTvodContent && !rented ? (
-                    <RentButton
-                      videoId={effectiveVid}
-                      offer={rentalOffer}
-                      title={firstText(content.name)}
-                      onRented={() => setRented(true)}
-                    />
-                  ) : (
-                    <PlayButtonGuard
-                      user={user}
-                      isPremium={isPremiumContent}
-                      contentTitle={firstText(content.name)}
-                      onPlay={startMainPlayback}
-                    />
-                  )}
+                  {primaryAction}
 
                   {trailerVisible && (
                     <button

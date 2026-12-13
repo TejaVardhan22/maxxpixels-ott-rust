@@ -248,7 +248,11 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 		}
 		if !isAdmin {
 			if mode == "TVOD" {
-				if !s.repo.HasActiveTVODPurchase(ctx, uid, contentID) {
+				active, err := s.repo.HasActiveTVODPurchase(ctx, uid, contentID)
+				if err != nil {
+					return nil, fmt.Errorf("check active TVOD rental: %w", err)
+				}
+				if !active {
 					return nil, NewServiceJSONError(403, map[string]interface{}{"error": "TVOD rental required", "code": "TVOD_RENTAL_REQUIRED", "message": "Rent this title to continue watching."})
 				}
 			} else {
