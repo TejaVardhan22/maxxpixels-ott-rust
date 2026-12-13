@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -190,22 +191,49 @@ func (s *UserService) Authenticate(ctx context.Context, email, password string) 
 	if err != nil {
 		return nil, fmt.Errorf("invalid credentials")
 	}
-	if u == nil || !AccountAllowsLogin(u.Status) {
+	if !validLoginCredentials(u, password) {
 		return nil, fmt.Errorf("invalid credentials")
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {
-		return nil, fmt.Errorf("invalid credentials")
-	}
+	s.recordLastLogin(u.ID)
+	return u, nil
+}
 
+// AuthenticateProducer returns the matched account on password failure so the
+// caller can apply the same lockout policy to all spellings of its email.
+func (s *UserService) AuthenticateProducer(ctx context.Context, email, password string) (*models.User, error) {
+	u, err := s.userRepo.GetByEmail(ctx, email)
+	if trimmed := strings.TrimSpace(email); trimmed != "" && errors.Is(err, gorm.ErrRecordNotFound) {
+		if trimmed != email {
+			u, err = s.userRepo.GetByEmail(ctx, trimmed)
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			u, err = s.userRepo.GetByUniqueFoldedEmail(ctx, trimmed)
+		}
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("find producer login account: %w", err)
+	}
+	if !validLoginCredentials(u, password) {
+		return u, UnauthorizedErr("Invalid email or password")
+	}
+	s.recordLastLogin(u.ID)
+	return u, nil
+}
+
+func validLoginCredentials(u *models.User, password string) bool {
+	return u != nil && AccountAllowsLogin(u.Status) &&
+		bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) == nil
+}
+
+func (s *UserService) recordLastLogin(userID int64) {
 	// Update last login asynchronously (does not block auth response)
 	go func() {
-		if err := s.userRepo.UpdateLastLogin(context.Background(), u.ID); err != nil {
+		if err := s.userRepo.UpdateLastLogin(context.Background(), userID); err != nil {
 			// Log and continue; last-login is non-critical
 			_ = err
 		}
 	}()
 
-	return u, nil
 }
 
 // AccountAllowsLogin applies the same disabled-account rules to every credential flow.

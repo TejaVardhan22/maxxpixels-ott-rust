@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/maxxpixels/go-monolith/pkg/models"
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
+	"github.com/maxxpixels/go-monolith/pkg/models"
 	"gorm.io/gorm"
 )
 
@@ -40,6 +40,17 @@ func (r *gormUserRepository) GetByEmail(ctx context.Context, email string) (*mod
 		return nil, fmt.Errorf("user get by email: %w", err)
 	}
 	return &u, nil
+}
+
+func (r *gormUserRepository) GetByUniqueFoldedEmail(ctx context.Context, email string) (*models.User, error) {
+	var matches []models.User
+	if err := r.db.WithContext(ctx).Where("LOWER(email) = LOWER(?)", email).Limit(2).Find(&matches).Error; err != nil {
+		return nil, err
+	}
+	if len(matches) != 1 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return &matches[0], nil
 }
 
 func (r *gormUserRepository) Update(ctx context.Context, u *models.User) error {

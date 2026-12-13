@@ -11,6 +11,7 @@ import (
 	"github.com/maxxpixels/go-monolith/internal/service"
 	"github.com/maxxpixels/go-monolith/pkg/auth"
 	"github.com/maxxpixels/go-monolith/pkg/httpx"
+	"github.com/maxxpixels/go-monolith/pkg/models"
 )
 
 // UserHandler is a thin HTTP handler for User operations.
@@ -180,10 +181,25 @@ func (h *UserHandler) login(w http.ResponseWriter, r *http.Request, portal bool)
 		req.Email = req.Identifier
 	}
 
-	u, err := h.userService.Authenticate(r.Context(), req.Email, req.Password)
+	var u *models.User
+	var err error
+	producerLogin := portal && req.Portal == "producer"
+	if producerLogin {
+		u, err = h.userService.AuthenticateProducer(r.Context(), req.Email, req.Password)
+	} else {
+		u, err = h.userService.Authenticate(r.Context(), req.Email, req.Password)
+	}
 	if err != nil {
-		// record failure if user exists
-		if existing, e2 := h.userService.GetByEmail(r.Context(), req.Email); e2 == nil && existing != nil {
+		existing := u
+		if producerLogin {
+			if status, _, _ := service.ExtractServiceError(err); status != http.StatusUnauthorized {
+				writeHandlerError(w, http.StatusServiceUnavailable, err)
+				return
+			}
+		} else {
+			existing, _ = h.userService.GetByEmail(r.Context(), req.Email)
+		}
+		if existing != nil {
 			policy := h.userService.GetSecurityPolicy(r.Context())
 			h.userService.RecordLoginFailure(r.Context(), existing.ID, policy.MaxFailedLoginAttempts)
 		}
