@@ -1,12 +1,17 @@
 package controller
 
 import (
+	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/maxxpixels/go-monolith/internal/service"
@@ -21,6 +26,59 @@ var playbackMediaClient = &http.Client{
 	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	},
+}
+
+func fetchPlaybackMedia(client *http.Client, req *http.Request) (*http.Response, error) {
+	started := time.Now()
+	resp, err := client.Do(req)
+	if err != nil || time.Since(started) >= 2*time.Second || resp.Header.Get("Retry-After") != "" {
+		return resp, err
+	}
+	switch resp.StatusCode {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		resp.Body.Close()
+	default:
+		return resp, nil
+	}
+	timer := time.NewTimer(150 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-req.Context().Done():
+		return nil, req.Context().Err()
+	case <-timer.C:
+		return client.Do(req.Clone(req.Context()))
+	}
+}
+
+// HTTP transport errors can contain signed URLs. Record categories only.
+func playbackUpstreamError(err error) string {
+	var dns *net.DNSError
+	var network net.Error
+	var certificate *tls.CertificateVerificationError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+		return "upstream timed out"
+	case errors.As(err, &dns):
+		return "upstream DNS lookup failed"
+	case errors.As(err, &certificate):
+		return "upstream TLS certificate verification failed"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "upstream connection refused"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "upstream connection reset"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "upstream closed the response early"
+	default:
+		return "upstream request failed"
+	}
+}
+
+func writePlaybackMediaError(w http.ResponseWriter, playlist bool, reason string) {
+	kind := "asset"
+	if playlist {
+		kind = "manifest"
+	}
+	WriteServiceError(w, service.NewServiceError(http.StatusBadGateway, "playback "+kind+": "+reason))
 }
 
 func protectedManifest(text string, access service.PlaybackMediaAccess) (string, error) {
@@ -56,18 +114,30 @@ func (c *PlaybackController) PlaybackMedia(w http.ResponseWriter, r *http.Reques
 		WriteServiceError(w, err)
 		return
 	}
+	proxyPlaybackMedia(w, r, asset, access, playbackMediaClient)
+}
+
+func proxyPlaybackMedia(w http.ResponseWriter, r *http.Request, asset string, access service.PlaybackMediaAccess, client *http.Client) {
 	playlist := strings.HasSuffix(strings.ToLower(asset), ".m3u8")
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, access.Upstream, nil)
+	ctx := r.Context()
+	if playlist {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(ctx, r.Method, access.Upstream, nil)
 	if err != nil {
-		WriteErrorJSON(w, http.StatusBadGateway, "Playback media unavailable")
+		writePlaybackMediaError(w, playlist, "invalid upstream request")
 		return
 	}
 	if !playlist {
 		req.Header.Set("Range", r.Header.Get("Range"))
 	}
-	resp, err := playbackMediaClient.Do(req)
+	resp, err := fetchPlaybackMedia(client, req)
 	if err != nil {
-		WriteErrorJSON(w, http.StatusBadGateway, "Playback media unavailable")
+		if r.Context().Err() == nil {
+			writePlaybackMediaError(w, playlist, playbackUpstreamError(err))
+		}
 		return
 	}
 	defer resp.Body.Close()
@@ -77,7 +147,7 @@ func (c *PlaybackController) PlaybackMedia(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if resp.StatusCode != http.StatusOK && (playlist || resp.StatusCode != http.StatusPartialContent) {
-		WriteErrorJSON(w, http.StatusBadGateway, "Playback media unavailable")
+		writePlaybackMediaError(w, playlist, fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode))
 		return
 	}
 	w.Header().Set("X-Session-Id", access.SessionID)
@@ -88,13 +158,19 @@ func (c *PlaybackController) PlaybackMedia(w http.ResponseWriter, r *http.Reques
 		}
 		const maxManifest = 4 << 20
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxManifest+1))
-		if err != nil || len(body) > maxManifest {
-			WriteErrorJSON(w, http.StatusBadGateway, "Playback manifest unavailable")
+		if err != nil {
+			if r.Context().Err() == nil {
+				writePlaybackMediaError(w, playlist, playbackUpstreamError(err))
+			}
+			return
+		}
+		if len(body) > maxManifest {
+			writePlaybackMediaError(w, playlist, "upstream manifest exceeded the byte limit")
 			return
 		}
 		rewritten, err := protectedManifest(string(body), access)
 		if err != nil {
-			WriteErrorJSON(w, http.StatusBadGateway, err.Error())
+			writePlaybackMediaError(w, playlist, err.Error())
 			return
 		}
 		_, _ = io.WriteString(w, rewritten)
