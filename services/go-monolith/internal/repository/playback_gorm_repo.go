@@ -374,7 +374,7 @@ func (r *playbackGormRepo) DeleteWatchHistory(ctx context.Context, userID, conte
 func (r *playbackGormRepo) ListContinueWatching(ctx context.Context, userID int64) ([]map[string]interface{}, error) {
 	rows := make([]map[string]interface{}, 0)
 	err := r.db.WithContext(ctx).Raw(`
-		SELECT wh.id, wh.content_id, wh.episode_id,
+		SELECT wh.content_id AS id, wh.id AS watch_history_id, wh.content_id, wh.episode_id,
 		       COALESCE(wh.position_seconds, wh.watched_seconds, 0) AS position_seconds,
 		       COALESCE(wh.position_seconds, wh.watched_seconds, 0) AS progress_seconds,
 		       COALESCE(wh.duration_seconds, c.duration_seconds, 0) AS duration_seconds,

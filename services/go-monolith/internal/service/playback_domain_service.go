@@ -189,6 +189,20 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 		return nil, BadRequestErr("video_id or contentId required")
 	}
 	content, err := s.repo.GetContentForPlayback(ctx, contentID)
+	// Older clients can submit a stale card ID alongside the canonical title slug.
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		slug, _ := body["slug"].(string)
+		slug = strings.TrimSpace(slug)
+		if slug != "" && slug != strconv.FormatInt(contentID, 10) {
+			content, err = s.repo.GetContentBySlug(ctx, slug)
+			if err == nil {
+				contentID = repository.ToInt64(content["id"])
+				if contentID <= 0 {
+					return nil, fmt.Errorf("playback slug lookup returned an invalid content ID")
+				}
+			}
+		}
+	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		slog.Info("playback content lookup found no title", "content_id", contentID, "platform", deviceType)
 		return nil, NotFoundErr("Content not found")

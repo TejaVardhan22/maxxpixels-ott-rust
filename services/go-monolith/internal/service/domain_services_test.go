@@ -946,6 +946,49 @@ func TestPlayVideoDistinguishesMissingContentFromLookupFailure(t *testing.T) {
 		})
 	}
 }
+
+type playbackSlugFallbackRepo struct {
+	stubPlaybackRepo
+	activeRental     bool
+	checkedID        int64
+	sessionContentID int64
+}
+
+func (s *playbackSlugFallbackRepo) GetContentBySlug(_ context.Context, slug string) (map[string]interface{}, error) {
+	if slug != "flash-back-party" {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return map[string]interface{}{
+		"id": int64(128), "status": "PUBLISHED", "monetization": "TVOD",
+		"hls_url": "https://cdn.example.com/movie.m3u8",
+	}, nil
+}
+
+func (s *playbackSlugFallbackRepo) HasActiveTVODPurchase(_ context.Context, _, contentID int64) (bool, error) {
+	s.checkedID = contentID
+	return s.activeRental, nil
+}
+
+func (s *playbackSlugFallbackRepo) ReservePlaybackSession(ctx context.Context, uid int64, deviceID string, maxStreams int, row map[string]interface{}, now time.Time) (int64, string, error) {
+	s.sessionContentID = row["content_id"].(int64)
+	return s.stubPlaybackRepo.ReservePlaybackSession(ctx, uid, deviceID, maxStreams, row, now)
+}
+
+func TestPlayVideoResolvesStaleAndroidIDBeforeCheckingRental(t *testing.T) {
+	repo := &playbackSlugFallbackRepo{stubPlaybackRepo: stubPlaybackRepo{contentErr: gorm.ErrRecordNotFound}}
+	svc := NewPlaybackDomainService(repo, nil, nil)
+	ctx := context.Background()
+	body := map[string]interface{}{"slug": "flash-back-party"}
+	_, err := svc.PlayVideo(ctx, 42, 398, 0, "ANDROID", "", body)
+	if status, _, payload := ExtractServiceError(err); status != http.StatusForbidden || payload["code"] != "TVOD_RENTAL_REQUIRED" || repo.checkedID != 128 || repo.sessionContentID != 0 {
+		t.Fatalf("request without an active rental returned %v, checked %d, started %d", err, repo.checkedID, repo.sessionContentID)
+	}
+	repo.activeRental = true
+	if _, err := svc.PlayVideo(ctx, 42, 398, 0, "ANDROID", "", body); err != nil || repo.sessionContentID != 128 {
+		t.Fatalf("active rental returned %v, session title %d", err, repo.sessionContentID)
+	}
+}
+
 func (s *stubPlaybackRepo) IsAdminUser(_ context.Context, _ int64) bool { return false }
 func (s *stubPlaybackRepo) HasActiveSubscription(_ context.Context, _ int64) (bool, map[string]interface{}) {
 	return true, nil
