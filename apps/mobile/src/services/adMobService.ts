@@ -71,24 +71,19 @@ export class AdMobService {
           SettingsService.init(),
         ]);
 
-        if (sdkResult.status === 'rejected') {
-          // Retry native SDK initialization once if the first attempt raced with Activity creation
-          await mobileAds().initialize();
-        }
+        // Retry if initialization raced with Activity creation.
+        const adapters = sdkResult.status === 'fulfilled' ? sdkResult.value : await mobileAds().initialize();
+        console.info('[AdMobService] Mediation adapter status:', adapters.map(({ name, state, description }) => ({ name, state, description })));
 
         this._initialized = true;
         SettingsService.onRemoteSettingsChanged(() => {
-          if (!this._isShowingInterstitial && !this.isAdMobEnabled()) this.clearInterstitial();
-          if (this.isAdMobEnabled()) this.preloadInterstitial();
+          if (!this._isShowingInterstitial && !this.isInterstitialEnabled()) this.clearInterstitial();
+          if (this.isInterstitialEnabled()) this.preloadInterstitial();
         });
         console.log('[AdMobService] Google Mobile Ads SDK initialized successfully.');
         this.notifyReady();
 
-        if (this.isAdMobEnabled()) {
-          this.preloadInterstitial();
-        } else {
-          console.log('[AdMobService] Ads disabled remotely via admob_enabled.');
-        }
+        if (this.isInterstitialEnabled()) this.preloadInterstitial();
       } catch (error) {
         console.warn('[AdMobService] Failed to initialize Google Mobile Ads:', error);
         // Keep the SDK unready so a later foreground transition can retry initialization.
@@ -100,14 +95,32 @@ export class AdMobService {
     return this._initPromise;
   }
 
+  private static isFormatEnabled(key: string): boolean {
+    const value = SettingsService.getRemoteSetting(key, 'true').trim().toLowerCase();
+    return value !== 'false' && value !== '0' && value !== 'no' && value !== 'off';
+  }
+
   public static isAdMobEnabled(): boolean {
-    const remoteEnabled = SettingsService.getRemoteSetting('admob_enabled', 'true')
-      .trim()
-      .toLowerCase();
-    if (remoteEnabled === 'false' || remoteEnabled === '0' || remoteEnabled === 'no') {
-      return false;
-    }
-    return true;
+    return this.isFormatEnabled('admob_enabled');
+  }
+
+  public static isBannerEnabled(): boolean {
+    return this.isAdMobEnabled() && this.isFormatEnabled('admob_banner_enabled');
+  }
+
+  public static isInterstitialEnabled(): boolean {
+    return this.isAdMobEnabled() && this.isFormatEnabled('admob_interstitial_enabled');
+  }
+
+  public static isInspectorEnabled(): boolean {
+    const value = SettingsService.getRemoteSetting('admob_inspector_enabled', 'false').trim().toLowerCase();
+    return ['true', '1', 'yes', 'on'].includes(value);
+  }
+
+  public static async openAdInspector(): Promise<void> {
+    await this.init();
+    if (!this.isInitialized()) throw new Error('AdMob has not initialized.');
+    await mobileAds().openAdInspector();
   }
 
   public static isMetaEnabled(): boolean {
@@ -212,7 +225,7 @@ export class AdMobService {
   }
 
   public static preloadInterstitial(overrideId?: string): void {
-    if (!this.isAdMobEnabled()) return;
+    if (!this.isInterstitialEnabled()) return;
     if (!this._initialized) {
       this.init().catch(() => {});
       return;
@@ -283,7 +296,7 @@ export class AdMobService {
   }
 
   private static displayLoadedInterstitial(proceed: () => void, placement: string): void {
-    if (!this.isAdMobEnabled() || !this._interstitialAd?.loaded ||
+    if (!this.isInterstitialEnabled() || !this._interstitialAd?.loaded ||
       this._interstitialUnitId !== this.getInterstitialAdUnitId()) {
       proceed();
       this.preloadInterstitial();
@@ -336,7 +349,7 @@ export class AdMobService {
       }
     };
 
-    if (!this.isAdMobEnabled()) {
+    if (!this.isInterstitialEnabled()) {
       proceed();
       return;
     }

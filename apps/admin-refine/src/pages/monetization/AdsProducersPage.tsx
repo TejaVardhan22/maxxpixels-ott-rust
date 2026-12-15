@@ -63,6 +63,9 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
       const s = (settingsRes as any)?.settings || settingsRes || {};
       form.setFieldsValue({
         admob_enabled: String(s.admob_enabled ?? s.admobEnabled ?? "false") === "true",
+        admob_inspector_enabled: ["true", "1", "yes", "on"].includes(String(s.admob_inspector_enabled ?? "false").trim().toLowerCase()),
+        admob_banner_enabled: !["false", "0", "no", "off"].includes(String(s.admob_banner_enabled ?? "true").trim().toLowerCase()),
+        admob_interstitial_enabled: !["false", "0", "no", "off"].includes(String(s.admob_interstitial_enabled ?? "true").trim().toLowerCase()),
         admob_test_mode: String(s.admob_test_mode ?? s.admobTestMode ?? "false") === "true",
         admob_app_id: s.admob_app_id || s.admobAppId || "",
         admob_banner_id: s.admob_banner_id || s.admobBannerId || "",
@@ -153,6 +156,9 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
       await apiPut("/admin/settings", {
         admob_enabled: vals.admob_enabled ? "true" : "false",
         admob_test_mode: vals.admob_test_mode ? "true" : "false",
+        admob_inspector_enabled: vals.admob_inspector_enabled ? "true" : "false",
+        admob_banner_enabled: vals.admob_banner_enabled ? "true" : "false",
+        admob_interstitial_enabled: vals.admob_interstitial_enabled ? "true" : "false",
         admob_app_id: (vals.admob_app_id || "").trim(),
         admob_banner_id: bannerId,
         admob_interstitial_id: interstitialId,
@@ -334,7 +340,7 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
             label: `Ads & AdMob (${ads.length})`,
             children: (
               <Space direction="vertical" style={{ width: "100%" }} size={16}>
-                <Alert type="info" showIcon message="Google AdMob direct serving" description="In Google AdMob, create separate Standard Banner and Interstitial units for MaxxPixels Android. Keep Partner bidding off for these units. Use Test Mode to verify both formats with Google test ads." />
+                <Alert type="info" showIcon message="Android ad delivery" description="Use Standard Banner and Interstitial units for MaxxPixels Android. These switches control app requests. For Meta or InMobi bidding, map the same Standard unit IDs to mediation groups in Google AdMob. Google manages the auction." />
                 <Row gutter={16}>
                   <Col xs={24} md={6}><Card size="small"><Statistic title="Impressions" value={perf.impressions || 0} /></Card></Col>
                   <Col xs={24} md={6}><Card size="small"><Statistic title="Clicks" value={perf.clicks || 0} /></Card></Col>
@@ -356,6 +362,9 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
                     <Row gutter={12}>
                       <Col xs={24} md={8}><Form.Item name="admob_enabled" label="AdMob Enabled" valuePropName="checked"><Switch /></Form.Item></Col>
                       <Col xs={24} md={8}><Form.Item name="admob_test_mode" label="Test Mode" valuePropName="checked"><Switch /></Form.Item></Col>
+                      <Col xs={24} md={8}><Form.Item name="admob_banner_enabled" label="Android banner ads" valuePropName="checked"><Switch /></Form.Item></Col>
+                      <Col xs={24} md={8}><Form.Item name="admob_interstitial_enabled" label="Android interstitial ads" valuePropName="checked"><Switch /></Form.Item></Col>
+                      <Col xs={24} md={8}><Form.Item name="admob_inspector_enabled" label="Show Ad Inspector in Android Settings" valuePropName="checked"><Switch /></Form.Item></Col>
                       <Col xs={24} md={24}><Form.Item name="admob_app_id" label="AdMob App ID" extra="The Android SDK App ID is set in the app build." rules={[{ pattern: ADMOB_APP_ID, transform: value => value?.trim(), message: "Enter an AdMob App ID with a ~ separator." }]}><Input placeholder="ca-app-pub-xxxxxxxxxxxxxxxx~yyyyyyyyyy" /></Form.Item></Col>
                       <Col xs={24} md={12}><Form.Item name="admob_banner_id" label="Standard Banner Ad Unit ID" rules={[{ pattern: ADMOB_UNIT_ID, transform: value => value?.trim(), message: "Enter an Ad Unit ID with a / separator." }]}><Input placeholder="ca-app-pub-.../..." /></Form.Item></Col>
                       <Col xs={24} md={12}><Form.Item name="admob_interstitial_id" label="Standard Interstitial Ad Unit ID" rules={[{ pattern: ADMOB_UNIT_ID, transform: value => value?.trim(), message: "Enter an Ad Unit ID with a / separator." }]}><Input placeholder="ca-app-pub-.../..." /></Form.Item></Col>
@@ -383,7 +392,7 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
                       <Col xs={24} md={12}><Form.Item name="ad_mediation_mode" label="Mediation Mode"><Input placeholder="BIDDING / WATERFALL / PRIORITY" /></Form.Item></Col>
                       <Col xs={24} md={12}><Form.Item name="ad_network_priority" label="Network Priority (comma-separated)"><Input placeholder="admob,meta,inmobi" /></Form.Item></Col>
                     </Row>
-                    <Alert style={{marginBottom:12}} type="warning" showIcon message="Configure mediation partners and bidding in the AdMob console with the corresponding SDK adapters. Standard AdMob units can serve directly." />
+                    <Alert style={{marginBottom:12}} type="warning" showIcon message="Meta and InMobi account and placement mapping is managed in Google AdMob. Use Google Ad Inspector on a registered test device to verify the bidding sources." />
                     <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={saveAdSettings}>Save Ad Settings</Button>
                   </Form>
                 </Card>

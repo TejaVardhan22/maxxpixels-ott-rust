@@ -71,6 +71,18 @@ test('uses test units for both formats, discards a stale interstitial, and only 
     expect(ApiClient.postApi).toHaveBeenCalledWith('ads/events', expect.objectContaining({ event_type: 'IMPRESSION' }));
     ads[1].emit(AdEventType.CLOSED);
     expect(onClosed).toHaveBeenCalledTimes(1);
+
+    settings.admob_interstitial_enabled = 'false';
+    settings.admob_inspector_enabled = 'true';
+    jest.mocked(SettingsService.onRemoteSettingsChanged).mock.calls[0][0]();
+    const disabledTransition = jest.fn();
+    AdMobService.showInterstitial(disabledTransition);
+    expect(disabledTransition).toHaveBeenCalledTimes(1);
+    expect(ads).toHaveLength(2);
+    expect(AdMobService.isBannerEnabled()).toBe(true);
+    expect(AdMobService.isInspectorEnabled()).toBe(true);
+    settings.admob_banner_enabled = 'false';
+    expect(AdMobService.isBannerEnabled()).toBe(false);
   } finally {
     runtime.__DEV__ = savedDev;
     jest.clearAllTimers();

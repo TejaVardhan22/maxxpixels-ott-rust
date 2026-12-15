@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Alert,
+  Platform,
   ScrollView,
   StyleSheet,
   Switch,
@@ -22,6 +23,7 @@ import {
   Smartphone,
 } from 'lucide-react-native';
 import { AppTheme } from '../../core/theme';
+import { AdMobService } from '../../services/adMobService';
 import { SettingsService } from '../../services/settingsService';
 import { SweetAlert } from '../../components/SweetAlert';
 import { Toast } from '../../components/Toast';
@@ -35,6 +37,23 @@ export const SettingsScreen: React.FC = () => {
   const [pushNotifs, setPushNotifs] = useState(SettingsService.pushNotifications);
   const [videoQuality, setVideoQuality] = useState(SettingsService.videoQuality);
   const [cellularData, setCellularData] = useState(SettingsService.cellularData);
+
+  const [showInspector, setShowInspector] = useState(() => Platform.OS === 'android' && AdMobService.isInspectorEnabled());
+  const [openingInspector, setOpeningInspector] = useState(false);
+  useEffect(() => SettingsService.onRemoteSettingsChanged(() => {
+    setShowInspector(Platform.OS === 'android' && AdMobService.isInspectorEnabled());
+  }), []);
+
+  const openInspector = async () => {
+    setOpeningInspector(true);
+    try {
+      await AdMobService.openAdInspector();
+    } catch {
+      Toast.error('Ad Inspector requires a registered AdMob test device and an initialized SDK.');
+    } finally {
+      setOpeningInspector(false);
+    }
+  };
 
   const toggleWifi = async (val: boolean) => {
     setWifiOnly(val);
@@ -173,6 +192,19 @@ export const SettingsScreen: React.FC = () => {
             />
           </View>
         </View>
+
+        {showInspector && (
+          <View style={styles.card}>
+            <TouchableOpacity style={styles.rowItem} disabled={openingInspector} onPress={openInspector}>
+              <View style={styles.iconWrap}><Smartphone size={18} color={AppTheme.primary} /></View>
+              <View style={styles.textWrap}>
+                <Text style={styles.itemTitle}>Ad Inspector</Text>
+                <Text style={styles.itemSub}>Check ad requests and bidding adapters on a registered test device</Text>
+              </View>
+              <ChevronRight size={18} color="#334155" />
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* Storage */}
         <Text style={styles.sectionHeading}>STORAGE & CACHE</Text>

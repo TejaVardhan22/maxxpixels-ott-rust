@@ -167,16 +167,13 @@ dependencies {
     implementation("com.facebook.react:react-android")
     implementation("androidx.activity:activity-ktx:1.9.3")
 
-    // InMobi Android SDK 11.5.1 + OMSDK from local libs
-    implementation(fileTree(dir: "libs", include: ["*.aar", "*.jar"]))
     implementation("androidx.browser:browser:1.8.0")
     implementation("com.google.android.gms:play-services-ads-identifier:18.1.0")
 
-    // Google Mobile Ads - InMobi Mediation Adapter for Open Bidding & SDK Bidding
-    implementation("com.google.ads.mediation:inmobi:10.8.0.0") {
-        exclude group: "com.inmobi.monetization"
-        exclude group: "com.inmobi.omsdk"
-    }
+    // Both adapters use the React Native module's Google Mobile Ads SDK (25.5.0).
+    // Resolve their matching SDKs from Maven rather than bundling local InMobi AARs.
+    implementation("com.google.ads.mediation:facebook:6.22.1.0")
+    implementation("com.google.ads.mediation:inmobi:11.6.0.0")
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")

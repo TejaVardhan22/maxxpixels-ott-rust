@@ -37,6 +37,7 @@ var publicSettingKeys = map[string]bool{
 	"maintenancemode": true, "maintenance_mode": true, "maintenance_mode_enabled": true,
 	"maintenancemessage": true, "maintenance_message": true,
 	"admob_enabled": true, "admob_test_mode": true, "admob_banner_id": true,
+	"admob_banner_enabled": true, "admob_interstitial_enabled": true, "admob_inspector_enabled": true,
 	"admob_interstitial_id": true, "admob_rewarded_id": true, "meta_enabled": true,
 	"inmobi_enabled": true, "ad_mediation_mode": true, "ad_network_priority": true,
 	"mobile_sentry_dsn": true, "sentry_mobile_dsn": true,

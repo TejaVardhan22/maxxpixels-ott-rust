@@ -58,7 +58,7 @@ export const AdMobBanner: React.FC<AdMobBannerProps> = ({
   useEffect(() => {
     const update = () => {
       const adaptive = size === BannerAdSize.ANCHORED_ADAPTIVE_BANNER || size === BannerAdSize.INLINE_ADAPTIVE_BANNER;
-      setUnitId(AdMobService.isInitialized() && AdMobService.isAdMobEnabled() ? AdMobService.getBannerAdUnitId(adaptive) : '');
+      setUnitId(AdMobService.isInitialized() && AdMobService.isBannerEnabled() ? AdMobService.getBannerAdUnitId(adaptive) : '');
     };
     const unsubscribeReady = AdMobService.onReady(update);
     const unsubscribeSettings = SettingsService.onRemoteSettingsChanged(update);
