@@ -1,4 +1,5 @@
 import { CatalogItem } from '../types';
+import type { LiveTVParams } from '../services/liveChannelService';
 
 export type RootStackParamList = {
   Splash: undefined;
@@ -28,7 +29,7 @@ export type RootStackParamList = {
   };
   Account: undefined;
   Rentals: undefined;
-  LiveTV: undefined;
+  LiveTV: LiveTVParams | undefined;
   Shorts: undefined;
   MaxxShopping: undefined;
   Settings: undefined;

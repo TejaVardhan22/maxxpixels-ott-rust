@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { ChevronRight, ChevronLeft } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import ContentCard from './ContentCard';
 import LandscapeCard from './LandscapeCard';
 import type { ContentItem } from '@ott/shared';
@@ -23,23 +23,35 @@ interface Props {
   resume?: boolean;
 }
 
-export default function ContentRail({
+export default function ContentRail({ items, resume, ...props }: Props) {
+  return (
+    <RailLayout
+      {...props}
+      cardWidth={resume ? 300 : 196}
+      cards={items.map((item, index) => (
+        <div className="snap-start" key={item.id ?? `item-${index}`}>
+          {resume ? <LandscapeCard item={item} variant="resume" /> : <ContentCard item={item} />}
+        </div>
+      ))}
+    />
+  );
+}
+
+export function RailLayout({
   title,
-  items,
+  cards,
+  cardWidth,
   seeAllHref,
   landscape,
   tabs,
   activeTab,
   onTabChange,
-  resume,
-}: Props) {
+}: Omit<Props, 'items' | 'resume'> & { cards: ReactNode[]; cardWidth: number }) {
   const railRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(true);
 
-  const useLandscape = Boolean(resume);
-  const CARD_W = useLandscape ? 300 : 196;
-  const SCROLL_AMT = CARD_W * 4;
+  const scrollAmount = cardWidth * 4;
 
   const updateArrows = useCallback(() => {
     const el = railRef.current;
@@ -56,17 +68,17 @@ export default function ContentRail({
     observer.observe(el);
     Array.from(el.children).forEach((child) => observer.observe(child));
     return () => observer.disconnect();
-  }, [items.length, landscape, updateArrows]);
+  }, [cards.length, landscape, updateArrows]);
 
   const scroll = (dir: 'left' | 'right') => {
     railRef.current?.scrollBy({
-      left: dir === 'right' ? SCROLL_AMT : -SCROLL_AMT,
+      left: dir === 'right' ? scrollAmount : -scrollAmount,
       behavior: 'smooth',
     });
     setTimeout(updateArrows, 350);
   };
 
-  if (items.length === 0) return null;
+  if (cards.length === 0) return null;
 
   return (
     <section
@@ -173,15 +185,7 @@ export default function ContentRail({
           onScroll={updateArrows}
           className="flex snap-x snap-mandatory gap-2 overflow-x-auto px-4 py-1 scrollbar-hide sm:gap-2.5 sm:px-6 lg:snap-none lg:px-12"
         >
-          {items.map((item, idx) => (
-            <div className="snap-start" key={item.id ?? `item-${idx}`}>
-              {useLandscape ? (
-                <LandscapeCard item={item} variant="resume" />
-              ) : (
-                <ContentCard item={item} />
-              )}
-            </div>
-          ))}
+          {cards}
         </div>
       </div>
     </section>

@@ -36,6 +36,26 @@ const CARD_GAP = 8;
 
 const RailSeparator = React.memo(() => <View style={{ width: CARD_GAP }} />);
 
+export function ContentRailHeader({ title, onSeeAllPress }: Pick<ContentRailProps, 'title' | 'onSeeAllPress'>) {
+  return (
+    <TouchableOpacity
+      activeOpacity={onSeeAllPress ? 0.7 : 1}
+      onPress={onSeeAllPress}
+      style={styles.headerRow}
+    >
+      <View style={styles.titleWithArrow}>
+        <Text style={styles.title}>{title}</Text>
+        {onSeeAllPress && <ChevronRight size={18} color="#94A3B8" style={{ marginLeft: 4 }} />}
+      </View>
+      {onSeeAllPress && (
+        <View style={styles.seeAllWrap}>
+          <Text style={styles.seeAll}>See all</Text>
+        </View>
+      )}
+    </TouchableOpacity>
+  );
+}
+
 export const ContentRail: React.FC<ContentRailProps> = React.memo(({
   title,
   items,
@@ -62,21 +82,7 @@ export const ContentRail: React.FC<ContentRailProps> = React.memo(({
 
   return (
     <View style={styles.container}>
-      <TouchableOpacity
-        activeOpacity={onSeeAllPress ? 0.7 : 1}
-        onPress={onSeeAllPress}
-        style={styles.headerRow}
-      >
-        <View style={styles.titleWithArrow}>
-          <Text style={styles.title}>{title}</Text>
-          {onSeeAllPress && <ChevronRight size={18} color="#94A3B8" style={{ marginLeft: 4 }} />}
-        </View>
-        {onSeeAllPress && (
-          <View style={styles.seeAllWrap}>
-            <Text style={styles.seeAll}>See all</Text>
-          </View>
-        )}
-      </TouchableOpacity>
+      <ContentRailHeader title={title} onSeeAllPress={onSeeAllPress} />
 
       <FlatList
         data={items}

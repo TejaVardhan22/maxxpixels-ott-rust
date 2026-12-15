@@ -24,6 +24,7 @@ import type { Section, ContentItem, Banner, Category, PortalBanner } from '@ott/
 import { BannerSkeleton, RailSkeleton } from '@/components/ui/Skeleton';
 import { useStoredUser } from '@/lib/auth';
 import ContentRail from '@/components/home/ContentRail';
+import LiveChannelRail from '@/components/home/LiveChannelRail';
 import Top10Rail from '@/components/home/Top10Rail';
 import HeroBanner from '@/components/home/HeroBanner';
 import type { HomeInitialData } from '@/lib/ott-api-server';
@@ -1020,6 +1021,8 @@ export function HomePageClient({
         transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
         className="relative z-20 space-y-10 pt-2 lg:space-y-12"
       >
+
+        <LiveChannelRail section={langMode === 'kannada' ? 'kannada' : 'all-indian'} />
 
         {/* 1. CONTINUE WATCHING RAIL */}
         {cw.length > 0 && (

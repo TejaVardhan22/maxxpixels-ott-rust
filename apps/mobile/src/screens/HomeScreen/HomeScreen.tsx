@@ -1,14 +1,11 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Pressable,
-  Text,
   RefreshControl,
   ScrollView,
   StyleSheet,
   View,
 } from 'react-native';
-import { Radio } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { AppTheme } from '../../core/theme';
@@ -21,6 +18,8 @@ import { AdMobBanner } from '../../components/AdMobBanner';
 import { EmptyStateView } from '../../components/EmptyStateView';
 import { MainTypeRails } from '../../components/MainTypeRails';
 import { ContentRail, RailVariant } from '../../components/ContentRail';
+import { LiveChannelRail } from '../../components/LiveChannelRail';
+import { isKannadaLiveChannel, listLiveChannels, type LiveChannel } from '../../services/liveChannelService';
 import { useHomeCatalog } from '../../hooks/useHomeCatalog';
 import {
   MAIN_TYPE_IDS,
@@ -111,6 +110,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     }, [refreshWatchlist])
   );
 
+  const [liveChannels, setLiveChannels] = useState<LiveChannel[]>([]);
+  const [liveRefresh, setLiveRefresh] = useState(0);
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    void listLiveChannels().then(channels => {
+      if (active) setLiveChannels(channels);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [liveRefresh]));
+  const portalLiveChannels = liveChannels
+    .filter(channel => isKannadaLiveChannel(channel) === (portalMode === 'kannada'))
+    .sort((a, b) => Number(b.isLive) - Number(a.isLive));
+
   const featuredTitle = useMemo((): string => {
     const typeName = activeHomeType.label;
 
@@ -153,7 +165,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={onRefresh}
+            onRefresh={() => {
+              setLiveRefresh(value => value + 1);
+              void onRefresh();
+            }}
             tintColor={AppTheme.primary}
             colors={[AppTheme.primary]}
           />
@@ -167,14 +182,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           containerStyle={styles.topHubContainer}
           isItemSelected={(item, selId) => String(item.id) === String(selId)}
         />
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => navigation.navigate('LiveTV')}
-          style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 16, marginVertical: 8, padding: 10, borderRadius: 8, backgroundColor: '#1C1C1C' }}
-        >
-          <Radio size={18} color={AppTheme.primary} />
-          <Text style={{ color: '#FFF', fontWeight: '700' }}>Live TV</Text>
-        </Pressable>
         {/* 2. HEADING & UPGRADE ROW */}
         <FeaturedHeadingRow
           title={featuredTitle}
@@ -193,6 +200,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         {/* Top AdMob Banner below Hero Carousel */}
         <AdMobBanner style={{ marginVertical: 8 }} />
+
+        <LiveChannelRail
+          title={portalMode === 'kannada' ? 'Kannada Live TV' : 'All Indian Languages Live TV'}
+          channels={portalLiveChannels}
+          onWatch={channelId => navigation.navigate('LiveTV', { section: portalMode, channelId })}
+          onSeeAll={() => navigation.navigate('LiveTV', { section: portalMode })}
+        />
 
         {/* 4. RAILS CONTENT SECTION */}
         {(loading || loadingLanguage) && filteredAllItems.length === 0 ? (

@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, BackHandler, FlatList, Image, Pressable, RefreshControl, StyleSheet, Text, View,
+  ActivityIndicator, BackHandler, FlatList, Pressable, RefreshControl, StyleSheet, Text, View,
 } from 'react-native';
-import { useIsFocused, useNavigation } from '@react-navigation/native';
+import { useIsFocused, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrowLeft, Play, Radio } from 'lucide-react-native';
+import { ArrowLeft } from 'lucide-react-native';
 import Video from 'react-native-video';
 import { WebView } from 'react-native-webview';
 import { AppConfig } from '../../core/config';
@@ -13,50 +13,21 @@ import { useAuth } from '../../context/AuthContext';
 import { AuthService } from '../../services/authService';
 import { ApiClient } from '../../services/apiClient';
 import { useAppSelector } from '../../store';
+import { ChannelArtwork } from '../../components/LiveChannelArtwork';
+import { isKannadaLiveChannel, listLiveChannels, type LiveChannel } from '../../services/liveChannelService';
 
-type LiveChannel = {
-  id: number;
-  name: string;
-  logoUrl?: string;
-  posterUrl?: string;
-  languageCode?: string;
-  isLive: boolean;
-  requiresSubscription: boolean;
-};
+import type { RootStackParamList } from '../../navigation/types';
+
 type LiveSource = { streamUrl: string; kind: 'hls' | 'video' | 'embed' | 'external' };
 type LiveError = { message: string; action?: 'login' | 'subscribe' };
 
-function isKannada(code?: string) {
-  return /^(kn|kan|kannada)([-_]|$)/i.test(code?.trim() ?? '');
-}
-
-function ChannelArtwork({ channel }: { channel: LiveChannel }) {
-  const [failed, setFailed] = useState<string[]>([]);
-  const poster = AppConfig.normalizeMediaUrl(channel.posterUrl);
-  const logo = AppConfig.normalizeMediaUrl(channel.logoUrl);
-  const image = [poster, logo].find(url => url && !failed.includes(url));
-  return (
-    <View style={styles.artwork}>
-      {image ? (
-        <Image source={{ uri: image }} style={styles.image} resizeMode={image === poster ? 'cover' : 'contain'}
-          onError={() => setFailed(previous => [...previous, image])} />
-      ) : <Radio color={AppTheme.primary} size={28} />}
-      {channel.isLive && (
-        <>
-          <Text style={styles.liveBadge}>LIVE</Text>
-          <View style={styles.playBadge}><Play size={14} color="#FFF" fill="#FFF" /></View>
-        </>
-      )}
-    </View>
-  );
-}
-
 export default function LiveTVScreen() {
   const navigation = useNavigation<any>();
+  const params = useRoute<RouteProp<RootStackParamList, 'LiveTV'>>().params;
   const insets = useSafeAreaInsets();
   const focused = useIsFocused();
   const portalMode = useAppSelector(state => state.catalog.portalMode);
-  const [section, setSection] = useState(portalMode === 'all_indian' ? 'all_indian' : 'kannada');
+  const [section, setSection] = useState(params?.section ?? portalMode);
   const { user, isLoggedIn } = useAuth();
   const [channels, setChannels] = useState<LiveChannel[]>([]);
   const [refresh, setRefresh] = useState(0);
@@ -65,8 +36,10 @@ export default function LiveTVScreen() {
   const [selected, setSelected] = useState<LiveChannel>();
   const [source, setSource] = useState<LiveSource>();
   const [sourceError, setSourceError] = useState<LiveError>();
+  const openedChannel = useRef<number | undefined>(undefined);
+  const requestedChannelID = params?.channelId;
   const selectedID = selected?.id;
-  const visibleChannels = channels.filter(channel => isKannada(channel.languageCode) === (section === 'kannada'));
+  const visibleChannels = channels.filter(channel => isKannadaLiveChannel(channel) === (section === 'kannada'));
   const restricted = selected?.requiresSubscription;
   const embedURL = selectedID == null ? '' : `${AppConfig.apiBaseUrl}/live/channels/${selectedID}/embed`;
   const token = restricted ? AuthService.authToken : undefined;
@@ -77,15 +50,23 @@ export default function LiveTVScreen() {
     let active = true;
     setLoading(true);
     setListError('');
-    void ApiClient.getApi('live/channels').then(result => {
-      const items = Array.isArray(result) ? result : result?.channels;
-      if (!Array.isArray(items)) throw new Error('Could not load live channels.');
-      if (active) setChannels(items);
+    void listLiveChannels().then(items => {
+      if (!active) return;
+      setChannels(items);
+      if (requestedChannelID != null && openedChannel.current !== requestedChannelID) {
+        const channel = items.find(item => item.id === requestedChannelID && item.isLive);
+        if (channel) {
+          openedChannel.current = requestedChannelID;
+          setSelected(channel);
+        } else {
+          setListError('This channel is currently off air.');
+        }
+      }
     }).catch(() => {
       if (active) setListError('Could not load live channels. Pull down to try again.');
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [focused, refresh]);
+  }, [focused, refresh, requestedChannelID]);
 
   useEffect(() => {
     setSource(undefined);
@@ -262,10 +243,6 @@ const styles = StyleSheet.create({
   tab: { borderRadius: 20, borderWidth: 1, borderColor: '#393939', paddingHorizontal: 14, paddingVertical: 8 },
   activeTab: { backgroundColor: AppTheme.primary, borderColor: AppTheme.primary },
   tabText: { color: '#FFF', fontSize: 13, fontWeight: '700' },
-  artwork: { width: '100%', aspectRatio: 16 / 9, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', backgroundColor: '#242424' },
-  image: { width: '100%', height: '100%' },
-  liveBadge: { position: 'absolute', top: 7, right: 7, backgroundColor: '#B91C1C', color: '#FFF', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, fontSize: 10, fontWeight: '800' },
-  playBadge: { position: 'absolute', bottom: 7, left: 7, alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 14, backgroundColor: '#000A' },
   offAir: { opacity: 0.6 },
   channelText: { paddingHorizontal: 10, paddingVertical: 8 },
   channelName: { color: '#FFF', fontSize: 16, fontWeight: '700' },
