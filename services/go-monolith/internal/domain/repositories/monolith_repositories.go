@@ -445,7 +445,7 @@ type AdminOpsRepository interface {
 	UpdateNotificationTemplate(ctx context.Context, id int64, body map[string]interface{}) error
 	DeleteNotificationTemplate(ctx context.Context, id int64) error
 	ListNotificationHistory(ctx context.Context) ([]map[string]interface{}, error)
-	GetUserDeviceFCMTokens(ctx context.Context, userID int64) []string
+	GetUserDeviceFCMTokens(ctx context.Context, userID int64) ([]string, error)
 	ListExpiringSubscriptions(ctx context.Context) ([]map[string]interface{}, error)
 	RecordNotificationHistory(ctx context.Context, channel, target, title, body, status, response string)
 

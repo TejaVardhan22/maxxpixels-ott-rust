@@ -73,13 +73,13 @@ export const NotificationsPage: React.FC = () => {
         });
       } else {
         await apiPost("/admin/notifications/push/topic", {
-          topic: values.topic || "all",
+          topic: values.topic || "all_users",
           title: values.title,
           body: values.body,
           imageUrl: values.imageUrl || undefined,
         });
       }
-      message.success("FCM push notification sent");
+      message.success("Push queued. Check History for the send result.");
       pushForm.resetFields();
       loadAll();
     } catch (e: any) {
@@ -254,12 +254,12 @@ export const NotificationsPage: React.FC = () => {
             label: "Send FCM Push",
             children: (
               <Card style={{ maxWidth: 640 }}>
-                <Form form={pushForm} layout="vertical" onFinish={sendPush} initialValues={{ topic: "all" }}>
-                  <Form.Item name="topic" label="Topic (e.g. all, vip, android)">
-                    <Input placeholder="all" />
+                <Form form={pushForm} layout="vertical" onFinish={sendPush} initialValues={{ topic: "all_users" }}>
+                  <Form.Item name="topic" label="Topic">
+                    <Input placeholder="all_users or new_releases" />
                   </Form.Item>
-                  <Form.Item name="userId" label="Or Specific User ID (overrides topic)">
-                    <Input placeholder="Optional UUID" />
+                  <Form.Item name="userId" label="Or Specific User ID (overrides topic)" rules={[{ pattern: /^[1-9]\d*$/, message: "Enter the numeric ID from Users." }]}>
+                    <Input inputMode="numeric" placeholder="Optional numeric user ID" />
                   </Form.Item>
                   <Form.Item name="title" label="Title" rules={[{ required: true }]}>
                     <Input placeholder="New Release!" />
@@ -331,7 +331,13 @@ export const NotificationsPage: React.FC = () => {
                     { title: "Title", dataIndex: "title" },
                     { title: "Body", dataIndex: "body", ellipsis: true },
                     { title: "Channel", dataIndex: "channel", width: 100, render: (v) => <Tag>{v || "PUSH"}</Tag> },
-                    { title: "Status", dataIndex: "status", width: 100, render: (v) => <Tag color={v === "FAILED" ? "red" : "green"}>{v || "SENT"}</Tag> },
+                    { title: "Target", dataIndex: "target", ellipsis: true },
+                    { title: "Status", dataIndex: "status", width: 100, render: (v) => {
+                      const status = String(v || "Unknown").toUpperCase();
+                      const colors: Record<string, string> = { FAILED: "red", PARTIAL: "orange", SENT: "green" };
+                      const color = colors[status];
+                      return <Tag color={color}>{status}</Tag>;
+                    } },
                     {
                       title: "Sent At",
                       dataIndex: "createdAt",

@@ -339,10 +339,12 @@ func (r *adminOpsGormRepo) ListNotificationHistory(ctx context.Context) ([]map[s
 	return rows, err
 }
 
-func (r *adminOpsGormRepo) GetUserDeviceFCMTokens(ctx context.Context, userID int64) []string {
+func (r *adminOpsGormRepo) GetUserDeviceFCMTokens(ctx context.Context, userID int64) ([]string, error) {
 	var tokens []string
-	r.db.WithContext(ctx).Table("devices").Where("user_id = ? AND COALESCE(fcm_token,'') <> ''", userID).Pluck("fcm_token", &tokens)
-	return tokens
+	err := r.db.WithContext(ctx).Table("devices").Distinct().
+		Where("user_id = ? AND COALESCE(is_active, true) AND NULLIF(BTRIM(fcm_token), '') IS NOT NULL", userID).
+		Pluck("fcm_token", &tokens).Error
+	return tokens, err
 }
 
 func (r *adminOpsGormRepo) ListExpiringSubscriptions(ctx context.Context) ([]map[string]interface{}, error) {

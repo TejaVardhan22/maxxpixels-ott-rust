@@ -33,6 +33,8 @@ import (
 
 var adminServiceStartedAt = time.Now().UTC()
 
+const pushDisabledMessage = "Push notifications are disabled on the server. Check the push configuration."
+
 // AdminOpsDomainService manages admin users, devices, marketing, notifications, backups, security RBAC, ops chat, and platform ops.
 type AdminOpsDomainService struct {
 	repo       repositories.AdminOpsRepository
@@ -136,14 +138,25 @@ func (s *AdminOpsDomainService) ListNotificationHistory(ctx context.Context) ([]
 }
 
 func (s *AdminOpsDomainService) PushUserNotification(ctx context.Context, uid int64, title, msg, image string) (int, error) {
-	if title == "" || msg == "" {
+	if uid <= 0 {
+		return 0, BadRequestErr("A valid numeric user ID is required")
+	}
+	if strings.TrimSpace(title) == "" || strings.TrimSpace(msg) == "" {
 		return 0, BadRequestErr("title and body required")
 	}
-	tokens := s.repo.GetUserDeviceFCMTokens(ctx, uid)
-	tokensCopy := append([]string(nil), tokens...)
+	if s.fcm == nil || !s.fcm.Enabled() {
+		return 0, ConflictErr(pushDisabledMessage)
+	}
+	tokens, err := s.repo.GetUserDeviceFCMTokens(ctx, uid)
+	if err != nil {
+		return 0, fmt.Errorf("look up push devices for user %d: %w", uid, err)
+	}
+	if len(tokens) == 0 {
+		return 0, ConflictErr("This user has no active devices registered for push notifications.")
+	}
 	if !s.async.GoWithTimeout("push.user", 60*time.Second, func(bg context.Context) {
 		sent, errs := 0, 0
-		for _, t := range tokensCopy {
+		for _, t := range tokens {
 			if _, err := s.fcm.SendToToken(bg, t, title, msg, image, nil); err != nil {
 				errs++
 			} else {
@@ -153,28 +166,43 @@ func (s *AdminOpsDomainService) PushUserNotification(ctx context.Context, uid in
 		status := "sent"
 		if sent == 0 {
 			status = "failed"
+		} else if errs > 0 {
+			status = "partial"
 		}
-		s.repo.RecordNotificationHistory(bg, "PUSH", fmt.Sprintf("user:%d", uid), title, msg, status, fmt.Sprintf("sent=%d errs=%d", sent, errs))
+		historyCtx, cancel := context.WithTimeout(context.WithoutCancel(bg), 5*time.Second)
+		defer cancel()
+		s.repo.RecordNotificationHistory(historyCtx, "PUSH", fmt.Sprintf("user:%d", uid), title, msg, status, fmt.Sprintf("sent=%d errs=%d", sent, errs))
 	}) {
 		return 0, NewServiceError(http.StatusServiceUnavailable, "Notification queue is busy")
 	}
-	return len(tokensCopy), nil
+	return len(tokens), nil
+}
+
+func normalizePushTopic(topic string) string {
+	topic = strings.TrimSpace(topic)
+	if topic == "" || strings.EqualFold(topic, "all") {
+		return "all_users"
+	}
+	return topic
 }
 
 func (s *AdminOpsDomainService) PushTopicNotification(topic, title, msg, image string) error {
-	if topic == "" {
-		topic = "all"
-	}
-	if title == "" || msg == "" {
+	if strings.TrimSpace(title) == "" || strings.TrimSpace(msg) == "" {
 		return BadRequestErr("title and body required")
 	}
+	if s.fcm == nil || !s.fcm.Enabled() {
+		return ConflictErr(pushDisabledMessage)
+	}
+	topic = normalizePushTopic(topic)
 	if !s.async.Go("push.topic", func(bg context.Context) {
 		id, err := s.fcm.SendToTopic(bg, topic, title, msg, image, nil)
 		status, resp := "sent", id
 		if err != nil {
 			status, resp = "failed", err.Error()
 		}
-		s.repo.RecordNotificationHistory(bg, "PUSH", "topic:"+topic, title, msg, status, resp)
+		historyCtx, cancel := context.WithTimeout(context.WithoutCancel(bg), 5*time.Second)
+		defer cancel()
+		s.repo.RecordNotificationHistory(historyCtx, "PUSH", "topic:"+topic, title, msg, status, resp)
 	}) {
 		return NewServiceError(http.StatusServiceUnavailable, "Notification queue is busy")
 	}

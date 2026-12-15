@@ -219,6 +219,9 @@ func (c *AdminOpsController) AdminNotifications(w http.ResponseWriter, r *http.R
 		body, _ := DecodeJSONMap(r, true)
 		title, _ := body["title"].(string)
 		msg, _ := body["body"].(string)
+		if msg == "" {
+			msg, _ = body["message"].(string)
+		}
 		image, _ := body["imageUrl"].(string)
 		topic, _ := body["topic"].(string)
 		if err := c.svc.PushTopicNotification(topic, title, msg, image); err != nil {
