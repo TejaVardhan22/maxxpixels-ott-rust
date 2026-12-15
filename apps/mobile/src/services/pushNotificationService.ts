@@ -4,6 +4,7 @@ import {
   getToken,
   subscribeToTopic as fcmSubscribeToTopic,
   onMessage,
+  onTokenRefresh,
   onNotificationOpenedApp,
   getInitialNotification,
   setBackgroundMessageHandler,
@@ -100,12 +101,19 @@ async function registerFcmTokenWithBackend(fcmToken: string): Promise<void> {
     await ApiClient.postApi('auth/device-token', devicePayload);
   } catch (err) {
     console.warn('[FCM Mobile] auth/device-token failed, trying notifications/device-token:', err);
-    await ApiClient.postApi('notifications/device-token', devicePayload).catch((err2) =>
-      console.warn('[FCM Mobile] Backend token registration failed:', err2),
-    );
+    await ApiClient.postApi('notifications/device-token', devicePayload);
   }
 
   console.log('[FCM Mobile] FCM token registered with backend.');
+}
+
+export function onPushTokenRefresh(): () => void {
+  const messaging = getMessagingInstance();
+  if (!messaging) return () => {};
+  return onTokenRefresh(messaging, token => {
+    lastKnownFcmToken = token;
+    void registerFcmTokenWithBackend(token).catch(() => {});
+  });
 }
 
 /**
@@ -153,9 +161,7 @@ export function onBackgroundNotificationOpened(
     const messaging = getMessagingInstance();
     if (!messaging) return () => {};
     return onNotificationOpenedApp(messaging, (remoteMessage) => {
-      if (remoteMessage.data) {
-        callback(remoteMessage.data as Record<string, string>);
-      }
+      callback((remoteMessage.data || {}) as Record<string, string>);
     });
   } catch (e) {
     return () => {};
@@ -170,8 +176,8 @@ export async function checkInitialNotification(): Promise<Record<string, string>
     const messaging = getMessagingInstance();
     if (!messaging) return null;
     const remoteMessage = await getInitialNotification(messaging);
-    if (remoteMessage?.data) {
-      return remoteMessage.data as Record<string, string>;
+    if (remoteMessage) {
+      return (remoteMessage.data || {}) as Record<string, string>;
     }
   } catch (e) {
     console.warn('[FCM Mobile] Initial notification check failed:', e);

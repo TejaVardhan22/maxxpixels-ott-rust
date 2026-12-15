@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, Bell, BellRing, CheckCircle2, ChevronRight, Lock } from 'lucide-react';
 import {
@@ -8,6 +8,7 @@ import {
   useReadNotification,
   resolveImageUrl,
   getContentUrl,
+  getUserToken,
 } from '@ott/shared';
 import type { Notification } from '@ott/shared';
 import { useStoredUser } from '@/lib/auth';
@@ -22,6 +23,88 @@ export default function NotificationsPage() {
   const notifications = ((notifsQ.data as any)?.result ?? (notifsQ.data as any)?.data ?? []) as Notification[];
   const [pushStatus, setPushStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [enablingPush, setEnablingPush] = useState(false);
+
+  const [preferences, setPreferences] = useState<{ releases: boolean; promotions: boolean }>();
+  const [upcoming, setUpcoming] = useState<{ id: number; title: string }[]>([]);
+  const [reminders, setReminders] = useState<number[]>([]);
+  const [reminderPending, setReminderPending] = useState<number>();
+  const [savingPreferences, setSavingPreferences] = useState(false);
+
+  useEffect(() => {
+    const token = getUserToken();
+    setPreferences(undefined);
+    if (!isLoggedIn || !token) return;
+    const request = new AbortController();
+    fetch('/api/v1/notifications/preferences', {
+      signal: request.signal, headers: { Authorization: `Bearer ${token}` },
+    }).then(async response => {
+      if (response.ok) setPreferences(await response.json());
+    }).catch(() => {});
+    return () => request.abort();
+  }, [isLoggedIn, user?.id]);
+
+  useEffect(() => {
+    const token = getUserToken();
+    setReminders([]);
+    if (!isLoggedIn || !token) return;
+    const request = new AbortController();
+    void Promise.all([
+      fetch('/api/v1/contents?status=SCHEDULED&size=10&order_by=upcoming', { signal: request.signal }),
+      fetch('/api/v1/notifications/reminders', { signal: request.signal, headers: { Authorization: `Bearer ${token}` } }),
+    ]).then(async ([catalog, saved]) => {
+      if (catalog.ok) {
+        const result = await catalog.json();
+        const items = [result, result.data, result.content, result.result, result.items].find(Array.isArray) || [];
+        if (!request.signal.aborted) setUpcoming(items.flatMap((item: { id: number; title?: string; name?: string }) => {
+          const id = Number(item.id);
+          return Number.isSafeInteger(id) && id > 0 && (item.title || item.name)
+            ? [{ id, title: item.title || item.name || '' }] : [];
+        }));
+      }
+      if (saved.ok) {
+        const ids = await saved.json();
+        if (!request.signal.aborted && Array.isArray(ids)) setReminders(ids);
+      }
+    }).catch(() => {});
+    return () => request.abort();
+  }, [isLoggedIn, user?.id]);
+
+  const toggleReminder = async (id: number) => {
+    const token = getUserToken();
+    if (!token || reminderPending) return;
+    const removing = reminders.includes(id);
+    setReminderPending(id);
+    try {
+      const response = await fetch(`/api/v1/notifications/reminders/${id}`, {
+        method: removing ? 'DELETE' : 'PUT', headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error();
+      setReminders(ids => removing ? ids.filter(item => item !== id) : [...ids, id]);
+    } catch {
+      setPushStatus({ ok: false, text: 'Could not update the release reminder.' });
+    } finally {
+      setReminderPending(undefined);
+    }
+  };
+
+  const savePreference = async (key: 'releases' | 'promotions', enabled: boolean) => {
+    const token = getUserToken();
+    if (!token || !preferences || savingPreferences) return;
+    setSavingPreferences(true);
+    try {
+      const next = { ...preferences, [key]: enabled };
+      const response = await fetch('/api/v1/notifications/preferences', {
+        method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(next),
+      });
+      if (!response.ok) throw new Error();
+      setPreferences(next);
+    } catch {
+      setPushStatus({ ok: false, text: 'Could not save notification preferences.' });
+    } finally {
+      setSavingPreferences(false);
+    }
+  };
 
   const enablePush = async () => {
     setEnablingPush(true);
@@ -124,11 +207,36 @@ export default function NotificationsPage() {
           </div>
         )}
 
-        {/* Netflix-Style Grouped Notifications List */}
+        {preferences && (
+          <fieldset className="mt-6 space-y-3 rounded-xl border border-white/10 p-5" disabled={savingPreferences}>
+            <legend className="px-1 text-sm font-bold">Notification preferences</legend>
+            {(['releases', 'promotions'] as const).map(key => (
+              <label className="flex items-center gap-2 text-sm" key={key}>
+                <input type="checkbox" checked={preferences[key]} onChange={e => savePreference(key, e.target.checked)} />
+                {key === 'releases' ? 'Release updates and reminders' : 'Promotions'}
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {isLoggedIn && upcoming.length > 0 && (
+          <section className="mt-6 rounded-xl border border-white/10 p-5">
+            <h2 className="font-bold">Upcoming releases</h2>
+            {upcoming.map(item => (
+              <div className="mt-3 flex items-center justify-between gap-3 text-sm" key={item.id}>
+                <span>{item.title}</span>
+                <button type="button" className="rounded-md border border-white/25 px-3 py-1" disabled={Boolean(reminderPending)} onClick={() => toggleReminder(item.id)}>
+                  {reminders.includes(item.id) ? 'Remove reminder' : 'Remind me'}
+                </button>
+              </div>
+            ))}
+          </section>
+        )}
+
         {notifications.length > 0 && (
           <div className="mt-6 overflow-hidden rounded-xl border border-white/[0.1] bg-[#141414] divide-y divide-white/[0.08]">
             {notifications.map((n) => {
-              const href = n.video_id
+              const link = (n as Notification & { actionUrl?: string; action_url?: string }).actionUrl || (n as Notification & { action_url?: string }).action_url;
+              const href = typeof link === 'string' && /^\/(?:movies|shows)\/[a-zA-Z0-9-]+$/.test(link) ? link : n.video_id
                 ? getContentUrl({
                     id: n.video_id,
                     video_id: n.video_id,
@@ -143,6 +251,12 @@ export default function NotificationsPage() {
                   key={n.id}
                   href={href}
                   onClick={() => {
+                    const token = getUserToken();
+                    if (token && /^[1-9]\d*$/.test(String(n.id))) {
+                      void fetch(`/api/v1/notifications/${n.id}/open`, {
+                        method: 'POST', headers: { Authorization: `Bearer ${token}` }, keepalive: true,
+                      }).catch(() => {});
+                    }
                     if (user?.id) {
                       readMut.mutate({ user_id: user.id, notification_id: n.id });
                     }

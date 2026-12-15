@@ -30,8 +30,12 @@ const { Title, Text } = Typography;
 
 export const NotificationsPage: React.FC = () => {
   const [templates, setTemplates] = useState<any[]>([]);
+  const [campaigns, setCampaigns] = useState<any[]>([]);
   const [history, setHistory] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [titleSearch, setTitleSearch] = useState("");
+  const [titleOptions, setTitleOptions] = useState<{ value: number; label: string }[]>([]);
+  const [titleLoading, setTitleLoading] = useState(false);
   const [sending, setSending] = useState(false);
   const [runningExpiry, setRunningExpiry] = useState(false);
 
@@ -45,12 +49,14 @@ export const NotificationsPage: React.FC = () => {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [tRes, hRes] = await Promise.all([
+      const [tRes, hRes, cRes] = await Promise.all([
         apiGet("/admin/notifications/templates").catch(() => []),
         apiGet("/admin/notifications/history").catch(() => []),
+        apiGet("/admin/notifications/campaigns"),
       ]);
       setTemplates(extractArray(tRes));
       setHistory(extractArray(hRes));
+      setCampaigns(extractArray(cRes));
     } catch (e: any) {
       message.error(e.message || "Failed to load notifications data");
     } finally {
@@ -62,24 +68,38 @@ export const NotificationsPage: React.FC = () => {
     loadAll();
   }, []);
 
+  useEffect(() => {
+    let current = true;
+    if (!titleSearch.trim()) {
+      setTitleLoading(false);
+      return;
+    }
+    setTitleLoading(true);
+    const timer = window.setTimeout(() => {
+      void apiGet(`/admin/movies?size=15&q=${encodeURIComponent(titleSearch.trim())}`).then(result => {
+        if (current) setTitleOptions(extractArray(result).flatMap(row => {
+          const id = Number(row.id);
+          return Number.isSafeInteger(id) && id > 0
+            ? [{ value: id, label: `${row.title || row.name} · #${id}` }]
+            : [];
+        }));
+      }).catch(() => {
+        if (current) setTitleOptions([]);
+      }).finally(() => { if (current) setTitleLoading(false); });
+    }, 250);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [titleSearch]);
+
   const sendPush = async (values: any) => {
     setSending(true);
     try {
-      if (values.userId) {
-        await apiPost(`/admin/notifications/push/user/${values.userId}`, {
-          title: values.title,
-          body: values.body,
-          imageUrl: values.imageUrl || undefined,
-        });
-      } else {
-        await apiPost("/admin/notifications/push/topic", {
-          topic: values.topic || "all_users",
-          title: values.title,
-          body: values.body,
-          imageUrl: values.imageUrl || undefined,
-        });
-      }
-      message.success("Push queued. Check History for the send result.");
+      await apiPost("/admin/notifications/campaigns", {
+        ...values,
+        userId: Number(values.userId || 0),
+        contentId: Number(values.contentId || 0),
+        scheduledAt: values.scheduledAt ? new Date(values.scheduledAt).toISOString() : undefined,
+      });
+      message.success("Campaign queued. Check Push Campaigns for results.");
       pushForm.resetFields();
       loadAll();
     } catch (e: any) {
@@ -201,6 +221,22 @@ export const NotificationsPage: React.FC = () => {
       <Tabs
         items={[
           {
+            key: "push-campaigns",
+            label: "Push Campaigns",
+            children: <Table rowKey="id" dataSource={campaigns} loading={loading} columns={[
+              { title: "Title", dataIndex: "title" },
+              { title: "Audience", dataIndex: "audience" },
+              { title: "Scheduled", dataIndex: "scheduled_at", render: (value) => new Date(value).toLocaleString() },
+              { title: "Status", dataIndex: "state" },
+              { title: "Inbox recipients", dataIndex: "recipients" },
+              { title: "Device sends accepted", dataIndex: "accepted" },
+              { title: "Device sends failed", dataIndex: "failed" },
+              { title: "Viewer receipts reported", dataIndex: "received" },
+              { title: "Viewers opened", dataIndex: "opened" },
+            ]} />,
+          },
+
+          {
             key: "templates",
             label: `Expiry & System Templates (${templates.length})`,
             children: (
@@ -254,12 +290,40 @@ export const NotificationsPage: React.FC = () => {
             label: "Send FCM Push",
             children: (
               <Card style={{ maxWidth: 640 }}>
-                <Form form={pushForm} layout="vertical" onFinish={sendPush} initialValues={{ topic: "all_users" }}>
-                  <Form.Item name="topic" label="Topic">
-                    <Input placeholder="all_users or new_releases" />
+                <Form form={pushForm} layout="vertical" onFinish={sendPush} initialValues={{ audience: "all", category: "release" }}>
+                  <Form.Item name="audience" label="Audience" rules={[{ required: true }]}>
+                    <Select options={[
+                      { value: "all", label: "All active accounts" },
+                      { value: "user", label: "Specific user" },
+                      { value: "watchlist", label: "Viewers who saved this title" },
+                      { value: "language", label: "Viewers with saved titles in this language" },
+                    ]} />
                   </Form.Item>
-                  <Form.Item name="userId" label="Or Specific User ID (overrides topic)" rules={[{ pattern: /^[1-9]\d*$/, message: "Enter the numeric ID from Users." }]}>
-                    <Input inputMode="numeric" placeholder="Optional numeric user ID" />
+                  <Form.Item name="category" label="Category" rules={[{ required: true }]}>
+                    <Select options={[
+                      { value: "release", label: "Release update" },
+                      { value: "promotion", label: "Promotion" },
+                      { value: "account", label: "Account alert" },
+                    ]} />
+                  </Form.Item>
+                  <Form.Item noStyle shouldUpdate={(a, b) => a.audience !== b.audience}>
+                    {({ getFieldValue }) => {
+                      const audience = getFieldValue("audience");
+                      return <>
+                        {audience === "user" && <Form.Item name="userId" label="User ID" preserve={false} rules={[{ required: true, pattern: /^[1-9]\d*$/ }]}>
+                          <Input inputMode="numeric" />
+                        </Form.Item>}
+                        {audience === "language" && <Form.Item name="language" label="Language code" preserve={false} rules={[{ required: true }]}>
+                          <Input placeholder="kn, hi, ta or te" />
+                        </Form.Item>}
+                        <Form.Item name="contentId" label="Linked title" rules={[{ required: audience === "language" || audience === "watchlist" }]}>
+                          <Select allowClear showSearch filterOption={false} onSearch={setTitleSearch} options={titleOptions} loading={titleLoading} placeholder="Search titles" />
+                        </Form.Item>
+                      </>;
+                    }}
+                  </Form.Item>
+                  <Form.Item name="scheduledAt" label="Schedule (local time)">
+                    <Input type="datetime-local" />
                   </Form.Item>
                   <Form.Item name="title" label="Title" rules={[{ required: true }]}>
                     <Input placeholder="New Release!" />

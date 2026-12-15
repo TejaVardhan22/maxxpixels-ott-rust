@@ -38,7 +38,7 @@ import { CatalogItem, getBackgroundUrl, getPosterUrl } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { Toast } from '../../components/Toast';
 import { AdMobBanner } from '../../components/AdMobBanner';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { ApiClient } from '../../services/apiClient';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const CARD_MEDIA_HEIGHT = Math.round((SCREEN_WIDTH - 32) * (9 / 16));
@@ -208,16 +208,16 @@ export const NewHotScreen: React.FC = () => {
   const [remindedIds, setRemindedIds] = useState<Record<string, boolean>>({});
   const [watchlistMap, setWatchlistMap] = useState<Record<string, boolean>>({});
 
-  // Load saved reminders on mount
   useEffect(() => {
-    AsyncStorage.getItem('@maxx_reminders').then((data) => {
-      if (data) {
-        try {
-          setRemindedIds(JSON.parse(data));
-        } catch {}
-      }
-    });
-  }, []);
+    let current = true;
+    setRemindedIds({});
+    if (user?.id) {
+      void ApiClient.getApi('notifications/reminders').then((ids) => {
+        if (current && Array.isArray(ids)) setRemindedIds(Object.fromEntries(ids.map(id => [String(id), true])));
+      }).catch(() => {});
+    }
+    return () => { current = false; };
+  }, [user?.id]);
 
   const loadData = useCallback(async (isRefresh = false) => {
     if (!isRefresh) setLoading(true);
@@ -316,21 +316,21 @@ export const NewHotScreen: React.FC = () => {
   );
 
   const toggleRemind = async (item: CatalogItem) => {
-    const key = String(item.id);
-    const nextState = !remindedIds[key];
-    const updated = { ...remindedIds, [key]: nextState };
-    if (!nextState) {
-      delete updated[key];
+    if (!AuthService.authToken) {
+      Toast.info('Sign in to save a release reminder.');
+      navigation.navigate('Login');
+      return;
     }
-    setRemindedIds(updated);
+    const id = Number(item.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return;
+    const next = !remindedIds[String(id)];
     try {
-      await AsyncStorage.setItem('@maxx_reminders', JSON.stringify(updated));
-    } catch {}
-
-    if (nextState) {
-      Toast.success(`We will notify you as soon as "${item.name}" arrives!`, '🔔 Reminder Set');
-    } else {
-      Toast.info(`Reminder removed for "${item.name}".`, 'Reminder Cancelled');
+      if (next) await ApiClient.putApi(`notifications/reminders/${id}`, {});
+      else await ApiClient.deleteApi(`notifications/reminders/${id}`);
+      setRemindedIds(previous => ({ ...previous, [String(id)]: next }));
+      Toast.info(next ? 'Release reminder saved.' : 'Release reminder removed.');
+    } catch {
+      Toast.error('Could not update the reminder. Please try again.');
     }
   };
 

@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -15,12 +14,14 @@ type NotificationWorker struct {
 	running bool
 	stopCh  chan struct{}
 	wg      sync.WaitGroup
+	process func(context.Context) error
 }
 
 // NewNotificationWorker creates a new NotificationWorker.
-func NewNotificationWorker() *NotificationWorker {
+func NewNotificationWorker(process func(context.Context) error) *NotificationWorker {
 	return &NotificationWorker{
-		stopCh: make(chan struct{}),
+		stopCh:  make(chan struct{}),
+		process: process,
 	}
 }
 
@@ -60,21 +61,12 @@ func (w *NotificationWorker) run() {
 			log.Println("[notification-worker] shutting down")
 			return
 		case <-ticker.C:
-			if err := w.processPendingNotifications(context.Background()); err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			err := w.process(ctx)
+			cancel()
+			if err != nil {
 				log.Printf("[notification-worker] error: %v", err)
 			}
 		}
 	}
 }
-
-// processPendingNotifications is the unit of work run on each tick.
-// It runs inside a goroutine and should never block the HTTP handlers.
-func (w *NotificationWorker) processPendingNotifications(ctx context.Context) error {
-	// In production: fetch pending notifications from DB/queue and dispatch them.
-	_ = ctx
-	fmt.Println("[notification-worker] processing pending notifications (tick)")
-	return nil
-}
-
-// Ensure NotificationWorker implements compile-time checks.
-var _ = sync.Mutex{}

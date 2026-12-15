@@ -159,6 +159,33 @@ func (c *AdminOpsController) AdminNotifications(w http.ResponseWriter, r *http.R
 	ctx := r.Context()
 	_, parts := StripPrefixes(r.URL.Path, "api/v1/admin/notifications", "api/admin/notifications", "admin/notifications")
 
+	if len(parts) == 1 && parts[0] == "campaigns" {
+		switch r.Method {
+		case http.MethodGet:
+			rows, err := c.svc.ListPushCampaigns(ctx)
+			if err != nil {
+				WriteServiceError(w, err)
+				return
+			}
+			WriteJSON(w, rows)
+		case http.MethodPost:
+			var input service.PushCampaignInput
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+				WriteErrorJSON(w, http.StatusBadRequest, "Invalid campaign details.")
+				return
+			}
+			id, err := c.svc.CreatePushCampaign(ctx, input)
+			if err != nil {
+				WriteServiceError(w, err)
+				return
+			}
+			WriteStatusJSON(w, http.StatusAccepted, map[string]interface{}{"id": id, "status": "queued"})
+		default:
+			WriteErrorJSON(w, http.StatusMethodNotAllowed, "Method not allowed.")
+		}
+		return
+	}
+
 	if len(parts) >= 1 && parts[0] == "templates" {
 		if len(parts) == 1 {
 			if r.Method == http.MethodGet {
@@ -756,6 +783,55 @@ func (c *AdminOpsController) UserNotifications(w http.ResponseWriter, r *http.Re
 	uid := ExtractUserID(r, c.jwtSecret)
 	ctx := r.Context()
 	_, parts := StripPrefixes(r.URL.Path, "api/v1/notifications", "api/notifications", "notifications")
+
+	if len(parts) == 1 && parts[0] == "preferences" && (r.Method == http.MethodGet || r.Method == http.MethodPut) {
+		var update *service.PushPreferences
+		if r.Method == http.MethodPut {
+			var input struct {
+				Releases   *bool
+				Promotions *bool
+			}
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Releases == nil || input.Promotions == nil {
+				WriteErrorJSON(w, http.StatusBadRequest, "Provide both notification preferences.")
+				return
+			}
+			update = &service.PushPreferences{Releases: *input.Releases, Promotions: *input.Promotions}
+		}
+		out, err := c.svc.ViewerPushPreferences(ctx, uid, update)
+		if err != nil {
+			WriteServiceError(w, err)
+			return
+		}
+		WriteJSON(w, out)
+		return
+	}
+	if len(parts) == 1 && parts[0] == "reminders" && r.Method == http.MethodGet {
+		rows, err := c.svc.ViewerReleaseReminders(ctx, uid)
+		if err != nil {
+			WriteServiceError(w, err)
+			return
+		}
+		WriteJSON(w, rows)
+		return
+	}
+	if len(parts) == 2 && parts[0] == "reminders" && (r.Method == http.MethodPut || r.Method == http.MethodDelete) {
+		id, _ := strconv.ParseInt(parts[1], 10, 64)
+		if err := c.svc.SetViewerReleaseReminder(ctx, uid, id, r.Method == http.MethodPut); err != nil {
+			WriteServiceError(w, err)
+			return
+		}
+		WriteJSON(w, map[string]bool{"enabled": r.Method == http.MethodPut})
+		return
+	}
+	if len(parts) == 2 && (parts[1] == "open" || parts[1] == "received") && r.Method == http.MethodPost {
+		id, _ := strconv.ParseInt(parts[0], 10, 64)
+		if err := c.svc.RecordPushEvent(ctx, uid, id, parts[1]); err != nil {
+			WriteServiceError(w, err)
+			return
+		}
+		WriteJSON(w, map[string]bool{"ok": true})
+		return
+	}
 
 	if len(parts) == 0 && r.Method == http.MethodGet {
 		resp, err := c.svc.ListUserNotifications(ctx, uid)

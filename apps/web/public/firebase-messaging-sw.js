@@ -43,7 +43,11 @@ messaging.onBackgroundMessage((payload) => {
 // Handle notification click → open the URL or focus app
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const url = event.notification.data?.click_action || '/';
+  const target = new URL(event.notification.data?.click_action || '/notifications', self.location.origin);
+  if (target.origin !== self.location.origin) return;
+  const id = event.notification.data?.notificationId;
+  if (id && /^[1-9][0-9]*$/.test(id)) target.searchParams.set('pushNotification', id);
+  const url = target.href;
 
   if (event.action === 'dismiss') return;
 

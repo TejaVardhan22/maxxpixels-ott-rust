@@ -122,8 +122,27 @@ export function OneSignalProvider() {
       });
   }, [isLoggedIn, user?.id, user?.auth_token]);
 
+  useEffect(() => {
+    const token = getUserToken();
+    const url = new URL(window.location.href);
+    const id = url.searchParams.get('pushNotification');
+    if (!isLoggedIn || !token || !id || !/^[1-9]\d*$/.test(id)) return;
+    url.searchParams.delete('pushNotification');
+    window.history.replaceState(window.history.state, '', url);
+    void fetch(`/api/v1/notifications/${id}/open`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` }, keepalive: true,
+    }).catch(() => {});
+  }, [isLoggedIn]);
+
   const showForegroundNotification = useCallback((payload: { notification?: { title?: string; body?: string; image?: string }; data?: Record<string, string> }) => {
     if (Notification.permission !== 'granted') return;
+    const token = getUserToken();
+    const id = payload.data?.notificationId;
+    if (token && id && /^[1-9][0-9]*$/.test(id)) {
+      void fetch(`/api/v1/notifications/${id}/received`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
     const notification = new Notification(payload.notification?.title || 'MaxxPixels', {
       body: payload.notification?.body,
       icon: payload.notification?.image || '/favicon.ico',
@@ -132,7 +151,10 @@ export function OneSignalProvider() {
     notification.onclick = () => {
       window.focus();
       const link = payload.data?.link || payload.data?.url || '/notifications';
-      window.location.assign(link.startsWith('/') && !link.startsWith('//') && !/[\\\x00-\x20\x7f]/.test(link) ? link : '/notifications');
+      const target = new URL(link, window.location.origin);
+      const id = payload.data?.notificationId;
+      if (target.origin === window.location.origin && id && /^[1-9]\d*$/.test(id)) target.searchParams.set('pushNotification', id);
+      window.location.assign(link.startsWith('/') && !link.startsWith('//') && !/[\\\x00-\x20\x7f]/.test(link) && target.origin === window.location.origin ? target.href : '/notifications');
     };
   }, []);
 

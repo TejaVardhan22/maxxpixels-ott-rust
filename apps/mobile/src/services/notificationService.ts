@@ -8,6 +8,7 @@ export interface BackendNotification {
   title: string;
   message: string;
   image?: string;
+  actionUrl?: string;
   created_at?: string;
   is_read?: number;
 }
@@ -80,7 +81,8 @@ class NotificationServiceClass {
             id,
             title: item.title || item.name || 'MaxxPixels Alert',
             message: item.message || item.description || '',
-            image: AppConfig.normalizeMediaUrl(item.imageUrl || item.image || item.actionUrl),
+            image: AppConfig.normalizeMediaUrl(item.imageUrl || item.image),
+            actionUrl: item.actionUrl || item.action_url,
             created_at: item.createdAt || item.date || item.created_at,
             is_read: isRead ? 1 : 0,
           };

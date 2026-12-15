@@ -25,6 +25,7 @@ import {
   checkInitialNotification,
   onBackgroundNotificationOpened,
   onForegroundMessage,
+  onPushTokenRefresh,
 } from './src/services/pushNotificationService';
 import { ScreenSecurityGuard } from './src/components/ScreenSecurityGuard';
 import { AdMobService } from './src/services/adMobService';
@@ -285,14 +286,21 @@ const linking = {
 
 const navigationRef = createNavigationContainerRef<any>();
 
-function navigateToNotificationsFromPush() {
-  if (navigationRef.isReady()) {
-    navigationRef.navigate('Notifications');
+function navigateToNotificationsFromPush(data: Record<string, string>) {
+  const id = Number(data.contentId);
+  const notificationId = Number(data.notificationId);
+  if (Number.isSafeInteger(notificationId) && notificationId > 0) {
+    void ApiClient.postApi(`notifications/${notificationId}/open`, {}).catch(() => {});
   }
+  if (Number.isSafeInteger(id) && id > 0) {
+    navigationRef.navigate('Details', { movie: { id, name: 'Title', typeId: 1, videoType: 1 } });
+    return;
+  }
+  navigationRef.navigate('Notifications');
 }
 
 function App() {
-  const pendingPushOpenRef = useRef(false);
+  const pendingPushOpenRef = useRef<Record<string, string> | null>(null);
   const [maintenance, setMaintenance] = useState({
     active: false,
     message: '',
@@ -323,23 +331,33 @@ function App() {
       }
     });
 
+    const unsubscribeTokenRefresh = onPushTokenRefresh();
+
     // Listen for foreground push notifications and display in-app banner
     const unsubscribeForeground = onForegroundMessage((message) => {
+      const id = Number(message.data?.notificationId);
+      if (Number.isSafeInteger(id) && id > 0) {
+        void ApiClient.postApi(`notifications/${id}/received`, {}).catch(() => {});
+      }
       if (message.title || message.body) {
         SweetAlert.show({
           type: 'info',
           title: message.title || 'MaxxPixels Notification',
           message: message.body || 'You have received a new update from MaxxPixels.',
+          confirmText: 'Open',
+          onConfirm: () => {
+            if (navigationRef.isReady()) navigateToNotificationsFromPush(message.data || {});
+          },
         });
       }
     });
 
     // Open notification screen when user taps a push notification (background -> foreground)
-    const unsubscribeOpened = onBackgroundNotificationOpened(() => {
+    const unsubscribeOpened = onBackgroundNotificationOpened((data) => {
       if (navigationRef.isReady()) {
-        navigateToNotificationsFromPush();
+        navigateToNotificationsFromPush(data);
       } else {
-        pendingPushOpenRef.current = true;
+        pendingPushOpenRef.current = data;
       }
     });
 
@@ -347,18 +365,17 @@ function App() {
     checkInitialNotification().then((data) => {
       if (data) {
         if (navigationRef.isReady()) {
-          navigateToNotificationsFromPush();
+          navigateToNotificationsFromPush(data);
         } else {
-          pendingPushOpenRef.current = true;
+          pendingPushOpenRef.current = data;
         }
       }
     }).catch(() => {});
 
     return () => {
       appStateSub.remove();
-      if (typeof unsubscribeForeground === 'function') {
-        unsubscribeForeground();
-      }
+      unsubscribeTokenRefresh();
+      unsubscribeForeground();
       if (typeof unsubscribeOpened === 'function') {
         unsubscribeOpened();
       }
@@ -413,8 +430,9 @@ function App() {
             onReady={() => {
               ErrorTracker.setCurrentScreen(navigationRef.getCurrentRoute()?.name);
               if (pendingPushOpenRef.current) {
-                pendingPushOpenRef.current = false;
-                navigateToNotificationsFromPush();
+                const data = pendingPushOpenRef.current;
+                pendingPushOpenRef.current = null;
+                navigateToNotificationsFromPush(data);
               }
             }}
             onStateChange={() => {

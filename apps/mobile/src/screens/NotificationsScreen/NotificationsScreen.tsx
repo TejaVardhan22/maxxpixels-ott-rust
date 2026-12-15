@@ -5,6 +5,7 @@ import {
   Image,
   RefreshControl,
   StyleSheet,
+  Switch,
   Text,
   TouchableOpacity,
   View,
@@ -14,13 +15,39 @@ import { useNavigation } from '@react-navigation/native';
 import { ArrowLeft, Bell, BellOff, Trash2, X } from 'lucide-react-native';
 import { AppTheme } from '../../core/theme';
 import { BackendNotification, NotificationService } from '../../services/notificationService';
+import { ApiClient } from '../../services/apiClient';
 import { useAuth } from '../../context/AuthContext';
 import { Toast } from '../../components/Toast';
 
 export const NotificationsScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
-  const { isLoggedIn } = useAuth();
+  const { isLoggedIn, user } = useAuth();
+  const [preferences, setPreferences] = useState<{ releases: boolean; promotions: boolean }>();
+  const [savingPreferences, setSavingPreferences] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setPreferences(undefined);
+    if (user?.id) void ApiClient.getApi('notifications/preferences').then(value => {
+      if (active && typeof value?.releases === 'boolean' && typeof value?.promotions === 'boolean') setPreferences(value);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [user?.id]);
+
+  const savePreference = async (key: 'releases' | 'promotions', enabled: boolean) => {
+    if (!preferences || savingPreferences) return;
+    setSavingPreferences(true);
+    const next = { ...preferences, [key]: enabled };
+    try {
+      await ApiClient.putApi('notifications/preferences', next);
+      setPreferences(next);
+    } catch {
+      Toast.error('Could not save notification preferences.');
+    } finally {
+      setSavingPreferences(false);
+    }
+  };
 
   const [notifications, setNotifications] = useState<BackendNotification[]>([]);
   const [loading, setLoading] = useState(true);
@@ -85,6 +112,16 @@ export const NotificationsScreen: React.FC = () => {
         )}
       </View>
 
+      {isLoggedIn && preferences && (
+        <View style={{ paddingHorizontal: 20, paddingVertical: 8 }}>
+          {(['releases', 'promotions'] as const).map(key => (
+            <View key={key} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={styles.title}>{key === 'releases' ? 'Release updates and reminders' : 'Promotions'}</Text>
+              <Switch value={preferences[key]} disabled={savingPreferences} onValueChange={value => savePreference(key, value)} />
+            </View>
+          ))}
+        </View>
+      )}
       {!isLoggedIn ? (
         <View style={styles.centerEmpty}>
           <BellOff size={48} color="#64748B" />
@@ -131,13 +168,17 @@ export const NotificationsScreen: React.FC = () => {
                 </View>
               )}
 
-              <View style={styles.infoWrap}>
+              <TouchableOpacity style={styles.infoWrap} onPress={() => {
+                if (item.id > 0) void ApiClient.postApi(`notifications/${item.id}/open`, {}).catch(() => {});
+                const slug = item.actionUrl?.match(/^\/(?:movies|shows)\/([a-zA-Z0-9-]+)$/)?.[1];
+                if (slug) navigation.navigate('Details', { movie: { id: slug, slug, name: item.title, typeId: 1, videoType: 1 } });
+              }}>
                 <Text style={styles.title}>{item.title}</Text>
                 <Text style={styles.message}>{item.message}</Text>
                 {item.created_at ? (
                   <Text style={styles.time}>{item.created_at}</Text>
                 ) : null}
-              </View>
+              </TouchableOpacity>
 
               <TouchableOpacity
                 activeOpacity={0.7}

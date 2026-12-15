@@ -15,12 +15,16 @@ messaging.onBackgroundMessage((payload) => {
     body: notification.body || data.body || '',
     icon: notification.image || data.icon || '/favicon.ico',
     image: notification.image || data.image,
-    data: { link: data.link || data.url || '/notifications' },
+    data: { link: data.link || data.url || '/notifications', notificationId: data.notificationId },
   });
 });
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const link = event.notification.data?.link || '/notifications';
+  const target = new URL(event.notification.data?.link || '/notifications', self.location.origin);
+  if (target.origin !== self.location.origin) return;
+  const id = event.notification.data?.notificationId;
+  if (id && /^[1-9][0-9]*$/.test(id)) target.searchParams.set('pushNotification', id);
+  const link = target.href;
   event.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windows) => {
     const sameOrigin = windows.find((client) => new URL(client.url).origin === self.location.origin);
     if (sameOrigin) {

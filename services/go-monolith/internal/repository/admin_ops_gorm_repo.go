@@ -858,7 +858,10 @@ func (r *adminOpsGormRepo) RevokeDeviceByID(ctx context.Context, id int64) error
 
 func (r *adminOpsGormRepo) ListUserNotifications(ctx context.Context, userID int64) ([]map[string]interface{}, int64, error) {
 	rows := make([]map[string]interface{}, 0)
-	err := r.db.WithContext(ctx).Table("user_notifications").Where("user_id = ?", userID).Order("id DESC").Limit(100).Find(&rows).Error
+	err := r.db.WithContext(ctx).Table("user_notifications u").
+		Select("u.*, n.title, n.body, n.message, n.type, n.action_url, n.created_at AS created_at").
+		Joins("LEFT JOIN notifications n ON n.id=u.notification_id").Where("u.user_id = ?", userID).
+		Order("u.id DESC").Limit(100).Find(&rows).Error
 	var unread int64
 	r.db.WithContext(ctx).Table("user_notifications").Where("user_id = ? AND COALESCE(is_read,false) = false", userID).Count(&unread)
 	for i := range rows {

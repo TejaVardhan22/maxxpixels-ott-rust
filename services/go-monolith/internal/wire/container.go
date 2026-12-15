@@ -335,7 +335,7 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, redisStore *cache.Store) *
 	analyticsV2Handler := handler.NewAnalyticsV2Handler(analyticsService)
 
 	// --- Workers ---
-	notificationWorker := worker.NewNotificationWorker()
+	notificationWorker := worker.NewNotificationWorker(adminOpsDomainSvc.RunPushCampaigns)
 	analyticsWorker := worker.NewAnalyticsWorker()
 	billingWorker := worker.NewBillingWorker(commerceDomainSvc.ReconcileRazorpaySubscriptionBatch)
 	eventWorker := worker.NewEventWorker()
