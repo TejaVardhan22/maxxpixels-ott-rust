@@ -19,6 +19,9 @@ export class AdMobService {
   private static _interstitialAd: InterstitialAd | null = null;
   private static _interstitialLoadedListeners: Set<() => void> = new Set();
   private static _interstitialLoading = false;
+  private static _interstitialUnitId: string | null = null;
+  private static _disposeInterstitial: (() => void) | null = null;
+
   private static _interstitialRetries = 0;
   private static _isShowingInterstitial = false;
 
@@ -74,6 +77,10 @@ export class AdMobService {
         }
 
         this._initialized = true;
+        SettingsService.onRemoteSettingsChanged(() => {
+          if (!this._isShowingInterstitial && !this.isAdMobEnabled()) this.clearInterstitial();
+          if (this.isAdMobEnabled()) this.preloadInterstitial();
+        });
         console.log('[AdMobService] Google Mobile Ads SDK initialized successfully.');
         this.notifyReady();
 
@@ -84,9 +91,7 @@ export class AdMobService {
         }
       } catch (error) {
         console.warn('[AdMobService] Failed to initialize Google Mobile Ads:', error);
-        // Mark ready so UI components can still attempt ad load / fallback
-        this._initialized = true;
-        this.notifyReady();
+        // Keep the SDK unready so a later foreground transition can retry initialization.
       } finally {
         this._initPromise = null;
       }
@@ -156,9 +161,8 @@ export class AdMobService {
     return /^ca-app-pub-\d{16}\/\d{10}$/.test(id.trim());
   }
 
-  public static getBannerAdUnitId(): string {
-    // Production-only: banners always use the real ad unit (no TestIds fallback,
-    // even in dev builds). Remote setting admob_banner_id overrides when valid.
+  public static getBannerAdUnitId(adaptive = false): string {
+    if (this.isTestMode()) return adaptive ? TestIds.ADAPTIVE_BANNER : TestIds.BANNER;
     const remoteId = SettingsService.getRemoteSetting('admob_banner_id', '').trim();
     if (this.isValidAdUnitId(remoteId)) {
       return remoteId;
@@ -200,18 +204,30 @@ export class AdMobService {
     return '';
   }
 
+  private static clearInterstitial(): void {
+    this._disposeInterstitial?.();
+    this._disposeInterstitial = null;
+    this._interstitialAd = null;
+    this._interstitialLoading = false;
+  }
+
   public static preloadInterstitial(overrideId?: string): void {
     if (!this.isAdMobEnabled()) return;
     if (!this._initialized) {
       this.init().catch(() => {});
       return;
     }
-    if (this._interstitialAd && this._interstitialAd.loaded) return;
-    if (this._interstitialLoading) return;
+    if (this._isShowingInterstitial) return;
+    const adUnitId = overrideId || this.getInterstitialAdUnitId();
+    if (this._interstitialUnitId !== adUnitId) {
+      this.clearInterstitial();
+      this._interstitialRetries = 0;
+    }
+    if (this._interstitialAd?.loaded || this._interstitialLoading) return;
+    this._interstitialUnitId = adUnitId;
     this._interstitialLoading = true;
 
     try {
-      const adUnitId = overrideId || this.getInterstitialAdUnitId();
       console.log(`[AdMobService] Preloading interstitial ad with ID: ${adUnitId}`);
       const interstitial = InterstitialAd.createForAdRequest(adUnitId, {
         requestNonPersonalizedAdsOnly: false,
@@ -233,20 +249,12 @@ export class AdMobService {
 
       const unsubscribeClosed = interstitial.addAdEventListener(AdEventType.CLOSED, () => {
         console.log('[AdMobService] Interstitial ad closed.');
-        this._interstitialAd = null;
-        unsubscribeLoaded();
-        unsubscribeClosed();
-        unsubscribeError();
-        setTimeout(() => this.preloadInterstitial(), 4000);
+        this.clearInterstitial();
       });
 
       const unsubscribeError = interstitial.addAdEventListener(AdEventType.ERROR, (err) => {
         console.warn(`[AdMobService] Interstitial load error (${adUnitId}):`, err);
-        this._interstitialAd = null;
-        this._interstitialLoading = false;
-        unsubscribeLoaded();
-        unsubscribeClosed();
-        unsubscribeError();
+        this.clearInterstitial();
 
         // Notify any waiting caller so UI navigation is never blocked
         this._interstitialLoadedListeners.forEach((cb) => {
@@ -262,15 +270,21 @@ export class AdMobService {
         setTimeout(() => this.preloadInterstitial(), delay);
       });
 
+      this._disposeInterstitial = () => {
+        unsubscribeLoaded();
+        unsubscribeClosed();
+        unsubscribeError();
+      };
       interstitial.load();
     } catch (e) {
-      this._interstitialLoading = false;
+      this.clearInterstitial();
       console.warn('[AdMobService] Interstitial preload exception:', e);
     }
   }
 
   private static displayLoadedInterstitial(proceed: () => void, placement: string): void {
-    if (!this._interstitialAd || !this._interstitialAd.loaded) {
+    if (!this.isAdMobEnabled() || !this._interstitialAd?.loaded ||
+      this._interstitialUnitId !== this.getInterstitialAdUnitId()) {
       proceed();
       this.preloadInterstitial();
       return;
@@ -278,7 +292,12 @@ export class AdMobService {
 
     console.log(`[AdMobService] Showing interstitial ad (placement: "${placement}")`);
     this._isShowingInterstitial = true;
-    this.reportAdEvent({ providerCode: 'admob', eventType: 'IMPRESSION', metadata: { placement, format: 'interstitial' } });
+    const testAd = this._interstitialUnitId === TestIds.INTERSTITIAL;
+    const unImpression = this._interstitialAd.addAdEventListener(AdEventType.IMPRESSION, () => {
+      if (!testAd) {
+        void this.reportAdEvent({ providerCode: 'admob', eventType: 'IMPRESSION', metadata: { placement, format: 'interstitial' } });
+      }
+    });
 
     let finished = false;
     const finishOnce = () => {
@@ -287,6 +306,8 @@ export class AdMobService {
         this._isShowingInterstitial = false;
         unClosed();
         unError();
+        unImpression();
+        this.clearInterstitial();
         proceed();
         setTimeout(() => this.preloadInterstitial(), 3000);
       }
@@ -325,7 +346,7 @@ export class AdMobService {
       return;
     }
 
-    if (this._interstitialAd && this._interstitialAd.loaded) {
+    if (this._interstitialAd?.loaded && this._interstitialUnitId === this.getInterstitialAdUnitId()) {
       this.displayLoadedInterstitial(proceed, placement);
       return;
     }

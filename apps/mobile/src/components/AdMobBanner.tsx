@@ -1,85 +1,75 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { View, StyleSheet, StyleProp, ViewStyle } from 'react-native';
-import { BannerAd, BannerAdSize } from 'react-native-google-mobile-ads';
+import { BannerAd, BannerAdSize, TestIds } from 'react-native-google-mobile-ads';
 import { AdMobService } from '../services/adMobService';
+import { SettingsService } from '../services/settingsService';
 
 interface AdMobBannerProps {
   size?: BannerAdSize;
   style?: StyleProp<ViewStyle>;
 }
 
-/**
- * Production-only AdMob banner.
- * - No Google Test banner fallbacks: only the real (production) ad unit is requested.
- * - The component collapses (renders nothing / takes no layout space) until a
- *   real ad has actually loaded from Google, so there is no empty reserved area.
- */
-export const AdMobBanner: React.FC<AdMobBannerProps> = ({
-  size = BannerAdSize.ANCHORED_ADAPTIVE_BANNER,
-  style,
-}) => {
-  const [sdkReady, setSdkReady] = useState<boolean>(() => AdMobService.isInitialized());
-  const [isLoaded, setIsLoaded] = useState(false);
-  const [unitId, setUnitId] = useState<string>(() => AdMobService.getBannerAdUnitId());
-  const [adSize, setAdSize] = useState<BannerAdSize>(size);
-  const [reloadKey, setReloadKey] = useState(0);
-  const retriesRef = useRef(0);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+function ActiveBanner({ unitId, size, style }: AdMobBannerProps & { unitId: string; size: BannerAdSize }) {
+  const [loaded, setLoaded] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
+  const retries = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  useEffect(() => {
-    AdMobService.init().catch(() => {});
-    const unsubscribe = AdMobService.onReady(() => {
-      const resolvedId = AdMobService.getBannerAdUnitId();
-      setUnitId(resolvedId);
-      setSdkReady(true);
-    });
-
-    return () => {
-      unsubscribe();
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
-  }, []);
-
-  if (!AdMobService.isAdMobEnabled() || !sdkReady) {
-    return null;
-  }
+  useEffect(() => () => clearTimeout(timer.current), []);
 
   return (
     <View
-      style={[
-        isLoaded ? styles.container : styles.collapsedContainer,
-        isLoaded ? style : undefined,
-      ]}
-      pointerEvents={isLoaded ? 'auto' : 'none'}
+      style={[loaded ? styles.container : styles.collapsed, loaded ? style : undefined]}
+      pointerEvents={loaded ? 'auto' : 'none'}
     >
       <BannerAd
-        key={`${unitId}_${adSize}_${reloadKey}`}
+        key={retryKey}
         unitId={unitId}
-        size={adSize}
-        requestOptions={{
-          requestNonPersonalizedAdsOnly: false,
-        }}
+        size={size}
         onAdLoaded={() => {
-          console.log(`[AdMobBanner] Successfully loaded banner (${unitId}, size=${adSize})`);
-          retriesRef.current = 0;
-          setIsLoaded(true);
+          clearTimeout(timer.current);
+          retries.current = 0;
+          setLoaded(true);
         }}
-        onAdFailedToLoad={(error) => {
-          console.warn(
-            `[AdMobBanner] Failed to load banner ad (${unitId}, size=${adSize}):`,
-            error,
-          );
-          setIsLoaded(false);
-          const delay = Math.min(60000, 15000 * Math.pow(2, Math.min(retriesRef.current, 2)));
-          retriesRef.current += 1;
-          if (timerRef.current) clearTimeout(timerRef.current);
-          timerRef.current = setTimeout(() => {
-            setReloadKey((k) => k + 1);
-          }, delay);
+        onAdImpression={() => {
+          if (unitId !== TestIds.BANNER && unitId !== TestIds.ADAPTIVE_BANNER) {
+            void AdMobService.reportAdEvent({
+              providerCode: 'admob', eventType: 'IMPRESSION', metadata: { format: 'banner' },
+            });
+          }
+        }}
+        onAdFailedToLoad={error => {
+          console.warn('[AdMobBanner] Request failed:', error);
+          setLoaded(false);
+          clearTimeout(timer.current);
+          const delay = Math.min(60_000, 15_000 * Math.pow(2, Math.min(retries.current++, 2)));
+          timer.current = setTimeout(() => setRetryKey(key => key + 1), delay);
         }}
       />
     </View>
   );
+}
+
+export const AdMobBanner: React.FC<AdMobBannerProps> = ({
+  size = BannerAdSize.ANCHORED_ADAPTIVE_BANNER, style,
+}) => {
+  const [unitId, setUnitId] = useState('');
+
+  useEffect(() => {
+    const update = () => {
+      const adaptive = size === BannerAdSize.ANCHORED_ADAPTIVE_BANNER || size === BannerAdSize.INLINE_ADAPTIVE_BANNER;
+      setUnitId(AdMobService.isInitialized() && AdMobService.isAdMobEnabled() ? AdMobService.getBannerAdUnitId(adaptive) : '');
+    };
+    const unsubscribeReady = AdMobService.onReady(update);
+    const unsubscribeSettings = SettingsService.onRemoteSettingsChanged(update);
+    void AdMobService.init();
+    return () => {
+      unsubscribeReady();
+      unsubscribeSettings();
+    };
+  }, [size]);
+
+  return unitId ? <ActiveBanner key={`${unitId}:${size}`} unitId={unitId} size={size} style={style} /> : null;
 };
 
 const styles = StyleSheet.create({
@@ -90,7 +80,7 @@ const styles = StyleSheet.create({
     width: '100%',
     marginVertical: 6,
   },
-  collapsedContainer: {
+  collapsed: {
     alignItems: 'center',
     justifyContent: 'center',
     width: '100%',

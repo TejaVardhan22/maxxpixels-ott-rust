@@ -18,6 +18,12 @@ export class SettingsService {
   private static _cellularData = 'Automatic'; // Automatic, Save Data
   private static _playerTheme = 'netflix'; // netflix, hotstar
   private static _remoteSettings: Record<string, string> = {};
+  private static _remoteListeners = new Set<() => void>();
+
+  public static onRemoteSettingsChanged(listener: () => void): () => void {
+    this._remoteListeners.add(listener);
+    return () => { this._remoteListeners.delete(listener); };
+  }
 
   public static async init(): Promise<void> {
     try {
@@ -61,6 +67,8 @@ export class SettingsService {
           if (remoteDsn && !AppConfig.sentryDsn) {
             AppConfig.setCustomSentryDsn(remoteDsn);
           }
+          for (const listener of this._remoteListeners) listener();
+
         }
       }
     } catch {}

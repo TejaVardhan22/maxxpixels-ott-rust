@@ -5,6 +5,9 @@ import { ReloadOutlined, CheckOutlined, CloseOutlined, SaveOutlined, EyeOutlined
 import { apiGet, apiPost, apiPut, extractArray } from "../../providers/api";
 import { ProducerMFASetting } from "../../components/ProducerMFASetting";
 
+const ADMOB_UNIT_ID = /^ca-app-pub-[0-9]{16}\/[0-9]{10}$/;
+const ADMOB_APP_ID = /^ca-app-pub-[0-9]{16}~[0-9]{10}$/;
+
 const PRODUCER_PORTAL_URL = "https://producer.maxxpixels.com/login";
 
 const copyProducerLoginDetails = (email?: string, password?: string) => {
@@ -140,13 +143,19 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
   const saveAdSettings = async () => {
     try {
       const vals = await form.validateFields();
+      const bannerId = (vals.admob_banner_id || "").trim();
+      const interstitialId = (vals.admob_interstitial_id || "").trim();
+      if (bannerId && bannerId === interstitialId) {
+        form.setFields([{ name: "admob_interstitial_id", errors: ["Use a separate Interstitial ad unit ID."] }]);
+        return;
+      }
       setSaving(true);
       await apiPut("/admin/settings", {
         admob_enabled: vals.admob_enabled ? "true" : "false",
         admob_test_mode: vals.admob_test_mode ? "true" : "false",
-        admob_app_id: vals.admob_app_id || "",
-        admob_banner_id: vals.admob_banner_id || "",
-        admob_interstitial_id: vals.admob_interstitial_id || "",
+        admob_app_id: (vals.admob_app_id || "").trim(),
+        admob_banner_id: bannerId,
+        admob_interstitial_id: interstitialId,
         admob_rewarded_id: vals.admob_rewarded_id || "",
         admob_native_id: vals.admob_native_id || "",
         meta_enabled: vals.meta_enabled ? "true" : "false",
@@ -325,7 +334,7 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
             label: `Ads & AdMob (${ads.length})`,
             children: (
               <Space direction="vertical" style={{ width: "100%" }} size={16}>
-                <Alert type="info" showIcon message="AdMob configuration" description="Set your Google AdMob App ID and Ad Unit IDs. Mobile clients read these from /api/v1/settings (admob_* keys)." />
+                <Alert type="info" showIcon message="Google AdMob direct serving" description="In Google AdMob, create separate Standard Banner and Interstitial units for MaxxPixels Android. Keep Partner bidding off for these units. Use Test Mode to verify both formats with Google test ads." />
                 <Row gutter={16}>
                   <Col xs={24} md={6}><Card size="small"><Statistic title="Impressions" value={perf.impressions || 0} /></Card></Col>
                   <Col xs={24} md={6}><Card size="small"><Statistic title="Clicks" value={perf.clicks || 0} /></Card></Col>
@@ -347,9 +356,9 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
                     <Row gutter={12}>
                       <Col xs={24} md={8}><Form.Item name="admob_enabled" label="AdMob Enabled" valuePropName="checked"><Switch /></Form.Item></Col>
                       <Col xs={24} md={8}><Form.Item name="admob_test_mode" label="Test Mode" valuePropName="checked"><Switch /></Form.Item></Col>
-                      <Col xs={24} md={24}><Form.Item name="admob_app_id" label="AdMob App ID"><Input placeholder="ca-app-pub-xxxxxxxxxxxxxxxx~yyyyyyyyyy" /></Form.Item></Col>
-                      <Col xs={24} md={12}><Form.Item name="admob_banner_id" label="Banner Ad Unit ID"><Input placeholder="ca-app-pub-.../..." /></Form.Item></Col>
-                      <Col xs={24} md={12}><Form.Item name="admob_interstitial_id" label="Interstitial Ad Unit ID"><Input placeholder="ca-app-pub-.../..." /></Form.Item></Col>
+                      <Col xs={24} md={24}><Form.Item name="admob_app_id" label="AdMob App ID" extra="The Android SDK App ID is set in the app build." rules={[{ pattern: ADMOB_APP_ID, transform: value => value?.trim(), message: "Enter an AdMob App ID with a ~ separator." }]}><Input placeholder="ca-app-pub-xxxxxxxxxxxxxxxx~yyyyyyyyyy" /></Form.Item></Col>
+                      <Col xs={24} md={12}><Form.Item name="admob_banner_id" label="Standard Banner Ad Unit ID" rules={[{ pattern: ADMOB_UNIT_ID, transform: value => value?.trim(), message: "Enter an Ad Unit ID with a / separator." }]}><Input placeholder="ca-app-pub-.../..." /></Form.Item></Col>
+                      <Col xs={24} md={12}><Form.Item name="admob_interstitial_id" label="Standard Interstitial Ad Unit ID" rules={[{ pattern: ADMOB_UNIT_ID, transform: value => value?.trim(), message: "Enter an Ad Unit ID with a / separator." }]}><Input placeholder="ca-app-pub-.../..." /></Form.Item></Col>
                       <Col xs={24} md={12}><Form.Item name="admob_rewarded_id" label="Rewarded Ad Unit ID"><Input placeholder="ca-app-pub-.../..." /></Form.Item></Col>
                       <Col xs={24} md={12}><Form.Item name="admob_native_id" label="Native Ad Unit ID (optional)"><Input placeholder="ca-app-pub-.../..." /></Form.Item></Col>
                     </Row>
@@ -374,7 +383,7 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
                       <Col xs={24} md={12}><Form.Item name="ad_mediation_mode" label="Mediation Mode"><Input placeholder="BIDDING / WATERFALL / PRIORITY" /></Form.Item></Col>
                       <Col xs={24} md={12}><Form.Item name="ad_network_priority" label="Network Priority (comma-separated)"><Input placeholder="admob,meta,inmobi" /></Form.Item></Col>
                     </Row>
-                    <Alert style={{marginBottom:12}} type="warning" showIcon message="Real bidding/mediation requires mobile SDK mediation setup (AdMob Mediation/Bidding adapters for Meta & InMobi). This config controls which networks are active and preferred; the app must honor it." />
+                    <Alert style={{marginBottom:12}} type="warning" showIcon message="Configure mediation partners and bidding in the AdMob console with the corresponding SDK adapters. Standard AdMob units can serve directly." />
                     <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={saveAdSettings}>Save Ad Settings</Button>
                   </Form>
                 </Card>

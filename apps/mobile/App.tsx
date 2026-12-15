@@ -328,6 +328,7 @@ function App() {
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
         checkMaintenance().catch(() => {});
+        void AdMobService.init();
       }
     });
 

@@ -420,7 +420,7 @@ func AdsTxt(w http.ResponseWriter, r *http.Request) {
 }
 func AppAdsTxt(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Write([]byte("google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0\n"))
+	w.Write([]byte("google.com, pub-2191993313473081, DIRECT, f08c47fec0942fa0\n"))
 }
 
 // ============================================================
