@@ -28,15 +28,21 @@ func (r *adsGormRepo) ListActiveCampaigns(ctx context.Context) ([]map[string]int
 	return rows, err
 }
 
-func (r *adsGormRepo) GetContentTargetingMeta(ctx context.Context, contentID int64) (string, string) {
-	var cr struct {
-		Lang  string `gorm:"column:original_language_code"`
-		CType string `gorm:"column:content_type"`
+func (r *adsGormRepo) GetContentTargetingMeta(ctx context.Context, contentID int64) (string, string, string) {
+	var content struct {
+		OriginalLanguageCode string
+		ContentType          string
+		Monetization         string
 	}
-	r.db.WithContext(ctx).Table("contents").
-		Select("COALESCE(original_language_code,'') as original_language_code, COALESCE(content_type,'') as content_type").
-		Where("id = ?", contentID).Scan(&cr)
-	return cr.Lang, cr.CType
+	err := r.db.WithContext(ctx).Table("contents").
+		Select(`COALESCE(original_language_code,'') AS original_language_code, COALESCE(content_type,'') AS content_type,
+			COALESCE(NULLIF(BTRIM(monetization),''), NULLIF(BTRIM(access_type),''),
+				CASE WHEN is_premium THEN 'SVOD' ELSE 'AVOD' END) AS monetization`).
+		Where("id = ? AND UPPER(status) = 'PUBLISHED'", contentID).Scan(&content).Error
+	if err != nil {
+		return "", "", ""
+	}
+	return content.OriginalLanguageCode, content.ContentType, content.Monetization
 }
 
 func (r *adsGormRepo) ListCampaigns(ctx context.Context) ([]map[string]interface{}, error) {

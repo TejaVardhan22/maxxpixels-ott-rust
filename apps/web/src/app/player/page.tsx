@@ -167,7 +167,7 @@ function PlayerContent() {
           <div className="w-full overflow-hidden rounded-2xl border border-white/[0.08] bg-black shadow-2xl shadow-black/40">
             {playableUrl && !accessExpired ? (
               <div className="bg-black">
-                {isVideoAdsEnabled() ? (
+                {pending?.showAds === true && (pending.vastTagUrl || isVideoAdsEnabled()) ? (
                   <GoogleImaAdPlayer
                     contentSrc={playableUrl || fallbackUrl || ''}
                     poster={safePoster}
@@ -178,14 +178,14 @@ function PlayerContent() {
                     resumeAt={resumeAt}
                     onPlaybackProgress={syncContinueWatching}
                     adConfig={{
-                      enabled: pending?.showAds ?? true,
+                      enabled: true,
                       adTagUrl: pending?.vastTagUrl ?? undefined,
                       contentTitle: title,
                       videoId: adVideoId,
                       categoryId: adCategoryId,
                     }}
                   />
-                ) : adVideoId ? (
+                ) : pending?.showAds === true && adVideoId ? (
                   <AdAwareVideoPlayer
                     contentSrc={playableUrl || fallbackUrl || ''}
                     poster={safePoster}

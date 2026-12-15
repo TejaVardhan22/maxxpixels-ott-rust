@@ -447,15 +447,15 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 		s.incrementContentViewDeduped(ctx, contentID, uid, deviceID, clientIP)
 	}
 
-	var adQueue map[string]interface{}
+	adQueue := emptyAdQueue()
 	var firstVast interface{}
 	adsEnabled := false
-	if !isTrailer && s.adsService != nil {
+	if !isTrailer && adSupportedPlayback(mode) && s.adsService != nil {
 		langCode, _ := cn["originalLanguageCode"].(string)
 		cType, _ := cn["contentType"].(string)
 		adQueue, firstVast, adsEnabled = s.adsService.BuildAdQueue(ctx, contentID, deviceType, langCode, cType)
 	}
-	showAds := adsEnabled || mode == "AVOD"
+	showAds := !isTrailer && adSupportedPlayback(mode) && adsEnabled
 
 	return map[string]interface{}{
 		"data": map[string]interface{}{

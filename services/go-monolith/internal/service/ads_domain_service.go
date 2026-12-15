@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -14,12 +15,67 @@ import (
 
 // AdsDomainService handles ad queue assembly, targeting, provider management, and ad events.
 type AdsDomainService struct {
-	repo repositories.AdsAdminRepository
+	repo     repositories.AdsAdminRepository
+	settings repositories.SettingsAdminRepository
 }
 
 // NewAdsDomainService creates an AdsDomainService.
 func NewAdsDomainService(repo repositories.AdsAdminRepository) *AdsDomainService {
 	return &AdsDomainService{repo: repo}
+}
+
+const avodVASTSettingKey = "avod_vast_tag_url"
+const avodVASTHost = "ads.maxxpixels.com"
+
+func (s *AdsDomainService) SetVASTSettings(settings repositories.SettingsAdminRepository) {
+	s.settings = settings
+}
+
+func validAVODVASTTag(tag string) bool {
+	u, err := url.Parse(tag)
+	return err == nil && u.Scheme == "https" && strings.EqualFold(u.Host, avodVASTHost) &&
+		u.User == nil && u.Fragment == "" && u.Path != "" && u.Path != "/"
+}
+
+func (s *AdsDomainService) AVODVASTTag(ctx context.Context) (string, error) {
+	if s.settings == nil {
+		return "", nil
+	}
+	return s.settings.GetSettingValue(ctx, avodVASTSettingKey)
+}
+
+func (s *AdsDomainService) SaveAVODVASTTag(ctx context.Context, tag string) error {
+	tag = strings.TrimSpace(tag)
+	if tag != "" && !validAVODVASTTag(tag) {
+		return BadRequestErr("Enter the full HTTPS VAST tag URL on ads.maxxpixels.com, including its path.")
+	}
+	if s.settings == nil {
+		return fmt.Errorf("ad settings repository unavailable")
+	}
+	updated, err := s.settings.UpsertSettings(ctx, map[string]interface{}{avodVASTSettingKey: tag})
+	if err != nil {
+		return err
+	}
+	if updated != 1 {
+		return fmt.Errorf("could not save the AVOD VAST tag")
+	}
+	return nil
+}
+
+func adSupportedPlayback(mode string) bool {
+	switch strings.ToUpper(strings.TrimSpace(mode)) {
+	case "AVOD", "FREE":
+		return true
+	default:
+		return false
+	}
+}
+
+func emptyAdQueue() map[string]interface{} {
+	return map[string]interface{}{
+		"enabled": false, "pre_roll": []map[string]interface{}{},
+		"mid_roll": []map[string]interface{}{}, "post_roll": []map[string]interface{}{},
+	}
 }
 
 // BuildAdQueue evaluates active ad campaigns against device/language/content targeting filters.
@@ -30,6 +86,17 @@ func (s *AdsDomainService) BuildAdQueue(ctx context.Context, contentID int64, de
 	var firstVast interface{}
 	if s == nil || s.repo == nil {
 		return map[string]interface{}{"pre_roll": preRoll, "mid_roll": midRoll, "post_roll": postRoll}, nil, false
+	}
+
+	// A configured first-party tag supplies pre-roll for every AVOD title. Existing
+	// campaign breaks remain the fallback when the standalone tag is cleared.
+	if tag, err := s.AVODVASTTag(ctx); err == nil && validAVODVASTTag(tag) {
+		queue := emptyAdQueue()
+		queue["enabled"] = true
+		queue["pre_roll"] = []map[string]interface{}{{
+			"title": "Advertisement", "tag_url": tag, "tagUrl": tag,
+		}}
+		return queue, tag, true
 	}
 
 	rows, err := s.repo.ListActiveCampaigns(ctx)
@@ -142,12 +209,15 @@ func (s *AdsDomainService) BuildAdQueue(ctx context.Context, contentID int64, de
 
 // GetPublicAdQueue returns the formatted ad queue payload for public clients.
 func (s *AdsDomainService) GetPublicAdQueue(ctx context.Context, contentID int64, devType string) map[string]interface{} {
-	langCode := ""
-	contentType := ""
-	if contentID > 0 {
-		langCode, contentType = s.repo.GetContentTargetingMeta(ctx, contentID)
+	queue := emptyAdQueue()
+	var firstVast interface{}
+	hasAds := false
+	if contentID > 0 && s != nil && s.repo != nil {
+		langCode, contentType, mode := s.repo.GetContentTargetingMeta(ctx, contentID)
+		if adSupportedPlayback(mode) {
+			queue, firstVast, hasAds = s.BuildAdQueue(ctx, contentID, devType, langCode, contentType)
+		}
 	}
-	queue, firstVast, hasAds := s.BuildAdQueue(ctx, contentID, devType, langCode, contentType)
 	return map[string]interface{}{
 		"enabled":      hasAds,
 		"vast_tag_url": firstVast,

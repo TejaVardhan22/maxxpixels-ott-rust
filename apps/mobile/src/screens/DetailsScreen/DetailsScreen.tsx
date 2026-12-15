@@ -364,7 +364,8 @@ export const DetailsScreen: React.FC = () => {
       });
     };
 
-    AdMobService.showInterstitial(launchPlayer, 'watch_now_details');
+    if (isTvod || isPremiumTitle) launchPlayer();
+    else AdMobService.showInterstitial(launchPlayer, 'watch_now_details');
   };
 
   const handleWatchTrailer = () => {

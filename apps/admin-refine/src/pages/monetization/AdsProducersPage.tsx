@@ -33,6 +33,10 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
   const [perf, setPerf] = useState<any>({});
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [avodVastTag, setAvodVastTag] = useState("");
+  const [avodVastReady, setAvodVastReady] = useState(false);
+  const [savingAvodVast, setSavingAvodVast] = useState(false);
+
   const [producerMfaRequired, setProducerMfaRequired] = useState<boolean | null>(null);
   const [savingProducerMfa, setSavingProducerMfa] = useState(false);
   const [viewProducer, setViewProducer] = useState<any>(null);
@@ -105,6 +109,31 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
       message.error(error instanceof Error ? error.message : "Could not save Producer MFA policy");
     } finally {
       setSavingProducerMfa(false);
+    }
+  };
+
+  useEffect(() => {
+    if (defaultTab !== "ads") return;
+    let current = true;
+    void apiGet<{ tagUrl: string }>("/admin/ads/avod-vast").then(({ tagUrl }) => {
+      if (current) {
+        setAvodVastTag(tagUrl || "");
+        setAvodVastReady(true);
+      }
+    }).catch(() => { if (current) message.error("Could not load the AVOD VAST setting."); });
+    return () => { current = false; };
+  }, [defaultTab]);
+
+  const saveAvodVast = async () => {
+    setSavingAvodVast(true);
+    try {
+      const { tagUrl } = await apiPut<{ tagUrl: string }>("/admin/ads/avod-vast", { tagUrl: avodVastTag.trim() });
+      setAvodVastTag(tagUrl);
+      message.success(tagUrl ? "AVOD VAST tag saved." : "AVOD VAST tag cleared.");
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "Could not save the AVOD VAST tag.");
+    } finally {
+      setSavingAvodVast(false);
     }
   };
 
@@ -303,6 +332,15 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
                   <Col xs={24} md={6}><Card size="small"><Statistic title="Ad Events" value={perf.totalEvents || 0} /></Card></Col>
                   <Col xs={24} md={6}><Card size="small"><Statistic title="Revenue (₹)" value={((perf.revenuePaise || 0) / 100).toFixed(2)} /></Card></Col>
                 </Row>
+                <Card title="MaxxPixels AVOD VAST" size="small">
+                  <Form layout="vertical" onFinish={saveAvodVast}>
+                    <Form.Item label="VAST tag URL" extra="Paste the full tag from ads.maxxpixels.com. The tag applies to AVOD playback only.">
+                      <Input value={avodVastTag} disabled={!avodVastReady} onChange={e => setAvodVastTag(e.target.value)}
+                        placeholder="https://ads.maxxpixels.com/…" />
+                    </Form.Item>
+                    <Button type="primary" htmlType="submit" loading={savingAvodVast} disabled={!avodVastReady}>Save VAST tag</Button>
+                  </Form>
+                </Card>
                 <Card title="Ad Network Configuration" size="small">
                   <Form form={form} layout="vertical">
                     <Divider>Google AdMob</Divider>

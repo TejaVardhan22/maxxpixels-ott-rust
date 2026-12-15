@@ -58,6 +58,20 @@ func (r *settingsGormRepo) GetCurrentSettings(ctx context.Context) map[string]in
 	return settings
 }
 
+func (r *settingsGormRepo) GetSettingValue(ctx context.Context, key string) (string, error) {
+	cols := r.schema.TableColumns("system_settings")
+	keyCol, valCol := "setting_key", "setting_value"
+	if !cols["setting_key"] && cols["key"] {
+		keyCol, valCol = "key", "value"
+	}
+	var values []string
+	err := r.db.WithContext(ctx).Table("system_settings").Where(keyCol+" = ?", key).Limit(1).Pluck(valCol, &values).Error
+	if err != nil || len(values) == 0 {
+		return "", err
+	}
+	return values[0], nil
+}
+
 func (r *settingsGormRepo) UpsertSettings(ctx context.Context, payload map[string]interface{}) (int, error) {
 	cols := r.schema.TableColumns("system_settings")
 	keyCol, valCol := "setting_key", "setting_value"

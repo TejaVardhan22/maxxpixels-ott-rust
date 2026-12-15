@@ -33,10 +33,12 @@ export function useGoogleImaAds({
     sessionTokenRef.current = `web-ima-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
   }
 
-  const enabled = config?.enabled !== false && isVideoAdsEnabled();
+  const enabled = config?.enabled !== false && (Boolean(config?.adTagUrl) || isVideoAdsEnabled());
+
+  const providerCode = config?.adTagUrl?.toLowerCase().startsWith('https://ads.maxxpixels.com/') ? 'MAXXPIXELS_VAST' : 'GAM';
 
   const reportAdTelemetry = useCallback(
-    (eventType: string, providerCode = 'GAM', adTitle?: string) => {
+    (eventType: string, adTitle?: string) => {
       const contentId = config?.videoId;
       if (!contentId || contentId <= 0) return;
 
@@ -58,7 +60,7 @@ export function useGoogleImaAds({
         }).catch(() => {});
       } catch {}
     },
-    [config?.videoId, config?.contentTitle],
+    [config?.videoId, config?.contentTitle, providerCode],
   );
 
   const handleAdEvent = useCallback(
@@ -78,39 +80,39 @@ export function useGoogleImaAds({
 
         case 'AD_LOADED':
           setAdInfo(payload.ad);
-          reportAdTelemetry('IMPRESSION', 'GAM', payload.ad?.title);
+          reportAdTelemetry('IMPRESSION', payload.ad?.title);
           break;
 
         case 'AD_STARTED':
           setAdInfo(payload.ad);
           setIsAdPlaying(true);
-          reportAdTelemetry('START', 'GAM', payload.ad?.title);
+          reportAdTelemetry('START', payload.ad?.title);
           break;
 
         case 'AD_FIRST_QUARTILE':
-          reportAdTelemetry('FIRST_QUARTILE', 'GAM', payload.ad?.title);
+          reportAdTelemetry('FIRST_QUARTILE', payload.ad?.title);
           break;
 
         case 'AD_MIDPOINT':
-          reportAdTelemetry('MIDPOINT', 'GAM', payload.ad?.title);
+          reportAdTelemetry('MIDPOINT', payload.ad?.title);
           break;
 
         case 'AD_THIRD_QUARTILE':
-          reportAdTelemetry('THIRD_QUARTILE', 'GAM', payload.ad?.title);
+          reportAdTelemetry('THIRD_QUARTILE', payload.ad?.title);
           break;
 
         case 'AD_COMPLETED':
           setAdInfo(undefined);
-          reportAdTelemetry('COMPLETE', 'GAM', payload.ad?.title);
+          reportAdTelemetry('COMPLETE', payload.ad?.title);
           break;
 
         case 'AD_SKIPPED':
           setAdInfo(undefined);
-          reportAdTelemetry('SKIP', 'GAM', payload.ad?.title);
+          reportAdTelemetry('SKIP', payload.ad?.title);
           break;
 
         case 'AD_CLICKED':
-          reportAdTelemetry('CLICK', 'GAM', payload.ad?.title);
+          reportAdTelemetry('CLICK', payload.ad?.title);
           break;
 
         case 'ALL_ADS_COMPLETED':

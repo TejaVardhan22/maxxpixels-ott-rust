@@ -195,6 +195,8 @@ function WatchExperienceContent({
   const title = pending?.title || content?.name || content?.title || slug.replace(/-/g, ' ');
   const poster =
     pending?.poster || (content ? resolveImageUrl(getContentImagePath(content, 'landscape')) : undefined);
+  const adsAllowed = (playbackQuery.data?.showAds ?? pending?.showAds) === true;
+  const vastTag = playbackQuery.data?.vastTagUrl ?? pending?.vastTagUrl ?? undefined;
   const streamUrl = normalizePlaybackUrl(
     pending?.url ||
       playbackQuery.data?.streamUrl,
@@ -436,7 +438,7 @@ function WatchExperienceContent({
           </div>
         ) : streamUrl && !accessExpired && !playbackQuery.isError ? (
           <div className="h-full w-full bg-[#0A0A0A]">
-            {isVideoAdsEnabled() ? (
+            {adsAllowed && (vastTag || isVideoAdsEnabled()) ? (
               <GoogleImaAdPlayer
                 contentSrc={streamUrl}
                 poster={poster}
@@ -450,14 +452,14 @@ function WatchExperienceContent({
                 onPlaybackProgress={syncContinueWatching}
                 fullViewport
                 adConfig={{
-                  enabled: pending?.showAds ?? playbackQuery.data?.showAds ?? true,
-                  adTagUrl: pending?.vastTagUrl ?? playbackQuery.data?.vastTagUrl ?? undefined,
+                  enabled: adsAllowed,
+                  adTagUrl: vastTag,
                   contentTitle: title,
                   videoId: activeVideoId,
                   categoryId,
                 }}
               />
-            ) : activeVideoId ? (
+            ) : adsAllowed && activeVideoId ? (
               <AdAwareVideoPlayer
                 key={replayKey}
                 contentSrc={streamUrl}

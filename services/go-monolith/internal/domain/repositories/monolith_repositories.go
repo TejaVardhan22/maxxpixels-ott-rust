@@ -317,7 +317,7 @@ type CommerceAdminRepository interface {
 // AdsAdminRepository handles ad campaigns, providers, events, and performance metrics.
 type AdsAdminRepository interface {
 	ListActiveCampaigns(ctx context.Context) ([]map[string]interface{}, error)
-	GetContentTargetingMeta(ctx context.Context, contentID int64) (langCode, contentType string)
+	GetContentTargetingMeta(ctx context.Context, contentID int64) (langCode, contentType, monetization string)
 	ListCampaigns(ctx context.Context) ([]map[string]interface{}, error)
 	ListProviders(ctx context.Context) ([]map[string]interface{}, error)
 	CreateProvider(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error)
@@ -415,6 +415,7 @@ type DashboardLiveMetrics struct {
 type SettingsAdminRepository interface {
 	ListPublicSettingsRaw(ctx context.Context) ([]map[string]interface{}, error)
 	GetCurrentSettings(ctx context.Context) map[string]interface{}
+	GetSettingValue(ctx context.Context, key string) (string, error)
 	UpsertSettings(ctx context.Context, payload map[string]interface{}) (int, error)
 	DeleteSettingByKey(ctx context.Context, key string) error
 	ListSettingsAuditHistory(ctx context.Context) ([]map[string]interface{}, error)

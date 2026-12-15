@@ -32,6 +32,33 @@ func (c *AdsController) AdminAdsRouter(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	_, parts := StripPrefixes(r.URL.Path, "api/v1/admin/ads", "api/admin/ads", "admin/ads")
 
+	if len(parts) == 1 && parts[0] == "avod-vast" {
+		switch r.Method {
+		case http.MethodGet:
+			tag, err := c.svc.AVODVASTTag(ctx)
+			if err != nil {
+				WriteServiceError(w, err)
+				return
+			}
+			WriteJSON(w, map[string]string{"tagUrl": tag})
+		case http.MethodPut:
+			body, err := DecodeJSONMap(r, false)
+			tag, ok := body["tagUrl"].(string)
+			if err != nil || !ok {
+				WriteErrorJSON(w, http.StatusBadRequest, "A VAST tag URL is required.")
+				return
+			}
+			if err := c.svc.SaveAVODVASTTag(ctx, tag); err != nil {
+				WriteServiceError(w, err)
+				return
+			}
+			WriteJSON(w, map[string]string{"tagUrl": strings.TrimSpace(tag)})
+		default:
+			WriteErrorJSON(w, http.StatusMethodNotAllowed, "Method not allowed.")
+		}
+		return
+	}
+
 	if len(parts) >= 1 && parts[0] == "campaigns" {
 		if r.Method == http.MethodGet {
 			rows, _ := c.svc.ListCampaigns(ctx)

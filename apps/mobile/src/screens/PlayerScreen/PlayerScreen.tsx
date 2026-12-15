@@ -281,8 +281,9 @@ export default function PlayerScreen() {
     beginAd(nextAd(config?.ads || [], played.current, seconds));
   };
   const handleExitPlayer = useCallback(() => {
-    AdMobService.showInterstitial(() => navigation.goBack(), 'player_exit');
-  }, [navigation]);
+    if (config?.showAds === true) AdMobService.showInterstitial(() => navigation.goBack(), 'player_exit');
+    else navigation.goBack();
+  }, [config?.showAds, navigation]);
   const skipIn =
     ad?.skipAfter == null
       ? null
@@ -420,7 +421,10 @@ export default function PlayerScreen() {
                   ad.id,
                   contentId,
                   config?.sessionToken || config?.adSessionId,
-                  { providerCode: ad.isVast ? 'INMOBI' : 'DIRECT' },
+                  {
+                    providerCode: ad.tagUrl?.toLowerCase().startsWith('https://ads.maxxpixels.com/')
+                      ? 'MAXXPIXELS_VAST' : ad.isVast ? 'INMOBI' : 'DIRECT',
+                  },
                 );
                 if (ad.impressionUrls) VastService.fireBeacons(ad.impressionUrls);
                 if (ad.trackingEvents?.start) VastService.fireBeacons(ad.trackingEvents.start);

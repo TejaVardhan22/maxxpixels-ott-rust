@@ -74,8 +74,10 @@ export class PlaybackService {
       response?.hlsUrl;
     if (!raw) throw new Error('The server did not provide a playable stream.');
     const streamUrl = this.normalizePlaybackUrl(raw);
+    const adsAllowed = response?.showAds !== false && response?.show_ads !== false &&
+      response?.ads?.enabled !== false && !response?.is_premium && !response?.isPremium;
     let queue = response?.ads?.queue || response?.adQueue || response?.ad_queue;
-    if (response?.ads?.enabled === false) {
+    if (!adsAllowed) {
       queue = {};
     } else if (!queue || (!queue.pre_roll && !queue.mid_roll && !queue.preroll && !queue.midroll)) {
       try {
@@ -115,12 +117,12 @@ export class PlaybackService {
           console.warn('[PlaybackService] Failed to resolve VAST tag for ad:', ad.id, e?.message);
         }
       }
-      ads.push(ad);
+      if (!ad.isVast || ad.url !== this.normalizePlaybackUrl(ad.tagUrl)) ads.push(ad);
     }
 
     // InMobi VAST Integration: If no video ads were returned in server queue,
     // inject InMobi pre-roll video ad.
-    if (ads.length === 0 && response?.ads?.enabled !== false && !response?.is_premium) {
+    if (ads.length === 0 && rawAds.length === 0 && adsAllowed) {
       try {
         const inmobiTagUrl = VastService.buildInMobiVastTagUrl({ contentId: cleanId });
         const inmobiAd = await VastService.resolveVastUrl(inmobiTagUrl);
@@ -156,7 +158,7 @@ export class PlaybackService {
         response?.sessionToken || response?.session_token || response?.sessionId || response?.session_id,
       contentId: (response?.contentId ?? response?.content_id ?? cleanId) as number | string,
       episodeId: response?.episodeId ?? response?.episode_id ?? undefined,
-      showAds: response?.showAds ?? response?.show_ads,
+      showAds: adsAllowed,
     };
   }
 

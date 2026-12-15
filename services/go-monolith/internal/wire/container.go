@@ -257,6 +257,7 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, redisStore *cache.Store) *
 
 	// --- Domain Services ---
 	adsDomainSvc := service.NewAdsDomainService(adsAdminRepo)
+	adsDomainSvc.SetVASTSettings(settingsAdminRepo)
 	authDomainSvc := service.NewAuthDomainService(authAccountRepo, tokenManager, redisStore, storageHandler, asyncDispatcher)
 	authDomainSvc.SetPortalEmail(emailSender)
 	if !authDomainSvc.ConfigurePortalAuthenticator(repository.NewPortalAuthenticatorStore(db), cfg.PortalTOTPEncryptionKey) {
