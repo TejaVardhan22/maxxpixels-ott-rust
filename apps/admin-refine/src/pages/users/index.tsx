@@ -3,6 +3,12 @@ import { Card, Tabs, Table, Button, Space, Tag, Input, Modal, Form, Popconfirm, 
 import { SearchOutlined, ReloadOutlined, KeyOutlined, StopOutlined, LaptopOutlined, EyeOutlined } from "@ant-design/icons";
 import { apiGet, apiPost, apiPut, extractArray } from "../../providers/api";
 
+function formatLastSuccessfulPayment(method?: string, type?: string) {
+  if (!type) return "—";
+  const label = type === "TVOD" ? "Movie rental" : type === "SUBSCRIPTION" ? "Subscription" : "Type unknown";
+  return `${label} · ${method?.toUpperCase() || "Method unknown"}`;
+}
+
 export const UsersPage: React.FC = () => {
   const [users, setUsers] = useState<any[]>([]);
   const [devices, setDevices] = useState<any[]>([]);
@@ -127,7 +133,7 @@ export const UsersPage: React.FC = () => {
                   { title: "Plan", dataIndex: "packageName", render: (v) => <Tag color="purple">{v || "—"}</Tag> },
                   { title: "Subscription", dataIndex: "subscriptionStatus", render: (v) => { const s=String(v||"").toUpperCase(); const color=s==="ACTIVE"?"green":s==="CANCELLED"||s==="EXPIRED"?"red":s?"orange":"default"; return <Tag color={color}>{s || "NONE"}</Tag>; } },
                   { title: "AutoPay", dataIndex: "autoRenew", render: (v) => <Tag color={v ? "blue" : "default"}>{v ? "ON" : "OFF"}</Tag> },
-                  { title: "Payment Method", dataIndex: "lastPaymentMethod", render: (v) => v ? String(v).toUpperCase() : "—" },
+                  { title: "Last Successful Payment", dataIndex: "lastPaymentMethod", render: (v, r) => formatLastSuccessfulPayment(v, r.lastPaymentType) },
                   { title: "Status", dataIndex: "status", render: (v) => <Tag color={v === "ACTIVE" ? "green" : "red"}>{v || "ACTIVE"}</Tag> },
                   {
                     title: "Actions",
@@ -320,7 +326,7 @@ export const UsersPage: React.FC = () => {
             <Descriptions.Item label="Subscription Status">{String(viewUser.subscriptionStatus || "NONE").toUpperCase()}</Descriptions.Item>
             <Descriptions.Item label="Subscription Ends">{viewUser.subscriptionEndsAt ? new Date(viewUser.subscriptionEndsAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", timeZoneName: "short" }) : "—"}</Descriptions.Item>
             <Descriptions.Item label="AutoPay / Auto-Renew">{viewUser.autoRenew ? "ON" : "OFF"}</Descriptions.Item>
-            <Descriptions.Item label="Last Payment Method">{viewUser.lastPaymentMethod ? String(viewUser.lastPaymentMethod).toUpperCase() : "—"}</Descriptions.Item>
+            <Descriptions.Item label="Last Successful Payment">{formatLastSuccessfulPayment(viewUser.lastPaymentMethod, viewUser.lastPaymentType)}</Descriptions.Item>
             <Descriptions.Item label="Created At">{viewUser.createdAt ? new Date(viewUser.createdAt).toLocaleString() : "—"}</Descriptions.Item>
           </Descriptions>
         )}

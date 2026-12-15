@@ -32,7 +32,21 @@ func (r *adminOpsGormRepo) ListAdminUsers(ctx context.Context, search string) ([
 			(SELECT ` + r.schema.SubEffectiveStatus("s") + ` FROM subscriptions s WHERE s.user_id = u.id ORDER BY s.id DESC LIMIT 1) as subscription_status,
 			(SELECT ` + r.schema.SubEndExpr("s") + ` FROM subscriptions s WHERE s.user_id = u.id ORDER BY s.id DESC LIMIT 1) as subscription_ends_at,
 			(SELECT COALESCE(s.auto_renew,false) FROM subscriptions s WHERE s.user_id = u.id ORDER BY s.id DESC LIMIT 1) as auto_renew,
-			(SELECT COALESCE(p2.payment_method, p2.provider, '') FROM payments p2 WHERE p2.user_id = u.id ORDER BY p2.id DESC LIMIT 1) as last_payment_method`).
+			NULLIF(BTRIM(last_payment.payment_method), '') AS last_payment_method,
+			CASE WHEN last_payment.id IS NULL THEN NULL
+				WHEN payment_order.content_id > 0 OR UPPER(payment_order.order_type) = 'TVOD' THEN 'TVOD'
+				WHEN payment_order.plan_id > 0 OR UPPER(payment_order.order_type) = 'SUBSCRIPTION' THEN 'SUBSCRIPTION'
+				ELSE 'UNKNOWN' END AS last_payment_type`).
+		Joins(`LEFT JOIN LATERAL (
+			SELECT p.id, p.payment_method, p.payment_order_id, p.order_id
+			FROM payments p WHERE p.user_id = u.id
+				AND UPPER(BTRIM(p.status)) IN ('SUCCESS','CAPTURED','PAID','COMPLETED')
+			ORDER BY COALESCE(p.paid_at, p.created_at) DESC NULLS LAST, p.id DESC LIMIT 1
+		) last_payment ON true`).
+		Joins(`LEFT JOIN payment_orders payment_order ON payment_order.user_id = u.id AND (
+			payment_order.id = last_payment.payment_order_id OR
+			(last_payment.payment_order_id IS NULL AND payment_order.order_id = last_payment.order_id)
+		)`).
 		Where(`NOT EXISTS (
 			SELECT 1 FROM user_roles ur2 JOIN roles r2 ON r2.id = ur2.role_id
 			WHERE ur2.user_id = u.id AND UPPER(r2.name) LIKE '%ADMIN%'
@@ -72,6 +86,7 @@ func (r *adminOpsGormRepo) ListAdminUsers(ctx context.Context, search string) ([
 		rows[i]["subscriptionEndsAt"] = rows[i]["subscription_ends_at"]
 		rows[i]["autoRenew"] = rows[i]["auto_renew"]
 		rows[i]["lastPaymentMethod"] = rows[i]["last_payment_method"]
+		rows[i]["lastPaymentType"] = rows[i]["last_payment_type"]
 	}
 	return rows, nil
 }
