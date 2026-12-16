@@ -28,6 +28,10 @@ const copyProducerLoginDetails = (email?: string, password?: string) => {
   }
 };
 
+type AVODAdTags = { maxxPixels?: string; inMobi?: string };
+type AVODAdBreakSettings = { midRollSeconds: number[] | null; midRoll: AVODAdTags; postRoll: AVODAdTags };
+type AVODAdBreakForm = { midRollTimes?: string; midRoll?: AVODAdTags; postRoll?: AVODAdTags };
+
 export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "agents" }> = ({ defaultTab = "ads" }) => {
   const producersOnly = defaultTab === "producers";
   const [ads, setAds] = useState<any[]>([]);
@@ -39,6 +43,12 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
   const [avodVastTag, setAvodVastTag] = useState("");
   const [avodVastReady, setAvodVastReady] = useState(false);
   const [savingAvodVast, setSavingAvodVast] = useState(false);
+  const [inmobiVastTag, setInMobiVastTag] = useState("");
+  const [inmobiVastReady, setInMobiVastReady] = useState(false);
+  const [savingInMobiVast, setSavingInMobiVast] = useState(false);
+  const [breakSettingsReady, setBreakSettingsReady] = useState(false);
+  const [savingBreakSettings, setSavingBreakSettings] = useState(false);
+  const [breakForm] = Form.useForm<AVODAdBreakForm>();
 
   const [producerMfaRequired, setProducerMfaRequired] = useState<boolean | null>(null);
   const [savingProducerMfa, setSavingProducerMfa] = useState(false);
@@ -127,8 +137,24 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
         setAvodVastReady(true);
       }
     }).catch(() => { if (current) message.error("Could not load the AVOD VAST setting."); });
+    void apiGet<{ tagUrl: string }>("/admin/ads/avod-inmobi-vast").then(({ tagUrl }) => {
+      if (current) {
+        setInMobiVastTag(tagUrl || "");
+        setInMobiVastReady(true);
+      }
+    }).catch(() => { if (current) message.error("Could not load the InMobi video VAST setting."); });
+    void apiGet<AVODAdBreakSettings>("/admin/ads/avod-ad-breaks").then(settings => {
+      if (current) {
+        breakForm.setFieldsValue({
+          midRollTimes: settings.midRollSeconds?.join(", ") || "",
+          midRoll: settings.midRoll,
+          postRoll: settings.postRoll,
+        });
+        setBreakSettingsReady(true);
+      }
+    }).catch(() => { if (current) message.error("Could not load AVOD mid-roll and post-roll settings."); });
     return () => { current = false; };
-  }, [defaultTab]);
+  }, [defaultTab, breakForm]);
 
   const saveAvodVast = async () => {
     setSavingAvodVast(true);
@@ -140,6 +166,41 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
       message.error(error instanceof Error ? error.message : "Could not save the AVOD VAST tag.");
     } finally {
       setSavingAvodVast(false);
+    }
+  };
+
+  const saveInMobiVast = async () => {
+    setSavingInMobiVast(true);
+    try {
+      const { tagUrl } = await apiPut<{ tagUrl: string }>("/admin/ads/avod-inmobi-vast", { tagUrl: inmobiVastTag.trim() });
+      setInMobiVastTag(tagUrl);
+      message.success(tagUrl ? "InMobi video VAST tag saved." : "InMobi video VAST tag cleared.");
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "Could not save the InMobi video VAST tag.");
+    } finally {
+      setSavingInMobiVast(false);
+    }
+  };
+
+  const saveBreakSettings = async (values: AVODAdBreakForm) => {
+    setSavingBreakSettings(true);
+    try {
+      const times = values.midRollTimes?.trim();
+      const saved = await apiPut<AVODAdBreakSettings>("/admin/ads/avod-ad-breaks", {
+        midRollSeconds: times ? times.split(",").map(value => Number(value.trim())) : [],
+        midRoll: values.midRoll || {},
+        postRoll: values.postRoll || {},
+      });
+      breakForm.setFieldsValue({
+        midRollTimes: saved.midRollSeconds?.join(", ") || "",
+        midRoll: saved.midRoll,
+        postRoll: saved.postRoll,
+      });
+      message.success("AVOD mid-roll and post-roll settings saved.");
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "Could not save AVOD ad breaks.");
+    } finally {
+      setSavingBreakSettings(false);
     }
   };
 
@@ -347,13 +408,37 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
                   <Col xs={24} md={6}><Card size="small"><Statistic title="Ad Events" value={perf.totalEvents || 0} /></Card></Col>
                   <Col xs={24} md={6}><Card size="small"><Statistic title="Revenue (₹)" value={((perf.revenuePaise || 0) / 100).toFixed(2)} /></Card></Col>
                 </Row>
-                <Card title="MaxxPixels AVOD VAST" size="small">
+                <Card title="AVOD video ads" size="small">
+                  <Alert type="info" showIcon style={{ marginBottom: 16 }}
+                    message="Server-side video ad breaks"
+                    description="Each break tries MaxxPixels first and uses InMobi if the first tag returns no ad. Stitching applies to AVOD and requires the server's MediaTailor configuration." />
+                  <Divider>Pre-roll</Divider>
                   <Form layout="vertical" onFinish={saveAvodVast}>
-                    <Form.Item label="VAST tag URL" extra="Paste the full tag from ads.maxxpixels.com. The tag applies to AVOD playback only.">
+                    <Form.Item label="MaxxPixels video VAST tag" extra="Paste the full tag URL from ads.maxxpixels.com.">
                       <Input value={avodVastTag} disabled={!avodVastReady} onChange={e => setAvodVastTag(e.target.value)}
                         placeholder="https://ads.maxxpixels.com/…" />
                     </Form.Item>
-                    <Button type="primary" htmlType="submit" loading={savingAvodVast} disabled={!avodVastReady}>Save VAST tag</Button>
+                    <Button type="primary" htmlType="submit" loading={savingAvodVast} disabled={!avodVastReady}>Save MaxxPixels tag</Button>
+                  </Form>
+                  <Form layout="vertical" onFinish={saveInMobiVast}>
+                    <Form.Item label="InMobi video VAST tag" extra="Paste the full HTTPS tag issued by InMobi for in-stream video.">
+                      <Input value={inmobiVastTag} disabled={!inmobiVastReady} onChange={e => setInMobiVastTag(e.target.value)} />
+                    </Form.Item>
+                    <Button type="primary" htmlType="submit" loading={savingInMobiVast} disabled={!inmobiVastReady}>Save InMobi tag</Button>
+                  </Form>
+                  <Form form={breakForm} layout="vertical" onFinish={saveBreakSettings} disabled={!breakSettingsReady || savingBreakSettings}>
+                    <Divider>Mid-roll</Divider>
+                    <Form.Item name="midRollTimes" label="Ad break times in seconds"
+                      extra="Use comma-separated offsets from the start of the video. Breaks beyond the title duration are skipped."
+                      rules={[{ pattern: /^\s*(\d+(\s*,\s*\d+)*)?\s*$/, message: "Enter whole seconds separated by commas." }]}>
+                      <Input placeholder="300, 900" />
+                    </Form.Item>
+                    <Form.Item name={["midRoll", "maxxPixels"]} label="MaxxPixels mid-roll VAST tag"><Input /></Form.Item>
+                    <Form.Item name={["midRoll", "inMobi"]} label="InMobi mid-roll VAST tag"><Input /></Form.Item>
+                    <Divider>Post-roll</Divider>
+                    <Form.Item name={["postRoll", "maxxPixels"]} label="MaxxPixels post-roll VAST tag"><Input /></Form.Item>
+                    <Form.Item name={["postRoll", "inMobi"]} label="InMobi post-roll VAST tag"><Input /></Form.Item>
+                    <Button type="primary" htmlType="submit" loading={savingBreakSettings}>Save mid-roll and post-roll</Button>
                   </Form>
                 </Card>
                 <Card title="Ad Network Configuration" size="small">

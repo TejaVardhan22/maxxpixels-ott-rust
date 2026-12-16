@@ -422,7 +422,7 @@ func (c *PlaybackController) StreamManifest(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	uid := ExtractUserID(r, c.jwtSecret)
-	resp, err := c.svc.PlayVideo(r.Context(), uid, videoID, episodeID, DetectClientPlatform(r, nil), ClientIPFromRequest(r), map[string]interface{}{})
+	resp, err := c.svc.PlayStreamManifest(r.Context(), uid, videoID, episodeID, DetectClientPlatform(r, nil), ClientIPFromRequest(r), isSkip)
 	if err != nil {
 		WriteServiceError(w, err)
 		return
@@ -454,7 +454,7 @@ func (c *PlaybackController) StreamManifest(w http.ResponseWriter, r *http.Reque
 	}
 	var protected *service.PlaybackMediaAccess
 	client := manifestHTTPClient
-	if route, ok := strings.CutPrefix(baseURL.Path, service.PlaybackMediaPath); ok {
+	if route, ok := strings.CutPrefix(baseURL.Path, service.PlaybackMediaPath); ok && !strings.HasPrefix(baseURL.Path, service.PlaybackSSAIPath) {
 		ticket, asset, _ := strings.Cut(route, "/")
 		access, err := c.svc.PlaybackMedia(r.Context(), ticket, asset)
 		if err != nil {

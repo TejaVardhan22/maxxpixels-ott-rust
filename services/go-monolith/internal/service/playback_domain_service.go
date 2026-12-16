@@ -31,6 +31,7 @@ type PlaybackDomainService struct {
 	bunnyHost     string
 	bunnyTokenKey string
 	mediaOrigin   string
+	ssaiPrefix    string
 	portalPolicy  func(context.Context) SecurityPolicy
 	viewEvents    *dashboardevents.Store
 	viewKeySecret []byte
@@ -183,8 +184,16 @@ func (s *PlaybackDomainService) GetTrailer(ctx context.Context, contentID int64)
 	}, nil
 }
 
-// PlayVideo authorizes content playback, resolves HLS URL, starts playback session, and stitches VAST/SSAI ads.
+// PlayVideo authorizes playback and creates the session and playback URL.
 func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, episodeID int64, deviceType, clientIP string, body map[string]interface{}) (map[string]interface{}, error) {
+	return s.playVideo(ctx, uid, contentID, episodeID, deviceType, clientIP, body, false)
+}
+
+func (s *PlaybackDomainService) PlayStreamManifest(ctx context.Context, uid, contentID, episodeID int64, deviceType, clientIP string, skipAds bool) (map[string]interface{}, error) {
+	return s.playVideo(ctx, uid, contentID, episodeID, deviceType, clientIP, nil, skipAds)
+}
+
+func (s *PlaybackDomainService) playVideo(ctx context.Context, uid, contentID, episodeID int64, deviceType, clientIP string, body map[string]interface{}, skipAds bool) (map[string]interface{}, error) {
 	if contentID == 0 {
 		return nil, BadRequestErr("video_id or contentId required")
 	}
@@ -450,7 +459,13 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 	adQueue := emptyAdQueue()
 	var firstVast interface{}
 	adsEnabled := false
-	if !isTrailer && adSupportedPlayback(mode) && s.adsService != nil {
+	stitchedURL := ""
+	if !isTrailer && !skipAds && mode == "AVOD" && resumePos == 0 {
+		stitchedURL = s.stitchedPlaybackURL(ctx, originalURL, sessionID, durSecs, playbackTTL)
+	}
+	if stitchedURL != "" {
+		streamURL = stitchedURL
+	} else if !isTrailer && !skipAds && adSupportedPlayback(mode) && s.adsService != nil {
 		langCode, _ := cn["originalLanguageCode"].(string)
 		cType, _ := cn["contentType"].(string)
 		adQueue, firstVast, adsEnabled = s.adsService.BuildAdQueue(ctx, contentID, deviceType, langCode, cType)
@@ -467,7 +482,8 @@ func (s *PlaybackDomainService) PlayVideo(ctx context.Context, uid, contentID, e
 			"is_premium": mode == "SVOD" || mode == "TVOD", "isPremium": mode == "SVOD" || mode == "TVOD",
 			"quality": repository.ToInt64(body["quality"]), "expires_in": int(playbackTTL.Seconds()),
 			"show_ads": showAds, "showAds": showAds,
-			"vast_tag_url": firstVast, "vastTagUrl": firstVast,
+			"server_side_ads": stitchedURL != "",
+			"vast_tag_url":    firstVast, "vastTagUrl": firstVast,
 			"ads":     map[string]interface{}{"enabled": adsEnabled, "queue": adQueue},
 			"adQueue": adQueue, "ad_queue": adQueue,
 			"subtitles": []interface{}{}, "resume_position_seconds": resumePos, "duration_seconds": durSecs,

@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
@@ -10,16 +12,33 @@ import (
 
 type vastTestSettings struct {
 	repositories.SettingsAdminRepository
-	tag string
+	tag       string
+	inmobiTag string
+	breaks    string
 }
 
-func (s *vastTestSettings) GetSettingValue(context.Context, string) (string, error) {
-	return s.tag, nil
+func (s *vastTestSettings) GetSettingValue(_ context.Context, key string) (string, error) {
+	switch key {
+	case avodAdBreaksSettingKey:
+		return s.breaks, nil
+	case inmobiVASTSettingKey:
+		return s.inmobiTag, nil
+	default:
+		return s.tag, nil
+	}
 }
 
 func (s *vastTestSettings) UpsertSettings(_ context.Context, values map[string]interface{}) (int, error) {
-	s.tag = values[avodVASTSettingKey].(string)
-	return 1, nil
+	if tag, ok := values[avodVASTSettingKey].(string); ok {
+		s.tag = tag
+	}
+	if tag, ok := values[inmobiVASTSettingKey].(string); ok {
+		s.inmobiTag = tag
+	}
+	if settings, ok := values[avodAdBreaksSettingKey].(string); ok {
+		s.breaks = settings
+	}
+	return len(values), nil
 }
 
 type vastTestRepository struct {
@@ -33,14 +52,106 @@ func (r *vastTestRepository) GetContentTargetingMeta(context.Context, int64) (st
 
 type vastPlaybackRepository struct {
 	stubPlaybackRepo
-	mode string
+	mode   string
+	stream string
 }
 
 func (r *vastPlaybackRepository) GetContentForPlayback(context.Context, int64) (map[string]interface{}, error) {
+	stream := r.stream
+	if stream == "" {
+		stream = "https://cdn.example.com/movie.m3u8"
+	}
 	return map[string]interface{}{
 		"status": "PUBLISHED", "monetization": r.mode, "trailer_url": "https://cdn.example.com/trailer.mp4",
-		"hls_url": "https://cdn.example.com/movie.m3u8",
+		"hls_url": stream, "duration_seconds": 1200,
 	}, nil
+}
+
+func TestAVODSSAIRequiresConfiguredSourceAndExcludesPaidPlayback(t *testing.T) {
+	ctx := context.Background()
+	ads := NewAdsDomainService(&vastTestRepository{})
+	settings := &vastTestSettings{}
+	ads.SetVASTSettings(settings)
+	if err := ads.SaveInMobiVASTTag(ctx, "https://inmobi.com.example.net/vast"); err == nil {
+		t.Fatal("accepted a non-InMobi tag host")
+	}
+	ownTag := "https://ads.maxxpixels.com/video/vast?zone=7"
+	inmobiTag := "https://video.inmobi.com/vast?placement=5"
+	if err := ads.SaveAVODVASTTag(ctx, ownTag); err != nil {
+		t.Fatal(err)
+	}
+	if err := ads.SaveInMobiVASTTag(ctx, inmobiTag); err != nil {
+		t.Fatal(err)
+	}
+	sources := AVODAdTags{MaxxPixels: ownTag, InMobi: inmobiTag}
+	if _, err := ads.SaveAVODAdBreakSettings(ctx, AVODAdBreakSettings{MidRoll: sources}); err == nil {
+		t.Fatal("accepted mid-roll tags without a break time")
+	}
+	if _, err := ads.SaveAVODAdBreakSettings(ctx, AVODAdBreakSettings{
+		MidRollSeconds: []int64{900, 300, 300, 1500}, MidRoll: sources, PostRoll: sources,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const cdn = "cdn.example.com"
+	const asset = "01234567-abcd-4567-8123-0123456789ab/playlist.m3u8"
+	repo := &vastPlaybackRepository{mode: "AVOD", stream: "https://" + cdn + "/" + asset}
+	playback := NewPlaybackDomainService(repo, ads, nil)
+	playback.ConfigureBunnySigning(cdn, "test-signing-key", "https://api.example.com")
+	playback.ConfigureAVODSSAI("https://stitcher.example.com/v1/master/config")
+	for _, mode := range []string{"AVOD", "TVOD", "SVOD"} {
+		t.Run(mode, func(t *testing.T) {
+			repo.mode = mode
+			resp, err := playback.PlayVideo(ctx, 42, 128, 0, "ANDROID", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := resp["data"].(map[string]interface{})
+			if data["server_side_ads"] != (mode == "AVOD") || data["showAds"] != false || data["vastTagUrl"] != nil {
+				t.Fatalf("unexpected ad mode: %v", data)
+			}
+			stream := data["streamUrl"].(string)
+			route, stitched := strings.CutPrefix(stream, "https://api.example.com"+PlaybackSSAIPath+"play/")
+			if stitched != (mode == "AVOD") {
+				t.Fatalf("unexpected stream %q", stream)
+			}
+			if !stitched {
+				return
+			}
+			ticket, playlist, _ := strings.Cut(route, "/")
+			urls, err := playback.SSAIPlaybackURLs(ticket, playlist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifestURL, _ := url.Parse(urls.Manifest)
+			originURL, _ := url.Parse(urls.Bunny)
+			if manifestURL.Query().Get("ads.ticket") != ticket || originURL.Host != cdn ||
+				originURL.Path != "/"+asset || originURL.Query().Get("token") == "" {
+				t.Fatalf("unexpected SSAI URLs: %v", urls)
+			}
+			breaks, err := playback.SSAIAdBreaks(ctx, ticket)
+			if err != nil || len(breaks) != 4 {
+				t.Fatalf("unexpected VMAP breaks: %v (%v)", breaks, err)
+			}
+			wantTimes := []string{"start", "00:05:00.000", "00:15:00.000", "end"}
+			for i, slot := range breaks {
+				if slot.Offset != wantTimes[i] || len(slot.Tags) != 2 || slot.Tags[0] != ownTag || slot.Tags[1] != inmobiTag {
+					t.Fatalf("unexpected VAST break: %v", slot)
+				}
+			}
+			if _, err := playback.SSAIPlaybackURLs(ticket, "../other/playlist.m3u8"); err == nil {
+				t.Fatal("accepted a path outside the authorized video")
+			}
+			if _, err := playback.SSAIAdBreaks(ctx, "invalid-ticket"); err == nil {
+				t.Fatal("accepted an invalid ad decision ticket")
+			}
+		})
+	}
+	repo.mode = "AVOD"
+	withoutAds, err := playback.PlayStreamManifest(ctx, 42, 128, 0, "WEB", "", true)
+	if err != nil || withoutAds["data"].(map[string]interface{})["server_side_ads"] != false {
+		t.Fatalf("content-only manifest returned a stitched stream: %v (%v)", withoutAds, err)
+	}
 }
 
 func (r *vastPlaybackRepository) HasActiveTVODPurchase(context.Context, int64, int64) (bool, error) {

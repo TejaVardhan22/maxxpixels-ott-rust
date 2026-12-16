@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -32,10 +33,41 @@ func (c *AdsController) AdminAdsRouter(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	_, parts := StripPrefixes(r.URL.Path, "api/v1/admin/ads", "api/admin/ads", "admin/ads")
 
-	if len(parts) == 1 && parts[0] == "avod-vast" {
+	if len(parts) == 1 && parts[0] == "avod-ad-breaks" {
+		var settings service.AVODAdBreakSettings
+		var err error
 		switch r.Method {
 		case http.MethodGet:
-			tag, err := c.svc.AVODVASTTag(ctx)
+			settings, err = c.svc.AVODAdBreakSettings(ctx)
+		case http.MethodPut:
+			r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+			decoder := json.NewDecoder(r.Body)
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&settings); err != nil {
+				WriteErrorJSON(w, http.StatusBadRequest, "Invalid AVOD ad break settings.")
+				return
+			}
+			settings, err = c.svc.SaveAVODAdBreakSettings(ctx, settings)
+		default:
+			WriteErrorJSON(w, http.StatusMethodNotAllowed, "Method not allowed.")
+			return
+		}
+		if err != nil {
+			WriteServiceError(w, err)
+			return
+		}
+		WriteJSON(w, settings)
+		return
+	}
+
+	if len(parts) == 1 && (parts[0] == "avod-vast" || parts[0] == "avod-inmobi-vast") {
+		getTag, saveTag := c.svc.AVODVASTTag, c.svc.SaveAVODVASTTag
+		if parts[0] == "avod-inmobi-vast" {
+			getTag, saveTag = c.svc.InMobiVASTTag, c.svc.SaveInMobiVASTTag
+		}
+		switch r.Method {
+		case http.MethodGet:
+			tag, err := getTag(ctx)
 			if err != nil {
 				WriteServiceError(w, err)
 				return
@@ -48,7 +80,7 @@ func (c *AdsController) AdminAdsRouter(w http.ResponseWriter, r *http.Request) {
 				WriteErrorJSON(w, http.StatusBadRequest, "A VAST tag URL is required.")
 				return
 			}
-			if err := c.svc.SaveAVODVASTTag(ctx, tag); err != nil {
+			if err := saveTag(ctx, tag); err != nil {
 				WriteServiceError(w, err)
 				return
 			}

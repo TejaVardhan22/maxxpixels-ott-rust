@@ -3,6 +3,7 @@ package wire
 import (
 	"context"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -266,6 +267,7 @@ func NewContainer(db *gorm.DB, cfg *config.AppConfig, redisStore *cache.Store) *
 	catalogDomainSvc := service.NewCatalogDomainService(catalogAdminRepo, emailSender, asyncDispatcher)
 	playbackDomainSvc := service.NewPlaybackDomainService(playbackAdminRepo, adsDomainSvc, redisStore)
 	playbackDomainSvc.ConfigureBunnySigning(cfg.BunnyStreamCDNHostname, cfg.BunnyStreamTokenAuthKey, cfg.PublicBaseURL)
+	playbackDomainSvc.ConfigureAVODSSAI(os.Getenv("AVOD_SSAI_HLS_PREFIX"))
 	commerceDomainSvc := service.NewCommerceDomainService(commerceAdminRepo, cfg, emailSender, asyncDispatcher)
 	commerceDomainSvc.SetRefundOTPStore(redisStore)
 	producerDomainSvc := service.NewProducerDomainService(producerAdminRepo, emailSender, asyncDispatcher, cfg.JWTSecret, redisStore)

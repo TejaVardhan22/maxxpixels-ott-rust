@@ -4,12 +4,16 @@ import (
 	"net/http"
 
 	h "github.com/maxxpixels/go-monolith/internal/handler"
+	"github.com/maxxpixels/go-monolith/internal/service"
 	"github.com/maxxpixels/go-monolith/internal/wire"
 )
 
 func registerPlaybackRoutes(r *http.ServeMux, c *wire.Container) {
 	pc := c.PlaybackController
 	r.HandleFunc("GET /api/v1/playback/media/{ticket}/{asset...}", pc.PlaybackMedia)
+	r.HandleFunc("GET "+service.PlaybackSSAIPath+"play/{ticket}/{asset...}", pc.SSAIManifest)
+	r.HandleFunc("GET "+service.PlaybackSSAIPath+"origin/{ticket}/{asset...}", pc.SSAIManifest)
+	r.HandleFunc("GET "+service.PlaybackSSAIPath+"vast", pc.SSAIVAST)
 
 	// Video Play & Playback Control
 	r.HandleFunc("/api/v1/video/play", pc.VideoPlay)

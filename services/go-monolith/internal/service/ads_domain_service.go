@@ -25,6 +25,7 @@ func NewAdsDomainService(repo repositories.AdsAdminRepository) *AdsDomainService
 }
 
 const avodVASTSettingKey = "avod_vast_tag_url"
+const inmobiVASTSettingKey = "avod_inmobi_vast_tag_url"
 const avodVASTHost = "ads.maxxpixels.com"
 
 func (s *AdsDomainService) SetVASTSettings(settings repositories.SettingsAdminRepository) {
@@ -44,15 +45,44 @@ func (s *AdsDomainService) AVODVASTTag(ctx context.Context) (string, error) {
 	return s.settings.GetSettingValue(ctx, avodVASTSettingKey)
 }
 
+func validInMobiVASTTag(tag string) bool {
+	u, err := url.Parse(tag)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" ||
+		u.Fragment != "" || u.Path == "" || u.Path == "/" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "inmobi.com" || strings.HasSuffix(host, ".inmobi.com")
+}
+
+func (s *AdsDomainService) InMobiVASTTag(ctx context.Context) (string, error) {
+	if s.settings == nil {
+		return "", nil
+	}
+	return s.settings.GetSettingValue(ctx, inmobiVASTSettingKey)
+}
+
+func (s *AdsDomainService) SaveInMobiVASTTag(ctx context.Context, tag string) error {
+	tag = strings.TrimSpace(tag)
+	if tag != "" && !validInMobiVASTTag(tag) {
+		return BadRequestErr("Enter the full HTTPS video VAST tag supplied by InMobi.")
+	}
+	return s.saveVASTSetting(ctx, inmobiVASTSettingKey, tag)
+}
+
 func (s *AdsDomainService) SaveAVODVASTTag(ctx context.Context, tag string) error {
 	tag = strings.TrimSpace(tag)
 	if tag != "" && !validAVODVASTTag(tag) {
 		return BadRequestErr("Enter the full HTTPS VAST tag URL on ads.maxxpixels.com, including its path.")
 	}
+	return s.saveVASTSetting(ctx, avodVASTSettingKey, tag)
+}
+
+func (s *AdsDomainService) saveVASTSetting(ctx context.Context, key, tag string) error {
 	if s.settings == nil {
 		return fmt.Errorf("ad settings repository unavailable")
 	}
-	updated, err := s.settings.UpsertSettings(ctx, map[string]interface{}{avodVASTSettingKey: tag})
+	updated, err := s.settings.UpsertSettings(ctx, map[string]interface{}{key: tag})
 	if err != nil {
 		return err
 	}
@@ -60,6 +90,17 @@ func (s *AdsDomainService) SaveAVODVASTTag(ctx context.Context, tag string) erro
 		return fmt.Errorf("could not save the AVOD VAST tag")
 	}
 	return nil
+}
+
+func (s *AdsDomainService) avodVASTSources(ctx context.Context) []string {
+	var tags []string
+	if tag, err := s.AVODVASTTag(ctx); err == nil && validAVODVASTTag(tag) {
+		tags = append(tags, tag)
+	}
+	if tag, err := s.InMobiVASTTag(ctx); err == nil && validInMobiVASTTag(tag) {
+		tags = append(tags, tag)
+	}
+	return tags
 }
 
 func adSupportedPlayback(mode string) bool {
@@ -90,7 +131,8 @@ func (s *AdsDomainService) BuildAdQueue(ctx context.Context, contentID int64, de
 
 	// A configured first-party tag supplies pre-roll for every AVOD title. Existing
 	// campaign breaks remain the fallback when the standalone tag is cleared.
-	if tag, err := s.AVODVASTTag(ctx); err == nil && validAVODVASTTag(tag) {
+	if tags := s.avodVASTSources(ctx); len(tags) > 0 {
+		tag := tags[0]
 		queue := emptyAdQueue()
 		queue["enabled"] = true
 		queue["pre_roll"] = []map[string]interface{}{{
