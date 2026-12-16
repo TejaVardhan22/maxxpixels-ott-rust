@@ -475,6 +475,11 @@ func TestAuthDomainService_RefreshToken(t *testing.T) {
 	if res["accessToken"] == "" || res["refreshToken"] == "" || res["success"] != true {
 		t.Fatalf("unexpected RefreshToken response: %#v", res)
 	}
+	data, _ := res["data"].(map[string]interface{})
+	user, _ := data["user"].(map[string]interface{})
+	if user["id"] != int64(42) || data["accessToken"] != res["accessToken"] || data["refreshToken"] != res["refreshToken"] {
+		t.Fatal("unwrapped refresh response must include the account and both tokens")
+	}
 	if _, err := svc.RefreshToken(context.Background(), refreshTok); err == nil {
 		t.Fatal("expected a rotated refresh token to be rejected")
 	}

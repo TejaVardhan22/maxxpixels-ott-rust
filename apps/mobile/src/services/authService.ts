@@ -72,7 +72,7 @@ class AuthServiceClass {
       try {
         const response = await ApiClient.postApi('auth/refresh', { refreshToken: previousRefresh }, { anonymous: true });
         if (version !== this.sessionVersion || !this._user) return 'unavailable';
-        const { user, accessToken, refreshToken } = this.parseAuthResponse(response);
+        const { user, accessToken, refreshToken } = this.parseAuthResponse(response, this._user);
         if (user.id !== this._user.id) return 'unavailable';
         await this.saveSession(null, accessToken, refreshToken, 'refresh');
         return version === this.sessionVersion && this._authToken === accessToken ? 'refreshed' : 'unavailable';
@@ -166,13 +166,14 @@ class AuthServiceClass {
     return getPersistentDeviceId();
   }
 
-  private parseAuthResponse(response: any): { user: User; accessToken: string; refreshToken?: string } {
+  private parseAuthResponse(response: any, currentUser?: User): { user: User; accessToken: string; refreshToken?: string } {
     if (!response) {
       throw new Error('Empty authentication response from server.');
     }
 
     const payload = Array.isArray(response) ? response[0] : response;
-    const userData = payload?.user || payload;
+    // Some API versions put the user outside the data envelope that ApiClient unwraps.
+    const userData = payload?.user ?? (payload?.id ? payload : currentUser ?? payload);
     const accessToken = payload?.accessToken || payload?.access_token || payload?.token || payload?.auth_token || userData?.authToken || userData?.auth_token;
     const refreshToken = payload?.refreshToken || payload?.refresh_token;
     if (typeof accessToken !== 'string' || !accessToken.trim() || !userData?.id) {

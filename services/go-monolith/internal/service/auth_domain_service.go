@@ -813,6 +813,12 @@ func (s *AuthDomainService) refreshToken(ctx context.Context, refreshToken strin
 	if err != nil {
 		return nil, fmt.Errorf("rotate refresh session: %w", err)
 	}
+	user := map[string]interface{}{"id": uid, "email": email, "phone": phone, "fullName": u["full_name"], "roles": roles}
+	data := map[string]interface{}{"accessToken": access, "refreshToken": newRefresh, "tokenType": "Bearer"}
+	if !portal {
+		// Android unwraps data before it reads the refreshed credentials.
+		data["user"] = user
+	}
 	return map[string]interface{}{
 		"success":          true,
 		"status":           200,
@@ -820,12 +826,8 @@ func (s *AuthDomainService) refreshToken(ctx context.Context, refreshToken strin
 		"refreshToken":     newRefresh,
 		"refreshExpiresIn": time.Until(claims.ExpiresAt.Time),
 		"tokenType":        "Bearer",
-		"user":             map[string]interface{}{"id": uid, "email": email, "phone": phone, "fullName": u["full_name"], "roles": roles},
-		"data": map[string]interface{}{
-			"accessToken":  access,
-			"refreshToken": newRefresh,
-			"tokenType":    "Bearer",
-		},
+		"user":             user,
+		"data":             data,
 	}, nil
 }
 
