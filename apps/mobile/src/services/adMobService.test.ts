@@ -59,6 +59,9 @@ test('uses test units for both formats, discards a stale interstitial, and only 
     ads[0].emit(AdEventType.LOADED);
 
     settings.admob_test_mode = 'false';
+    settings.admob_banner_id = 'ca-app-pub-2191993313473081/7343539365';
+    settings.admob_interstitial_id = 'ca-app-pub-2191993313473081/8776873716';
+    expect(AdMobService.getBannerAdUnitId()).toBe('ca-app-pub-2191993313473081/9642555174');
     jest.mocked(SettingsService.onRemoteSettingsChanged).mock.calls[0][0]();
     expect(InterstitialAd.createForAdRequest).toHaveBeenLastCalledWith(AdMobService.PROD_INTERSTITIAL_ID, expect.anything());
     ads[1].emit(AdEventType.LOADED);

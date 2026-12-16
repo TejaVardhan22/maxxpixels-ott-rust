@@ -65,6 +65,16 @@ func (s *SettingsDomainService) GetPublicSettings(ctx context.Context) map[strin
 	if _, ok := settings["admob_enabled"]; !ok {
 		settings["admob_enabled"] = "true"
 	}
+	// Older MaxxPixels configurations used a partner-bidding banner unit or
+	// assigned a banner unit to the interstitial slot. Keep custom IDs intact.
+	bannerID, _ := settings["admob_banner_id"].(string)
+	switch strings.TrimSpace(bannerID) {
+	case "", "ca-app-pub-2191993313473081/7343539365":
+		settings["admob_banner_id"] = "ca-app-pub-2191993313473081/9642555174"
+	}
+	if id, _ := settings["admob_interstitial_id"].(string); strings.TrimSpace(id) == "ca-app-pub-2191993313473081/8776873716" {
+		settings["admob_interstitial_id"] = "ca-app-pub-2191993313473081/2987672632"
+	}
 	return map[string]interface{}{"settings": settings, "data": settings}
 }
 

@@ -10,8 +10,10 @@ import { SettingsService } from './settingsService';
 import { ApiClient } from './apiClient';
 
 export class AdMobService {
-  public static readonly PROD_BANNER_ID = 'ca-app-pub-2191993313473081/8776873716';
+  public static readonly PROD_BANNER_ID = 'ca-app-pub-2191993313473081/9642555174';
   public static readonly PROD_INTERSTITIAL_ID = 'ca-app-pub-2191993313473081/2987672632';
+  private static readonly LEGACY_PARTNER_BANNER_ID = 'ca-app-pub-2191993313473081/7343539365';
+  private static readonly LEGACY_BANNER_ID = 'ca-app-pub-2191993313473081/8776873716';
 
   private static _initialized = false;
   private static _initPromise: Promise<void> | null = null;
@@ -177,7 +179,7 @@ export class AdMobService {
   public static getBannerAdUnitId(adaptive = false): string {
     if (this.isTestMode()) return adaptive ? TestIds.ADAPTIVE_BANNER : TestIds.BANNER;
     const remoteId = SettingsService.getRemoteSetting('admob_banner_id', '').trim();
-    if (this.isValidAdUnitId(remoteId)) {
+    if (this.isValidAdUnitId(remoteId) && remoteId !== this.LEGACY_PARTNER_BANNER_ID) {
       return remoteId;
     }
     return this.PROD_BANNER_ID;
@@ -188,11 +190,12 @@ export class AdMobService {
     const remoteId = SettingsService.getRemoteSetting('admob_interstitial_id', '').trim();
     const bannerId = this.getBannerAdUnitId();
 
-    // Guard against backend misconfiguration where the Banner Ad Unit ID (8776873716)
-    // was saved into admob_interstitial_id; Google AdMob rejects format mismatches.
+    // Reject legacy and current banner units in the interstitial slot.
     if (
       this.isValidAdUnitId(remoteId) &&
       remoteId !== this.PROD_BANNER_ID &&
+      remoteId !== this.LEGACY_BANNER_ID &&
+      remoteId !== this.LEGACY_PARTNER_BANNER_ID &&
       remoteId !== bannerId
     ) {
       return remoteId;
