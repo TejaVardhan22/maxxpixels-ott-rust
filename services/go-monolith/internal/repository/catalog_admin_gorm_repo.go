@@ -1121,7 +1121,9 @@ func (r *catalogAdminGormRepo) ListSectionItems(ctx context.Context, sectionID i
 
 func (r *catalogAdminGormRepo) AddSectionItem(ctx context.Context, sectionID int64, body map[string]interface{}) (map[string]interface{}, error) {
 	body["section_id"] = sectionID
-	if _, ok := body["created_at"]; !ok {
+	if !r.schema.TableColumns("section_items")["created_at"] {
+		delete(body, "created_at")
+	} else if _, ok := body["created_at"]; !ok {
 		body["created_at"] = time.Now().UTC()
 	}
 	if err := r.db.WithContext(ctx).Table("section_items").Create(&body).Error; err != nil {
