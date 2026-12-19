@@ -65,7 +65,7 @@ func (s *AuthDomainService) ChangeProfileEmail(ctx context.Context, userID int64
 		}
 		result, err := s.otpStore.ConsumeLoginOTP(ctx, profileEmailChallengeKey(userID, deviceID, previous, next, in.Challenge), in.Code)
 		if err != nil {
-			return nil, NewServiceError(http.StatusServiceUnavailable, "Email verification is temporarily unavailable")
+			return nil, NewServiceErrorWithCause(http.StatusServiceUnavailable, "Email verification is temporarily unavailable", err)
 		}
 		if result != "verified" {
 			return nil, BadRequestErr("Verification code is invalid or expired")
@@ -86,7 +86,7 @@ func (s *AuthDomainService) ChangeProfileEmail(ctx context.Context, userID int64
 	for _, rateKey := range []string{fmt.Sprintf("profile-email-send:user:%d", userID), fmt.Sprintf("profile-email-send:destination:%x", sha256.Sum256([]byte(next)))} {
 		allowed, _, err := s.redis.AllowRate(ctx, rateKey, 3, 10*time.Minute)
 		if err != nil {
-			return nil, NewServiceError(http.StatusServiceUnavailable, "Email verification is temporarily unavailable")
+			return nil, NewServiceErrorWithCause(http.StatusServiceUnavailable, "Email verification is temporarily unavailable", err)
 		}
 		if !allowed {
 			return nil, NewServiceError(http.StatusTooManyRequests, "Too many code requests. Try again shortly.")
@@ -100,12 +100,12 @@ func (s *AuthDomainService) ChangeProfileEmail(ctx context.Context, userID int64
 	key := profileEmailChallengeKey(userID, deviceID, previous, next, challenge)
 	const expiry = 5 * time.Minute
 	if err := s.otpStore.StoreLoginOTP(ctx, key, code, expiry); err != nil {
-		return nil, NewServiceError(http.StatusServiceUnavailable, "Email verification is temporarily unavailable")
+		return nil, NewServiceErrorWithCause(http.StatusServiceUnavailable, "Email verification is temporarily unavailable", err)
 	}
 	deliveryCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	if err := s.portalEmail.SendSecure(deliveryCtx, next, "Verify your new MaxxPixels email address", "Your verification code is "+code+". It expires in five minutes."); err != nil {
-		return nil, NewServiceError(http.StatusServiceUnavailable, "Unable to deliver the verification code")
+		return nil, NewServiceErrorWithCause(http.StatusServiceUnavailable, "Unable to deliver the verification code", err)
 	}
 	return map[string]interface{}{"challenge": challenge, "expiresInSeconds": int(expiry.Seconds())}, nil
 }

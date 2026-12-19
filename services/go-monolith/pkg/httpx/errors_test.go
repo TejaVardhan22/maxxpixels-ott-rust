@@ -6,7 +6,7 @@ import (
 )
 
 func TestSanitizePublicError_Masks5xxAndTechLeaks(t *testing.T) {
-	// 5xx must ALWAYS mask regardless of message content
+	// Unreviewed 5xx details must always be masked
 	if got := SanitizePublicError(500, `pq: duplicate key value violates unique constraint "users_email_key"`); got != FriendlyMessageForStatus(500) {
 		t.Fatalf("expected friendly 500 message, got %q", got)
 	}

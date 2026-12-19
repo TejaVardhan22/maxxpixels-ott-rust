@@ -15,10 +15,21 @@ type ServiceError struct {
 	Status  int
 	Message string
 	Payload map[string]interface{}
+	Cause   error
 }
 
 func (e *ServiceError) Error() string {
+	if e.Cause != nil {
+		return fmt.Sprintf("%s: %v", e.Message, e.Cause)
+	}
 	return e.Message
+}
+
+func (e *ServiceError) Unwrap() error { return e.Cause }
+
+// NewServiceErrorWithCause keeps the technical cause separate from the user-facing message.
+func NewServiceErrorWithCause(status int, message string, cause error) *ServiceError {
+	return &ServiceError{Status: status, Message: message, Cause: cause}
 }
 
 // NewServiceError builds a ServiceError.
@@ -39,8 +50,11 @@ func NewServiceJSONError(status int, payload map[string]interface{}) *ServiceErr
 
 // ExtractServiceError unpacks a *ServiceError if present, defaulting to 500.
 func ExtractServiceError(err error) (int, string, map[string]interface{}) {
+	if err == nil {
+		return 500, "", nil
+	}
 	var se *ServiceError
-	if errors.As(err, &se) {
+	if errors.As(err, &se) && se != nil {
 		return se.Status, se.Message, se.Payload
 	}
 	return 500, err.Error(), nil

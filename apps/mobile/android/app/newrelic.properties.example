@@ -1,0 +1,3 @@
+# Copy to newrelic.properties (ignored by git) and paste the Android Mobile application token.
+# Do not use the server NEW_RELIC_LICENSE_KEY or a New Relic user API key.
+com.newrelic.application_token=

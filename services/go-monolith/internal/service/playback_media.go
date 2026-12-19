@@ -110,7 +110,7 @@ func (s *PlaybackDomainService) PlaybackMedia(ctx context.Context, ticket, asset
 	base := &url.URL{Scheme: "https", Host: s.bunnyHost, Path: scope + asset}
 	upstream, err := signBunnyPlayback(base.String(), s.bunnyHost, s.bunnyTokenKey, time.Now().Add(time.Minute))
 	if err != nil {
-		return result, NewServiceError(502, "Unable to prepare playback media")
+		return result, NewServiceErrorWithCause(502, "Unable to prepare playback media", err)
 	}
 	return PlaybackMediaAccess{Upstream: upstream, SessionID: claims.Subject, base: base, scope: scope,
 		proxy: s.mediaOrigin + PlaybackMediaPath + ticket}, nil

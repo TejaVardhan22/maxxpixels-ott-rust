@@ -1,0 +1,31 @@
+# Opt-in telemetry: docker compose -f docker-compose.yml -f docker-compose.newrelic.yml --profile newrelic up -d newrelic-metrics
+services:
+  newrelic-metrics:
+    profiles: ["newrelic"]
+    image: otel/opentelemetry-collector-contrib:0.144.0
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    environment:
+      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}
+      NEW_RELIC_OTLP_ENDPOINT: ${NEW_RELIC_OTLP_ENDPOINT:-https://otlp.nr-data.net:4318}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+    volumes:
+      - ./infra/newrelic/redis-games.yaml:/etc/otelcol-contrib/config.yaml:ro
+    networks: [maxx-net]
+    depends_on:
+      redis:
+        condition: service_healthy
+  newrelic-kafka:
+    profiles: ["newrelic-kafka"]
+    image: otel/opentelemetry-collector-contrib:0.144.0
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    environment:
+      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}
+      NEW_RELIC_OTLP_ENDPOINT: ${NEW_RELIC_OTLP_ENDPOINT:-https://otlp.nr-data.net:4318}
+    volumes:
+      - ./infra/newrelic/kafka.yaml:/etc/otelcol-contrib/config.yaml:ro
+    networks: [maxx-net]
+    depends_on:
+      kafka:
+        condition: service_healthy

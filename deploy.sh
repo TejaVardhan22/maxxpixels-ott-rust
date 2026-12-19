@@ -81,6 +81,18 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   fi
 done < .env
 
+# New Relic replaces Sentry in the current application build. Do not deploy
+# this release without a server-only license and explicitly enabled ingestion.
+CHECK_MONITORING=false
+if (( ${#SERVICES[@]} == 0 )); then CHECK_MONITORING=true; fi
+for service in "${SERVICES[@]}"; do
+  case "$service" in api|web|admin) CHECK_MONITORING=true ;; esac
+done
+if [[ "$CHECK_MONITORING" == true ]] && [[ "${NEW_RELIC_LOGS_ENABLED:-false}" != "true" || -z "${NEW_RELIC_LICENSE_KEY:-}" || "${NEW_RELIC_LICENSE_KEY:-}" == NRJS-* ]]; then
+  echo "ERROR: New Relic server ingest is not configured. Set NEW_RELIC_LOGS_ENABLED=true and NEW_RELIC_LICENSE_KEY in the private server environment." >&2
+  exit 1
+fi
+
 if [[ -z "${DATABASE_URL:-}" ]]; then
   echo "WARNING: DATABASE_URL not set in .env; docker-compose defaults may be used." >&2
 fi

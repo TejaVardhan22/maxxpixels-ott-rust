@@ -1,59 +1,23 @@
 package httpx
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/getsentry/sentry-go"
 	"github.com/golang-jwt/jwt/v5"
 )
 
-type transportSpy struct {
-	mu     sync.Mutex
-	events []*sentry.Event
-}
-
-func (s *transportSpy) Configure(sentry.ClientOptions) {}
-
-func (s *transportSpy) SendEvent(event *sentry.Event) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.events = append(s.events, event)
-}
-
-func (s *transportSpy) Flush(time.Duration) bool { return true }
-
-func (s *transportSpy) FlushWithContext(context.Context) bool { return true }
-
-func (s *transportSpy) Close() {}
-
-func (s *transportSpy) Events() []*sentry.Event {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]*sentry.Event, len(s.events))
-	copy(out, s.events)
-	return out
-}
-
-func TestSentryMiddleware(t *testing.T) {
-	spy := &transportSpy{}
-	if err := sentry.Init(sentry.ClientOptions{
-		Dsn:       "http://public@example.com/1",
-		Transport: spy,
-	}); err != nil {
-		t.Fatalf("sentry.Init failed: %v", err)
-	}
-
+func TestMonitoringMiddleware(t *testing.T) {
+	var events []ServerErrorRecord
+	SetServerErrorRecorder(func(event ServerErrorRecord) { events = append(events, event) })
+	t.Cleanup(func() { SetServerErrorRecorder(nil) })
 	const testSecret = "test-jwt-secret"
-	mw := SentryMiddleware(testSecret)
+	mw := MonitoringMiddleware(testSecret)
 
-	t.Run("recovers panic and captures sentry event", func(t *testing.T) {
-		before := len(spy.Events())
+	t.Run("recovers panic and captures monitoring event", func(t *testing.T) {
+		before := len(events)
 		h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			panic("boom test panic")
 		}))
@@ -64,17 +28,17 @@ func TestSentryMiddleware(t *testing.T) {
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("expected 500 status, got %d", rec.Code)
 		}
-		if len(spy.Events()) != before+1 {
-			t.Fatalf("expected 1 captured sentry event, got %d", len(spy.Events())-before)
+		if len(events) != before+1 {
+			t.Fatalf("expected 1 captured monitoring event, got %d", len(events)-before)
 		}
 	})
 
 	t.Run("captures 5xx responses without capturing 200 or 404", func(t *testing.T) {
-		before := len(spy.Events())
+		before := len(events)
 
 		okH := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if _, isFlusher := w.(http.Flusher); !isFlusher {
-				t.Error("expected sentryResponseWriter to preserve http.Flusher")
+				t.Error("expected monitoringResponseWriter to preserve http.Flusher")
 			}
 			w.WriteHeader(http.StatusOK)
 		}))
@@ -91,25 +55,24 @@ func TestSentryMiddleware(t *testing.T) {
 		nfRec := httptest.NewRecorder()
 		notFoundH.ServeHTTP(nfRec, httptest.NewRequest(http.MethodGet, "/missing", nil))
 
-		if len(spy.Events()) != before {
-			t.Fatalf("expected 0 events for 200/404, got %d", len(spy.Events())-before)
+		if len(events) != before {
+			t.Fatalf("expected 0 events for 200/404, got %d", len(events)-before)
 		}
 
 		errRec := httptest.NewRecorder()
 		errH.ServeHTTP(errRec, httptest.NewRequest(http.MethodPost, "/api/v1/upstream-fail", nil))
 
-		events := spy.Events()
 		if len(events) != before+1 {
 			t.Fatalf("expected 1 event for 502, got %d", len(events)-before)
 		}
 		last := events[len(events)-1]
-		if last.Tags["http.status_code"] != "502" {
-			t.Fatalf("expected http.status_code tag 502, got %q", last.Tags["http.status_code"])
+		if last.Status != 502 {
+			t.Fatalf("expected http.status_code tag 502, got %d", last.Status)
 		}
 	})
 
 	t.Run("captures attached Go error, response body, and JWT user", func(t *testing.T) {
-		before := len(spy.Events())
+		before := len(events)
 		tok := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 			"user_id": 77,
 			"email":   "user77@maxxpixels.com",
@@ -134,19 +97,19 @@ func TestSentryMiddleware(t *testing.T) {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 
-		events := spy.Events()
 		if len(events) != before+1 {
 			t.Fatalf("expected 1 event, got %d", len(events)-before)
 		}
 		last := events[len(events)-1]
-		if len(last.Exception) == 0 || last.Exception[0].Value != "db connection refused" {
-			t.Fatalf("expected captured Go exception 'db connection refused', got %+v", last.Exception)
+		if last.RawError != "db connection refused" {
+			t.Fatalf("expected attached Go error, got %q", last.RawError)
 		}
-		if last.User.ID != "77" || last.User.Email != "user77@maxxpixels.com" {
-			t.Fatalf("expected user 77 / user77@maxxpixels.com, got %+v", last.User)
+		if last.UserID != "77" || last.UserEmail != "user77@maxxpixels.com" {
+			t.Fatalf("expected JWT actor, got %+v", last)
 		}
-		if got := last.Contexts["http_error"]["response_body"]; got != `{"error":"database error"}` {
-			t.Fatalf("expected response_body context, got %v", got)
+		if last.Message != "database error" {
+			t.Fatalf("expected local error summary, got %q", last.Message)
 		}
+
 	})
 }

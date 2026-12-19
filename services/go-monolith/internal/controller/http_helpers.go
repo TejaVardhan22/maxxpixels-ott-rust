@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -28,60 +29,46 @@ func WriteStatusJSON(w http.ResponseWriter, status int, payload interface{}) {
 
 // WriteErrorJSON writes a standardized, sanitized JSON error payload.
 func WriteErrorJSON(w http.ResponseWriter, status int, msg string) {
-	safeMsg := httpx.SanitizePublicError(status, msg)
-	body := map[string]interface{}{
-		"error":   safeMsg,
-		"message": safeMsg,
-		"status":  status,
-	}
-	if status >= http.StatusInternalServerError {
-		ref := httpx.NewErrorRef()
-		body["referenceId"] = ref
-		slog.Error("http error response", "status", status, "ref", ref, "raw", msg)
-	}
-	WriteStatusJSON(w, status, body)
+	writeErrorResponse(w, status, msg, nil, errors.New(msg))
 }
 
-// WriteServiceError maps a service-layer error cleanly to HTTP response without exposing technical internals.
+// WriteServiceError maps service errors to safe HTTP responses, retaining the cause internally.
 func WriteServiceError(w http.ResponseWriter, err error) {
 	status, msg, payload := service.ExtractServiceError(err)
-	ref := ""
-	if status >= http.StatusInternalServerError {
-		ref = httpx.NewErrorRef()
-		if err != nil {
-			httpx.AttachError(w, err)
-		}
-		slog.Error("service internal error", "status", status, "ref", ref, "err", err)
+	writeErrorResponse(w, status, msg, payload, err)
+}
+
+func writeErrorResponse(w http.ResponseWriter, status int, msg string, payload map[string]interface{}, cause error) {
+	if status < 400 || status > 599 {
+		status = http.StatusInternalServerError
 	}
 	safeMsg := httpx.SanitizePublicError(status, msg)
-	if payload != nil {
-		cleanPayload := make(map[string]interface{}, len(payload)+2)
-		for k, v := range payload {
-			cleanPayload[k] = v
-		}
-		if rawErrStr, ok := cleanPayload["error"].(string); ok {
-			cleanPayload["error"] = httpx.SanitizePublicError(status, rawErrStr)
-		} else if status >= http.StatusInternalServerError {
-			cleanPayload["error"] = safeMsg
-		}
-		if rawMsgStr, ok := cleanPayload["message"].(string); ok {
-			cleanPayload["message"] = httpx.SanitizePublicError(status, rawMsgStr)
-		} else if status >= http.StatusInternalServerError {
-			cleanPayload["message"] = safeMsg
-		}
-		if ref != "" {
-			cleanPayload["referenceId"] = ref
-		}
-		WriteStatusJSON(w, status, cleanPayload)
-		return
-	}
 	body := map[string]interface{}{
-		"error":   safeMsg,
-		"message": safeMsg,
-		"status":  status,
+		"error": safeMsg, "message": safeMsg, "status": status,
+		"code": httpx.PublicErrorCode(status, msg), "success": false,
 	}
-	if ref != "" {
+	if status < http.StatusInternalServerError {
+		// Existing business error fields (e.g. rental/device-limit codes) remain compatible.
+		for k, v := range payload {
+			body[k] = v
+		}
+		for _, k := range []string{"error", "message"} {
+			if raw, ok := body[k].(string); ok {
+				body[k] = httpx.SanitizePublicError(status, raw)
+			} else {
+				body[k] = safeMsg
+			}
+		}
+		body["status"], body["success"] = status, false
+		if code, ok := body["code"].(string); !ok || strings.TrimSpace(code) == "" {
+			body["code"] = httpx.PublicErrorCode(status, msg)
+		}
+	} else {
+		ref := httpx.NewErrorRef()
 		body["referenceId"] = ref
+		w.Header().Set("X-Error-Reference", ref)
+		httpx.AttachError(w, cause)
+		slog.Error("http error response", "status", status, "ref", ref, "code", body["code"], "err", cause)
 	}
 	WriteStatusJSON(w, status, body)
 }

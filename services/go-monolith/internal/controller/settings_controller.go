@@ -2,7 +2,6 @@ package controller
 
 import (
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 
@@ -25,22 +24,6 @@ func (c *SettingsController) PublicSettings(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	resp := c.svc.GetPublicSettings(r.Context())
-	if dsn := strings.TrimSpace(os.Getenv("MOBILE_SENTRY_DSN")); dsn != "" {
-		injectSettingIfMissing := func(m map[string]interface{}) {
-			if m == nil {
-				return
-			}
-			if existing, _ := m["mobile_sentry_dsn"].(string); strings.TrimSpace(existing) == "" {
-				m["mobile_sentry_dsn"] = dsn
-			}
-		}
-		if sMap, ok := resp["settings"].(map[string]interface{}); ok {
-			injectSettingIfMissing(sMap)
-		}
-		if dMap, ok := resp["data"].(map[string]interface{}); ok {
-			injectSettingIfMissing(dMap)
-		}
-	}
 	WriteJSON(w, resp)
 }
 

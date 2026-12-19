@@ -1,0 +1,29 @@
+receivers:
+  redis:
+    endpoint: redis:6379
+    password: ${env:REDIS_PASSWORD}
+    collection_interval: 60s
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: maxx-games
+          scrape_interval: 60s
+          static_configs:
+            - targets: [games:8090]
+processors:
+  memory_limiter:
+    check_interval: 5s
+    limit_mib: 128
+  batch:
+    timeout: 10s
+exporters:
+  otlphttp:
+    endpoint: ${env:NEW_RELIC_OTLP_ENDPOINT}
+    headers:
+      api-key: ${env:NEW_RELIC_LICENSE_KEY}
+service:
+  pipelines:
+    metrics:
+      receivers: [redis, prometheus]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp]

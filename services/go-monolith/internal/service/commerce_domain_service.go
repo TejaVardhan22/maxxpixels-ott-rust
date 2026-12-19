@@ -628,7 +628,7 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := s.httpClient.Do(req)
 		if err != nil {
-			return nil, NewServiceError(502, "Failed to create Razorpay order: "+err.Error())
+			return nil, NewServiceErrorWithCause(502, "Unable to create payment order", err)
 		}
 		defer resp.Body.Close()
 		rb, _ := io.ReadAll(resp.Body)
@@ -636,7 +636,7 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 		_ = json.Unmarshal(rb, &rzp)
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			log.Printf("[RAZORPAY ORDER] status=%d body=%s", resp.StatusCode, string(rb))
-			return nil, NewServiceError(502, "Failed to create Razorpay order")
+			return nil, NewServiceError(502, "Unable to create payment order")
 		}
 		rzpOrderID, _ = rzp["id"].(string)
 		isLive = true
@@ -778,7 +778,7 @@ func (s *CommerceDomainService) checkCapturedPayment(ctx context.Context, paymen
 	req.SetBasicAuth(keyID, secret)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return NewServiceError(502, "Unable to check payment status")
+		return NewServiceErrorWithCause(502, "Unable to check payment status", err)
 	}
 	defer resp.Body.Close()
 	var payment struct {
@@ -1052,13 +1052,13 @@ func (s *CommerceDomainService) ConfirmRefund(ctx context.Context, userID, id in
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := s.httpClient.Do(req)
 		if err != nil {
-			return NewServiceError(502, "Razorpay refund failed: "+err.Error())
+			return NewServiceErrorWithCause(502, "Unable to process refund", err)
 		}
 		defer resp.Body.Close()
 		rbody, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			log.Printf("[REFUND] rzp status=%d body=%s", resp.StatusCode, string(rbody))
-			return NewServiceError(502, "Razorpay refund failed: "+string(rbody))
+			return NewServiceErrorWithCause(502, "Unable to process refund", fmt.Errorf("payment provider returned HTTP %d", resp.StatusCode))
 		}
 	}
 	return s.repo.AdminMarkPaymentRefunded(ctx, id, repository.ToInt64(pn["paymentOrderId"]), reason, time.Now().UTC())

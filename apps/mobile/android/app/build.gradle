@@ -2,6 +2,32 @@ apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
 apply plugin: "com.google.gms.google-services"
+apply plugin: "newrelic"
+
+// The mobile application token is different from the server-side ingest license key.
+def nrProperties = new Properties()
+def nrPropertiesFile = file("newrelic.properties")
+if (nrPropertiesFile.exists()) {
+    nrPropertiesFile.withInputStream { nrProperties.load(it) }
+}
+def nrLocalToken = (nrProperties.getProperty("com.newrelic.application_token") ?: "").trim()
+def nrEnvToken = (System.getenv("NEWRELIC_ANDROID_APP_TOKEN") ?: "").trim()
+if (nrLocalToken && nrEnvToken && nrLocalToken != nrEnvToken) {
+    throw new GradleException("Conflicting New Relic Android application tokens; use the same token for crashes and mapping uploads.")
+}
+def nrToken = nrEnvToken ?: nrLocalToken
+if (nrToken && !(nrToken ==~ /[0-9a-fA-F]{42}/)) {
+    throw new GradleException("Invalid New Relic Android application token; use the 42-character Mobile application token.")
+}
+def nrNetworkEnabled = (System.getenv("NEWRELIC_ANDROID_NETWORK_ENABLED") ?: "false").equalsIgnoreCase("true")
+
+newrelic {
+    // Avoid indiscriminate collection of Logcat and WebView URLs containing customer data.
+    logInstrumentationEnabled false
+    webviewInstrumentationEnabled false
+    // Local properties allow the plugin to upload the matching R8 map for release crashes.
+    uploadMapsForVariant(nrLocalToken ? "Release" : "")
+}
 
 /**
  * This is the configuration block to customize your React Native Android app.
@@ -74,12 +100,17 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace "com.maxxpixels"
+    buildFeatures {
+        buildConfig true
+    }
     defaultConfig {
         applicationId "com.maxxpixels"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 59
         versionName "1.2.1"
+        buildConfigField "String", "NEW_RELIC_ANDROID_APP_TOKEN", '"' + nrToken + '"'
+        buildConfigField "boolean", "NEW_RELIC_ANDROID_NETWORK_ENABLED", nrNetworkEnabled.toString()
 
         externalNativeBuild {
             cmake {
@@ -165,6 +196,7 @@ android {
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
+    implementation("com.newrelic.agent.android:agent-ndk:1.1.6")
     implementation("androidx.activity:activity-ktx:1.9.3")
 
     implementation("androidx.browser:browser:1.8.0")

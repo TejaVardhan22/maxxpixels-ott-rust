@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"encoding/json"
+	"github.com/google/uuid"
 	"math"
 	"net/http"
 	"time"
@@ -9,14 +10,15 @@ import (
 
 // ApiResponse matches services/api/crates/common/src/response.rs 1:1 (dual data + result keys).
 type ApiResponse struct {
-	Success   bool   `json:"success"`
-	Status    int    `json:"status"`
-	Message   string `json:"message"`
-	Data      any    `json:"data,omitempty"`
-	Result    any    `json:"result,omitempty"`
-	Code      string `json:"code,omitempty"`
-	Errors    any    `json:"errors,omitempty"`
-	Timestamp string `json:"timestamp"`
+	Success     bool   `json:"success"`
+	Status      int    `json:"status"`
+	Message     string `json:"message"`
+	Data        any    `json:"data,omitempty"`
+	Result      any    `json:"result,omitempty"`
+	Code        string `json:"code,omitempty"`
+	Errors      any    `json:"errors,omitempty"`
+	Timestamp   string `json:"timestamp"`
+	ReferenceID string `json:"referenceId,omitempty"`
 }
 
 // PageResponse matches NestJS / Rust PageResponse<T>.
@@ -93,6 +95,14 @@ func Error(w http.ResponseWriter, status int, message string, code ...string) {
 		Code:      c,
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 	})
+}
+
+// ErrorWithReference returns a safe server failure and its opaque support reference.
+func ErrorWithReference(w http.ResponseWriter, status int, message, code string) string {
+	ref := "ERR-" + uuid.NewString()
+	w.Header().Set("X-Error-Reference", ref)
+	WriteJSON(w, status, ApiResponse{Success: false, Status: status, Message: message, Code: code, ReferenceID: ref, Timestamp: time.Now().UTC().Format(time.RFC3339)})
+	return ref
 }
 
 func DecodeJSON(r *http.Request, dst any) error {

@@ -33,3 +33,9 @@ services/go-monolith/main
 services/go-monolith/all-in-one
 services/go-monolith/tmp/
 services/go-monolith/data/
+
+# Account-specific New Relic Browser installation snippet
+/apps/web/public/newrelic-browser.js
+
+# New Relic Android application token / mapping upload configuration
+apps/mobile/android/app/newrelic.properties

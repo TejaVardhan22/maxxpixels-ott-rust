@@ -10,14 +10,15 @@ import (
 
 // ApiResponse matches services/api/crates/common/src/response.rs 1:1 (dual data + result keys).
 type ApiResponse struct {
-	Success   bool   `json:"success"`
-	Status    int    `json:"status"`
-	Message   string `json:"message"`
-	Data      any    `json:"data,omitempty"`
-	Result    any    `json:"result,omitempty"`
-	Code      string `json:"code,omitempty"`
-	Errors    any    `json:"errors,omitempty"`
-	Timestamp string `json:"timestamp"`
+	Success     bool   `json:"success"`
+	Status      int    `json:"status"`
+	Message     string `json:"message"`
+	Data        any    `json:"data,omitempty"`
+	Result      any    `json:"result,omitempty"`
+	Code        string `json:"code,omitempty"`
+	Errors      any    `json:"errors,omitempty"`
+	Timestamp   string `json:"timestamp"`
+	ReferenceID string `json:"referenceId,omitempty"`
 }
 
 // PageResponse matches NestJS / Rust PageResponse<T>.
@@ -83,20 +84,20 @@ func Created(w http.ResponseWriter, data any, message ...string) {
 }
 
 func Error(w http.ResponseWriter, status int, message string, code ...string) {
-	if status >= http.StatusInternalServerError && message != "" {
-		AttachError(w, fmt.Errorf("HTTP %d: %s", status, message))
-	}
-	c := ""
-	if len(code) > 0 {
+	c := PublicErrorCode(status, message)
+	if len(code) > 0 && code[0] != "" {
 		c = code[0]
 	}
-	WriteJSON(w, status, ApiResponse{
-		Success:   false,
-		Status:    status,
-		Message:   message,
-		Code:      c,
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-	})
+	response := ApiResponse{
+		Success: false, Status: status, Message: SanitizePublicError(status, message),
+		Code: c, Timestamp: time.Now().UTC().Format(time.RFC3339),
+	}
+	if status >= http.StatusInternalServerError {
+		AttachError(w, fmt.Errorf("HTTP %d: %s", status, message))
+		response.ReferenceID = NewErrorRef()
+		w.Header().Set("X-Error-Reference", response.ReferenceID)
+	}
+	WriteJSON(w, status, response)
 }
 
 func DecodeJSON(r *http.Request, dst any) error {

@@ -29,15 +29,6 @@ func main() {
 	}
 	logger.Init(cfg.Env)
 
-	if cfg.SentryDSN != "" {
-		if err := httpx.InitSentry(cfg.SentryDSN, cfg.SentryEnvironment, cfg.SentryRelease, cfg.SentryTracesSampleRate); err != nil {
-			log.Printf("sentry init warning (non-fatal): %v", err)
-		} else {
-			log.Printf("sentry enabled env=%s release=%s", cfg.SentryEnvironment, cfg.SentryRelease)
-			defer httpx.FlushSentry(3 * time.Second)
-		}
-	}
-
 	// Connect Redis (rate limiting + cache). Fail-open if unavailable.
 	redisStore := cache.New(cfg.RedisURL, cfg.JWTSecret)
 	if err := redisStore.Ping(context.Background()); err != nil {
@@ -157,13 +148,13 @@ func main() {
 		}
 		if c.AsyncDispatcher != nil {
 			c.AsyncDispatcher.Go("record-error-log", func(bgCtx context.Context) {
-				c.AdminOpsDomainService.RecordAppErrorLog(bgCtx, payload)
+				c.AdminOpsDomainService.RecordServerErrorLog(bgCtx, payload)
 			})
 			return
 		}
-		go c.AdminOpsDomainService.RecordAppErrorLog(context.Background(), payload)
+		go c.AdminOpsDomainService.RecordServerErrorLog(context.Background(), payload)
 	})
-	handler = httpx.SentryMiddleware(cfg.JWTSecret)(handler)
+	handler = httpx.MonitoringMiddleware(cfg.JWTSecret)(handler)
 	handler = httpx.PortalSession(handler)
 	handler = httpx.TrustedProxy(os.Getenv("TRUSTED_PROXY_CIDRS"))(handler)
 	handler = httpx.BrowserSecurity(cfg.CORSAllowedOrigins)(handler)

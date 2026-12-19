@@ -90,10 +90,6 @@ services:
       GDRIVE_REDIRECT_URI: ${GDRIVE_REDIRECT_URI:-https://admin.maxxpixels.com/api/gdrive/callback}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://maxxpixels.com,https://www.maxxpixels.com,https://admin.maxxpixels.com,https://producer.maxxpixels.com,http://localhost:3001,http://localhost:4200,http://127.0.0.1:3001,http://127.0.0.1:4200}
       FCM_SERVICE_ACCOUNT_PATH: /app/google-services.json
-      SENTRY_DSN: ${SENTRY_DSN:-}
-      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-${GO_ENV:-production}}
-      SENTRY_RELEASE: ${SENTRY_RELEASE:-maxx-api@1.0.0}
-      MOBILE_SENTRY_DSN: ${MOBILE_SENTRY_DSN:-}
     volumes:
       - ./services/go-monolith/credentials.json:/app/credentials.json:ro
       - ./services/go-monolith/data:/app/data
@@ -181,8 +177,7 @@ services:
         NEXT_PUBLIC_GTM_ID: ${NEXT_PUBLIC_GTM_ID:-GTM-NCD2C9GP}
         NEXT_PUBLIC_RECAPTCHA_SITE_KEY: ${NEXT_PUBLIC_RECAPTCHA_SITE_KEY:-}
         NEXT_PUBLIC_EXTRA_IMAGE_HOSTS: ${NEXT_PUBLIC_EXTRA_IMAGE_HOSTS:-}
-        NEXT_PUBLIC_SENTRY_DSN: ${NEXT_PUBLIC_SENTRY_DSN:-}
-        NEXT_PUBLIC_SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
+        NEXT_PUBLIC_NEW_RELIC_BROWSER_ENABLED: ${NEXT_PUBLIC_NEW_RELIC_BROWSER_ENABLED:-false}
     container_name: maxx-web
     restart: unless-stopped
     logging: *bounded-logs
@@ -195,8 +190,9 @@ services:
       NODE_ENV: production
       PORT: 3001
       API_BACKEND_URL: http://api:8081
-      SENTRY_WEB_SERVER_DSN: ${SENTRY_WEB_SERVER_DSN:-}
-      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
+      NEW_RELIC_LOGS_ENABLED: ${NEW_RELIC_LOGS_ENABLED:-false}
+      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}
+      NEW_RELIC_REGION: ${NEW_RELIC_REGION:-US}
     networks:
       - maxx-net
 
@@ -206,8 +202,6 @@ services:
       dockerfile: Dockerfile
       args:
         VITE_API_URL: ${ADMIN_API_BASE_URL:-/api/v1}
-        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
-        VITE_SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
     container_name: maxx-admin
     restart: unless-stopped
     logging: *bounded-logs

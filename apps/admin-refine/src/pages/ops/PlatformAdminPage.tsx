@@ -63,16 +63,12 @@ export const PlatformAdminPage: React.FC = () => {
   // Dedicated /admin/platform/overview & /admin/platform/admins state
   const [overview, setOverview] = useState<any>({});
   const [adminUsers, setAdminUsers] = useState<any[]>([]);
-  const [logs, setLogs] = useState<any[]>([]);
   const [outbox, setOutbox] = useState<any[]>([]);
   const [liveStreams, setLiveStreams] = useState<any[]>([]);
   const [devices, setDevices] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
 
   // Filters & action spinners
-  const [logLevel, setLogLevel] = useState("");
-  const [logService, setLogService] = useState("");
-  const [logSearch, setLogSearch] = useState("");
   const [outboxStatus, setOutboxStatus] = useState("");
   const [retryingOutbox, setRetryingOutbox] = useState(false);
   const [exportingBackup, setExportingBackup] = useState(false);
@@ -91,16 +87,10 @@ export const PlatformAdminPage: React.FC = () => {
   const loadAll = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const logParams = new URLSearchParams({ limit: "150" });
-      if (logLevel) logParams.set("level", logLevel);
-      if (logService) logParams.set("service", logService);
-      if (logSearch.trim()) logParams.set("q", logSearch.trim());
-      const logQs = `?${logParams.toString()}`;
       const outboxQs = outboxStatus ? `?status=${outboxStatus}&limit=100` : "?limit=100";
-      const [ovRes, admRes, lRes, oRes, liveRes, devRes, aRes] = await Promise.all([
+      const [ovRes, admRes, oRes, liveRes, devRes, aRes] = await Promise.all([
         apiGet("/admin/platform/overview").catch(() => ({})),
         apiGet("/admin/platform/admins").catch(() => []),
-        apiGet(`/admin/logs${logQs}`).catch(() => []),
         apiGet(`/admin/outbox${outboxQs}`).catch(() => []),
         apiGet("/admin/analytics/live").catch(() => ({})),
         apiGet("/admin/devices").catch(() => []),
@@ -108,7 +98,6 @@ export const PlatformAdminPage: React.FC = () => {
       ]);
       setOverview(ovRes || {});
       setAdminUsers(extractArray(admRes));
-      setLogs(extractArray(lRes));
       setOutbox(extractArray(oRes));
       setLiveStreams(Array.isArray(liveRes?.activeStreams) ? liveRes.activeStreams : []);
       setDevices(extractArray(devRes));
@@ -123,13 +112,13 @@ export const PlatformAdminPage: React.FC = () => {
 
   useEffect(() => {
     loadAll();
-  }, [logLevel, logService, outboxStatus]);
+  }, [outboxStatus]);
 
   useEffect(() => {
     if (!autoRefresh) return;
     const timer = setInterval(() => loadAll(true), 10000);
     return () => clearInterval(timer);
-  }, [autoRefresh, logLevel, logService, logSearch, outboxStatus]);
+  }, [autoRefresh, outboxStatus]);
 
   const summary = overview?.summary || {};
   const services: any[] = Array.isArray(overview?.services) ? overview.services : [];
@@ -339,11 +328,8 @@ export const PlatformAdminPage: React.FC = () => {
         </Col>
         <Col xs={12} md={4}>
           <Card size="small">
-            <Statistic
-              title="Errors (1h / 24h)"
-              value={`${summary.errorsLast1h ?? 0} / ${summary.errorsLast24h ?? 0}`}
-              valueStyle={{ color: (summary.errorsLast1h ?? 0) > 0 ? "#ff4d4f" : "#52c41a" }}
-            />
+            <Statistic title="Monitoring" value="New Relic" />
+            <Button type="link" size="small" href="https://one.newrelic.com/" target="_blank" rel="noopener noreferrer">Open dashboard</Button>
           </Card>
         </Col>
         <Col xs={12} md={4}>
@@ -501,104 +487,6 @@ export const PlatformAdminPage: React.FC = () => {
                         </Space>
                       ),
                     },
-                  ]}
-                />
-              </Card>
-            ),
-          },
-          {
-            key: "logs",
-            label: `Live Service Logs (${logs.length} • ${summary.errorsLast1h ?? 0} err/1h)`,
-            children: (
-              <Card
-                extra={
-                  <Space wrap>
-                    <Input.Search
-                      allowClear
-                      placeholder="Search path or message..."
-                      style={{ width: 220 }}
-                      value={logSearch}
-                      onChange={(e) => setLogSearch(e.target.value)}
-                      onSearch={() => loadAll()}
-                    />
-                    <Select
-                      style={{ width: 170 }}
-                      value={logService}
-                      onChange={setLogService}
-                      options={[
-                        { value: "", label: "All Services" },
-                        { value: "identity-service", label: "identity-service" },
-                        { value: "catalog-service", label: "catalog-service" },
-                        { value: "streaming-service", label: "streaming-service" },
-                        { value: "commerce-service", label: "commerce-service" },
-                        { value: "monetization-service", label: "monetization-service" },
-                        { value: "platform-service", label: "platform-service" },
-                        { value: "admin-audit", label: "admin-audit" },
-                        { value: "platform-admin", label: "platform-admin" },
-                        { value: "worker-service", label: "worker-service" },
-                      ]}
-                    />
-                    <Select
-                      style={{ width: 135 }}
-                      value={logLevel}
-                      onChange={setLogLevel}
-                      options={[
-                        { value: "", label: "All Levels" },
-                        { value: "ERROR", label: "ERROR Only" },
-                        { value: "WARN", label: "WARN" },
-                        { value: "INFO", label: "INFO" },
-                      ]}
-                    />
-                  </Space>
-                }
-              >
-                <Table
-                  rowKey={(r, i) => String(r.id || i)}
-                  dataSource={logs}
-                  size="small"
-                  pagination={{ pageSize: 25, showSizeChanger: true }}
-                  columns={[
-                    { title: "Service", dataIndex: "service", width: 155, render: (v) => <Tag color="geekblue">{v}</Tag> },
-                    {
-                      title: "Level",
-                      dataIndex: "level",
-                      width: 80,
-                      render: (v) => {
-                        const lv = String(v || "INFO").toUpperCase();
-                        return <Tag color={lv === "ERROR" ? "red" : lv === "WARN" ? "orange" : "blue"}>{lv}</Tag>;
-                      },
-                    },
-                    {
-                      title: "HTTP Request",
-                      width: 280,
-                      render: (_: any, r: any) =>
-                        r.path ? (
-                          <Space size={4} wrap>
-                            {r.method && <Tag>{r.method}</Tag>}
-                            {r.status ? (
-                              <Tag color={r.status >= 500 ? "red" : r.status >= 400 ? "orange" : "green"}>{r.status}</Tag>
-                            ) : null}
-                            <Text code style={{ fontSize: 12 }}>{r.path}</Text>
-                            {r.durationMs !== undefined && r.durationMs !== null && (
-                              <Text type="secondary" style={{ fontSize: 11 }}>{r.durationMs}ms</Text>
-                            )}
-                          </Space>
-                        ) : (
-                          <Text type="secondary">-</Text>
-                        ),
-                    },
-                    { title: "Message", dataIndex: "message", ellipsis: true },
-                    {
-                      title: "Request ID",
-                      width: 130,
-                      ellipsis: true,
-                      render: (_: any, r: any) => (
-                        <Text type="secondary" style={{ fontSize: 11 }}>
-                          {r.requestId || r.traceId || "-"}
-                        </Text>
-                      ),
-                    },
-                    { title: "Time", dataIndex: "createdAt", width: 165, render: (v) => (v ? new Date(v).toLocaleString() : "-") },
                   ]}
                 />
               </Card>

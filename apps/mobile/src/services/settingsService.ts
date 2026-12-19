@@ -1,5 +1,4 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AppConfig } from '../core/config';
 import { ApiClient } from './apiClient';
 
 export class SettingsService {
@@ -61,12 +60,6 @@ export class SettingsService {
             nested && typeof nested === 'object' && !Array.isArray(nested)
               ? { ...data, ...nested }
               : data;
-          const remoteDsn =
-            this.getRemoteSetting('mobile_sentry_dsn') ||
-            this.getRemoteSetting('sentry_mobile_dsn');
-          if (remoteDsn && !AppConfig.sentryDsn) {
-            AppConfig.setCustomSentryDsn(remoteDsn);
-          }
           for (const listener of this._remoteListeners) listener();
 
         }

@@ -1,4 +1,4 @@
-import { captureAdminException } from "./sentry";
+import { captureAdminException } from "./monitoring";
 
 export const API_BASE = (import.meta.env.VITE_API_URL || "/api/v1").replace(/^https?:\/\/[^/]+/i, "") || "/api/v1";
 export const USER_KEY = "admin_user";

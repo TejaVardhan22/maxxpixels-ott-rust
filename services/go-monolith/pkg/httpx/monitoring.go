@@ -8,13 +8,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
-	"time"
 
-	"github.com/getsentry/sentry-go"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -57,67 +55,7 @@ func emitServerErrorRecord(rec ServerErrorRecord) {
 
 const maxCapturedErrorBodyBytes = 4096
 
-// InitSentry initializes the global Sentry client when dsn is non-empty.
-func InitSentry(dsn, environment, release string, tracesSampleRate float64) error {
-	trimmed := strings.TrimSpace(dsn)
-	if trimmed == "" {
-		return nil
-	}
-	return sentry.Init(sentry.ClientOptions{
-		Dsn:              trimmed,
-		Environment:      strings.TrimSpace(environment),
-		Release:          strings.TrimSpace(release),
-		AttachStacktrace: true,
-		EnableTracing:    tracesSampleRate > 0,
-		TracesSampleRate: tracesSampleRate,
-		BeforeSend: func(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
-			if event != nil && event.Request != nil {
-				filterSentryRequest(event.Request)
-			}
-			return event
-		},
-	})
-}
-
-func filterSentryRequest(req *sentry.Request) {
-	req.Cookies = ""
-	for key := range req.Headers {
-		switch strings.ToLower(key) {
-		case "authorization", "proxy-authorization", "cookie", "set-cookie", "user-token", "x-api-key", "x-csrf-token",
-			"accesskey", "x-razorpay-signature", "x-playforfun-signature", "x-pff-secret":
-			req.Headers[key] = "[Filtered]"
-		}
-	}
-	query, err := url.ParseQuery(req.QueryString)
-	if err == nil {
-		for key := range query {
-			name := strings.ToLower(key)
-			switch {
-			case name == "code", name == "state", name == "email", name == "phone", name == "otp",
-				strings.Contains(name, "token"), strings.Contains(name, "secret"), strings.Contains(name, "password"), strings.Contains(name, "signature"):
-				query.Del(key)
-			}
-		}
-		req.QueryString = query.Encode()
-	} else {
-		req.QueryString = ""
-	}
-	if u, err := url.Parse(req.URL); err == nil {
-		u.RawQuery, u.Fragment = "", ""
-		req.URL = u.String()
-		p := strings.ToLower(u.Path)
-		if strings.Contains(p, "/auth/") || strings.Contains(p, "/producer/collect/") || strings.Contains(p, "/admin/producers") {
-			req.Data = ""
-		}
-	}
-}
-
-// FlushSentry waits for buffered Sentry events to flush on shutdown.
-func FlushSentry(timeout time.Duration) {
-	sentry.Flush(timeout)
-}
-
-type sentryResponseWriter struct {
+type monitoringResponseWriter struct {
 	http.ResponseWriter
 	status      int
 	wroteHeader bool
@@ -125,15 +63,19 @@ type sentryResponseWriter struct {
 	errBuf      bytes.Buffer
 }
 
-func (w *sentryResponseWriter) WriteHeader(code int) {
-	if !w.wroteHeader {
-		w.status = code
-		w.wroteHeader = true
+func (w *monitoringResponseWriter) WriteHeader(code int) {
+	if w.wroteHeader {
+		return
+	}
+	w.status = code
+	w.wroteHeader = true
+	if code >= 500 && w.Header().Get("X-Error-Reference") == "" {
+		w.Header().Set("X-Error-Reference", NewErrorRef())
 	}
 	w.ResponseWriter.WriteHeader(code)
 }
 
-func (w *sentryResponseWriter) Write(b []byte) (int, error) {
+func (w *monitoringResponseWriter) Write(b []byte) (int, error) {
 	if !w.wroteHeader {
 		w.status = http.StatusOK
 		w.wroteHeader = true
@@ -149,26 +91,29 @@ func (w *sentryResponseWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
-func (w *sentryResponseWriter) SetCapturedError(err error) {
+func (w *monitoringResponseWriter) SetCapturedError(err error) {
 	if err != nil && w.capturedErr == nil {
 		w.capturedErr = err
 	}
 }
 
-func (w *sentryResponseWriter) Flush() {
+func (w *monitoringResponseWriter) Flush() {
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		if !w.wroteHeader {
+			w.WriteHeader(http.StatusOK)
+		}
 		f.Flush()
 	}
 }
 
-func (w *sentryResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+func (w *monitoringResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if h, ok := w.ResponseWriter.(http.Hijacker); ok {
 		return h.Hijack()
 	}
 	return nil, nil, fmt.Errorf("hijack not supported")
 }
 
-func (w *sentryResponseWriter) Unwrap() http.ResponseWriter {
+func (w *monitoringResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
@@ -180,7 +125,7 @@ type responseWriterUnwrapper interface {
 	Unwrap() http.ResponseWriter
 }
 
-// AttachError records the underlying Go error onto the active SentryMiddleware response writer.
+// AttachError records the underlying Go error onto the active MonitoringMiddleware response writer.
 func AttachError(w http.ResponseWriter, err error) {
 	if w == nil || err == nil {
 		return
@@ -199,8 +144,10 @@ func AttachError(w http.ResponseWriter, err error) {
 	}
 }
 
-func extractSentryUser(r *http.Request, configuredSecret string) sentry.User {
-	user := sentry.User{
+type monitoringUser struct{ ID, Email, IPAddress string }
+
+func extractMonitoringUser(r *http.Request, configuredSecret string) monitoringUser {
+	user := monitoringUser{
 		IPAddress: clientIP(r),
 	}
 	tokStr := ""
@@ -283,40 +230,27 @@ func extractRefFromBody(raw string) string {
 	return ""
 }
 
-// SentryMiddleware binds a per-request Sentry hub, captures JWT user context, recovers panics, and reports HTTP 5xx responses with the underlying Go error and response payload.
-func SentryMiddleware(jwtSecret ...string) func(http.Handler) http.Handler {
+// MonitoringMiddleware captures JWT user context locally, recovers panics, and reports HTTP 5xx responses through the server recorder.
+func MonitoringMiddleware(jwtSecret ...string) func(http.Handler) http.Handler {
 	secret := ""
 	if len(jwtSecret) > 0 {
 		secret = jwtSecret[0]
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			hub := sentry.CurrentHub().Clone()
 			reportedPath := r.URL.Path
-			reportedRequest := r
 			if strings.HasPrefix(reportedPath, "/api/v1/playback/media/") {
 				reportedPath = "/api/v1/playback/media/"
 			} else if base, _, ok := strings.Cut(reportedPath, "/producer/collect/"); ok {
 				reportedPath = base + "/producer/collect/"
 			}
-			if reportedPath != r.URL.Path {
-				reportedRequest = r.Clone(r.Context())
-				reportedRequest.URL.Path, reportedRequest.URL.RawPath, reportedRequest.URL.RawQuery = reportedPath, "", ""
-				reportedRequest.RequestURI = reportedPath
-			}
-			hub.Scope().SetRequest(reportedRequest)
-			reqUser := extractSentryUser(r, secret)
-			if reqUser.ID != "" || reqUser.Email != "" || reqUser.IPAddress != "" {
-				hub.Scope().SetUser(reqUser)
-			}
-			ctx := sentry.SetHubOnContext(r.Context(), hub)
-			rw := &sentryResponseWriter{ResponseWriter: w, status: http.StatusOK}
+			reqUser := extractMonitoringUser(r, secret)
+			rw := &monitoringResponseWriter{ResponseWriter: w, status: http.StatusOK}
 
 			defer func() {
 				if rec := recover(); rec != nil {
 					ref := NewErrorRef()
 					slog.Error("http handler panicked", "method", r.Method, "path", reportedPath, "ref", ref, "recover", rec)
-					hub.RecoverWithContext(ctx, rec)
 					friendly := FriendlyMessageForStatus(http.StatusInternalServerError)
 					emitServerErrorRecord(ServerErrorRecord{
 						App:         "API",
@@ -330,28 +264,41 @@ func SentryMiddleware(jwtSecret ...string) func(http.Handler) http.Handler {
 						IPAddress:   reqUser.IPAddress,
 						Message:     friendly,
 						RawError:    fmt.Sprintf("panic: %v", rec),
+						StackTrace:  string(debug.Stack()),
 					})
 					if !rw.wroteHeader {
 						rw.Header().Set("Content-Type", "application/json")
+						rw.Header().Set("X-Error-Reference", ref)
 						rw.WriteHeader(http.StatusInternalServerError)
 						_ = json.NewEncoder(rw).Encode(map[string]interface{}{
 							"status":      http.StatusInternalServerError,
 							"error":       friendly,
 							"message":     friendly,
 							"referenceId": ref,
+							"code":        "INTERNAL_ERROR",
+							"success":     false,
 						})
 					}
 				}
 			}()
 
-			next.ServeHTTP(rw, r.WithContext(ctx))
+			next.ServeHTTP(rw, r)
 
 			if rw.status >= http.StatusInternalServerError {
 				bodyStr := strings.TrimSpace(rw.errBuf.String())
-				ref := extractRefFromBody(bodyStr)
+				ref := rw.Header().Get("X-Error-Reference")
+				if ref == "" {
+					ref = extractRefFromBody(bodyStr)
+				}
+				if ref == "" {
+					ref = NewErrorRef()
+				}
 				rawErrStr := bodyStr
 				if rw.capturedErr != nil {
 					rawErrStr = rw.capturedErr.Error()
+				}
+				if rw.capturedErr == nil {
+					slog.Error("http server error", "status", rw.status, "ref", ref, "method", r.Method, "path", reportedPath)
 				}
 				detail := extractMessageFromBody(bodyStr)
 				if detail == "" {
@@ -370,31 +317,7 @@ func SentryMiddleware(jwtSecret ...string) func(http.Handler) http.Handler {
 					Message:     detail,
 					RawError:    rawErrStr,
 				})
-				hub.WithScope(func(scope *sentry.Scope) {
-					scope.SetLevel(sentry.LevelError)
-					scope.SetTag("http.method", r.Method)
-					scope.SetTag("http.path", reportedPath)
-					scope.SetTag("http.status_code", fmt.Sprintf("%d", rw.status))
-					if ref != "" {
-						scope.SetTag("error.ref", ref)
-					}
-					errCtx := sentry.Context{
-						"endpoint": fmt.Sprintf("%s %s", r.Method, reportedPath),
-					}
-					if bodyStr != "" {
-						errCtx["response_body"] = bodyStr
-					}
-					scope.SetContext("http_error", errCtx)
-					if rw.capturedErr != nil {
-						hub.CaptureException(rw.capturedErr)
-						return
-					}
-					msg := fmt.Sprintf("HTTP %d: %s %s", rw.status, r.Method, reportedPath)
-					if detail != "" {
-						msg = fmt.Sprintf("%s — %s", msg, detail)
-					}
-					hub.CaptureMessage(msg)
-				})
+
 			}
 		})
 	}

@@ -398,7 +398,7 @@ func (s *PlaybackDomainService) playVideo(ctx context.Context, uid, contentID, e
 		streamURL, err = signBunnyPlayback(originalURL, s.bunnyHost, s.bunnyTokenKey, expiry)
 	}
 	if err != nil {
-		return nil, NewServiceError(502, "Unable to prepare the playback URL")
+		return nil, NewServiceErrorWithCause(502, "Unable to prepare the playback URL", err)
 	}
 
 	resumePos := int64(0)
@@ -444,7 +444,7 @@ func (s *PlaybackDomainService) playVideo(ctx context.Context, uid, contentID, e
 			if protected && reserved != sessionID {
 				streamURL, err = s.protectedPlaybackURL(originalURL, reserved, uid, playbackTTL, isAdmin)
 				if err != nil {
-					return nil, NewServiceError(502, "Unable to prepare the playback URL")
+					return nil, NewServiceErrorWithCause(502, "Unable to prepare the playback URL", err)
 				}
 			}
 			sessionID = reserved

@@ -75,6 +75,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className={`dark ${inter.variable} ${outfit.variable}`} suppressHydrationWarning>
       <head>
+        {process.env.NEXT_PUBLIC_NEW_RELIC_BROWSER_ENABLED === 'true' && (
+          <Script id="new-relic-browser" src="/newrelic-browser.js" strategy="beforeInteractive" />
+        )}
         {/* Google Tag Manager & gtag dataLayer */}
         <script
           async

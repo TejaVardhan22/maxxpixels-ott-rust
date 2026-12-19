@@ -62,7 +62,7 @@ export function setApiErrorReporter(
 
 function reportApiError(error: Error, context: ApiErrorContext): void {
   try {
-    (error as { __sentryReported?: boolean }).__sentryReported = true;
+    (error as { __monitoringReported?: boolean }).__monitoringReported = true;
     _apiErrorReporter?.(error, context);
   } catch {
     // never let telemetry break API requests
@@ -215,7 +215,7 @@ async function performRequest<T>(
           kind: 'http_5xx',
           responseBody: envelope,
         });
-        (apiErr as { __sentryReported?: boolean }).__sentryReported = true;
+        (apiErr as { __monitoringReported?: boolean }).__monitoringReported = true;
       }
       throw apiErr;
     }
@@ -232,7 +232,7 @@ async function performRequest<T>(
         status: 408,
         kind: 'timeout',
       });
-      (timeoutErr as { __sentryReported?: boolean }).__sentryReported = true;
+      (timeoutErr as { __monitoringReported?: boolean }).__monitoringReported = true;
       throw timeoutErr;
     }
     const rawMsg = err instanceof Error ? err.message : 'Request failed';
@@ -245,7 +245,7 @@ async function performRequest<T>(
       path: mappedPath,
       kind: 'network',
     });
-    (normalized as { __sentryReported?: boolean }).__sentryReported = true;
+    (normalized as { __monitoringReported?: boolean }).__monitoringReported = true;
     throw normalized;
   } finally {
     clearTimeout(timeoutId);
@@ -304,7 +304,7 @@ function normalizeDataResponse<T>(resData: any): T {
         kind: 'envelope_5xx',
         responseBody: resData,
       });
-      (envErr as { __sentryReported?: boolean }).__sentryReported = true;
+      (envErr as { __monitoringReported?: boolean }).__monitoringReported = true;
     }
     throw envErr;
   }

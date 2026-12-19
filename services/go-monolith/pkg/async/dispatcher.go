@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/getsentry/sentry-go"
+	"github.com/maxxpixels/go-monolith/pkg/newrelic"
 )
 
 const defaultTaskTimeout = 30 * time.Second
@@ -74,11 +74,13 @@ func runTask(job task) {
 	defer func() {
 		if recover() != nil {
 			slog.Error("background task panicked", "task", job.name, "stack", string(debug.Stack()))
-			sentry.WithScope(func(scope *sentry.Scope) {
-				scope.SetTag("async.task", job.name)
-				scope.SetLevel(sentry.LevelError)
-				sentry.CaptureMessage("background task panicked")
-			})
+			if logs := newrelic.FromEnv(); logs != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if err := logs.Send(ctx, newrelic.NewErrorLog("API", "ERROR", "", 0)); err != nil {
+					slog.Warn("New Relic background error delivery failed")
+				}
+			}
 		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), job.timeout)

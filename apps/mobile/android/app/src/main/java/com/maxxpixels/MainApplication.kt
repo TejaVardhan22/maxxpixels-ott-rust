@@ -8,6 +8,9 @@ import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
+import android.util.Log
+import com.newrelic.agent.android.NewRelic
+import com.newrelic.agent.android.FeatureFlag
 import com.facebook.drawee.backends.pipeline.Fresco
 import com.facebook.imagepipeline.core.ImagePipelineConfig
 import com.facebook.react.PackageList
@@ -31,9 +34,34 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
+    initNewRelic()
     initFrescoBitmapOptimizations()
     createNotificationChannels()
     loadReactNative(this)
+  }
+
+  private fun initNewRelic() {
+    val token = BuildConfig.NEW_RELIC_ANDROID_APP_TOKEN
+    if (token.isBlank()) return
+
+    try {
+      NewRelic.enableFeature(FeatureFlag.NativeReporting)
+      NewRelic.disableFeature(FeatureFlag.HttpResponseBodyCaptureEnabled)
+      // Network events can contain playback-ticket URL paths. Enable only after a privacy review.
+      if (BuildConfig.NEW_RELIC_ANDROID_NETWORK_ENABLED) {
+        NewRelic.enableFeature(FeatureFlag.NetworkRequests)
+        NewRelic.enableFeature(FeatureFlag.NetworkErrorRequests)
+      } else {
+        NewRelic.disableFeature(FeatureFlag.NetworkRequests)
+        NewRelic.disableFeature(FeatureFlag.NetworkErrorRequests)
+      }
+      NewRelic.withApplicationToken(token)
+        .withCrashReportingEnabled(true)
+        .start(applicationContext)
+    } catch (error: Exception) {
+      // Monitoring must not block the OTT app from starting.
+      Log.w("MaxxPixels", "New Relic Android monitoring could not start")
+    }
   }
 
   private fun initFrescoBitmapOptimizations() {

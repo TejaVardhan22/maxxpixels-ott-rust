@@ -83,6 +83,9 @@ func (s *Service) Router() http.Handler {
 		player.Post(p, s.handleWalletVerify)
 	}
 
+	// Internal metrics; production port is bound to loopback / the Docker network.
+	r.Get("/metrics", httpx.MetricsHandler("games-service"))
+
 	// Health
 	health.Get("/healthz", s.handleHealth)
 	health.Get("/health", s.handleHealth)
@@ -104,15 +107,20 @@ func writeErr(w http.ResponseWriter, err error) {
 	}
 	if errors.Is(err, context.DeadlineExceeded) || (appErr != nil && appErr.Status == http.StatusServiceUnavailable) {
 		w.Header().Set("Retry-After", "2")
-		httpx.Error(w, http.StatusServiceUnavailable, "Games service is temporarily unavailable", "GAMES_BUSY")
+		ref := httpx.ErrorWithReference(w, http.StatusServiceUnavailable, "Games service is temporarily unavailable. Please try again shortly.", "GAMES_BUSY")
+		slog.Warn("games service busy", "ref", ref, "code", "GAMES_BUSY")
 		return
 	}
 	code := "INTERNAL_ERROR"
 	if appErr != nil {
 		code = appErr.Code
 	}
-	slog.Error("games request failed", "code", code)
-	httpx.Error(w, http.StatusInternalServerError, "Games request failed", "INTERNAL_ERROR")
+	message := "Unable to complete the games request. Please try again shortly."
+	if code == "DATABASE_ERROR" {
+		message = "Games data is temporarily unavailable. Please try again shortly."
+	}
+	ref := httpx.ErrorWithReference(w, http.StatusInternalServerError, message, "INTERNAL_ERROR")
+	slog.Error("games request failed", "code", code, "ref", ref, "error", err)
 }
 
 func writeBodyError(w http.ResponseWriter, err error) {

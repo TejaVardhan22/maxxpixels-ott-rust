@@ -95,3 +95,13 @@ To learn more about React Native, take a look at the following resources:
 - [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
 - [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
 - [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.
+
+## New Relic Android monitoring
+
+Android starts the native New Relic agent before React Native startup when a mobile application token is configured. JavaScript errors continue through the existing `/logs/client-error` backend pipeline; the two telemetry paths are independent.
+
+1. Create an Android mobile app (for example, `maxx-mobile-android`) in New Relic Mobile and obtain its **Android application token**, not the server ingest license key.
+2. Copy `android/app/newrelic.properties.example` to `android/app/newrelic.properties` and replace the empty value with that token. The local properties file is ignored by Git and also enables release R8 mapping uploads. CI can instead provide `NEWRELIC_ANDROID_APP_TOKEN` (mapping upload requires the local properties file).
+3. Rebuild the Android app, install it on a device, and verify its sessions and crash data in New Relic Mobile. Do not publish until the release build and telemetry have been verified.
+
+HTTP response-body capture, automatic Android log instrumentation, and WebView instrumentation are disabled. Automatic network request/error events are opt-in via `NEWRELIC_ANDROID_NETWORK_ENABLED=true` at build time; review signed playback URL paths and payment endpoints before enabling them. Without a mobile application token, the native agent does not start.

@@ -40,7 +40,6 @@ var publicSettingKeys = map[string]bool{
 	"admob_banner_enabled": true, "admob_interstitial_enabled": true, "admob_inspector_enabled": true,
 	"admob_interstitial_id": true, "admob_rewarded_id": true, "meta_enabled": true,
 	"inmobi_enabled": true, "ad_mediation_mode": true, "ad_network_priority": true,
-	"mobile_sentry_dsn": true, "sentry_mobile_dsn": true,
 }
 
 // GetPublicSettings returns non-secret system settings with admob_enabled defaulted safely.

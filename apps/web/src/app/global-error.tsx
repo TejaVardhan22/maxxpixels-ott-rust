@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
-import { captureWebException } from '@/lib/sentry';
+import { captureWebException } from '@/lib/monitoring';
 
 export default function GlobalError({
   error,

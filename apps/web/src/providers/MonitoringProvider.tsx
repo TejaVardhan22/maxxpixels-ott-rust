@@ -2,14 +2,11 @@
 
 import { useEffect } from 'react';
 import { setApiErrorReporter } from '@ott/shared';
-import { useStoredUser } from '@/lib/auth';
-import { captureWebException, initWebSentry, setWebSentryUser } from '@/lib/sentry';
+import { captureWebException } from '@/lib/monitoring';
 
-export function SentryProvider() {
-  const { user, isReady } = useStoredUser();
+export function MonitoringProvider() {
 
   useEffect(() => {
-    initWebSentry();
     setApiErrorReporter((err, ctx) => {
       captureWebException(err, {
         tags: {
@@ -24,23 +21,16 @@ export function SentryProvider() {
         },
       });
     });
+    const onError = (event: ErrorEvent) => captureWebException(event.error || new Error('Window error'));
+    const onRejection = (event: PromiseRejectionEvent) => captureWebException(event.reason);
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
     return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
       setApiErrorReporter(null);
     };
   }, []);
-
-  useEffect(() => {
-    if (!isReady) return;
-    if (user?.id) {
-      setWebSentryUser({
-        id: user.id,
-        email: user.email || undefined,
-        username: user.full_name || undefined,
-      });
-    } else {
-      setWebSentryUser(null);
-    }
-  }, [isReady, user?.id, user?.email, user?.full_name]);
 
   return null;
 }

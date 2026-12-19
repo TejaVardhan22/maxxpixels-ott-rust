@@ -1,7 +1,7 @@
 import { getPortalDeviceId } from "../utils/deviceInfo";
 import type { AuthProvider } from "@refinedev/core";
 import { API_BASE, apiGet, clearPortalSession, hasPortalSession, PortalHttpError, USER_KEY } from "./api";
-import { captureAdminException, isProducerPortalContext, syncAdminSentryUser } from "./sentry";
+import { captureAdminException, isProducerPortalContext } from "./monitoring";
 
 export async function hasAdminSession(): Promise<boolean> {
   if (isProducerPortalContext() || !hasPortalSession()) return false;
@@ -43,7 +43,6 @@ export const authProvider: AuthProvider = {
 
       if (signedIn) {
         localStorage.setItem(USER_KEY, JSON.stringify(user));
-        syncAdminSentryUser();
         return { success: true, redirectTo: "/dashboard" };
       }
 
@@ -62,7 +61,6 @@ export const authProvider: AuthProvider = {
 
   logout: async () => {
     await clearPortalSession();
-    syncAdminSentryUser();
     return { success: true, redirectTo: "/login" };
   },
 
@@ -103,7 +101,6 @@ export const authProvider: AuthProvider = {
   onError: async (error: any) => {
     if (error?.status === 401 || error?.status === 403) {
       await clearPortalSession();
-      syncAdminSentryUser();
       return { error, logout: true, redirectTo: "/login" };
     }
     if (error?.status !== 404) {

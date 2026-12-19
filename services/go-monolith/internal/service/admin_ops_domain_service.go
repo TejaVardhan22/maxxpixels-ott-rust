@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"github.com/maxxpixels/go-monolith/pkg/cache"
 	"github.com/maxxpixels/go-monolith/pkg/config"
 	"github.com/maxxpixels/go-monolith/pkg/httpx"
+	"github.com/maxxpixels/go-monolith/pkg/newrelic"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
@@ -37,14 +39,15 @@ const pushDisabledMessage = "Push notifications are disabled on the server. Chec
 
 // AdminOpsDomainService manages admin users, devices, marketing, notifications, backups, security RBAC, ops chat, and platform ops.
 type AdminOpsDomainService struct {
-	repo       repositories.AdminOpsRepository
-	db         *gorm.DB
-	cfg        *config.AppConfig
-	fcm        *notification.FCMClient
-	email      *notification.EmailSender
-	async      *async.Dispatcher
-	redis      *cache.Store
-	httpClient *http.Client
+	repo         repositories.AdminOpsRepository
+	db           *gorm.DB
+	cfg          *config.AppConfig
+	fcm          *notification.FCMClient
+	email        *notification.EmailSender
+	async        *async.Dispatcher
+	redis        *cache.Store
+	httpClient   *http.Client
+	newRelicLogs *newrelic.Logs
 }
 
 // NewAdminOpsDomainService creates an AdminOpsDomainService.
@@ -65,14 +68,15 @@ func NewAdminOpsDomainService(
 		repo.EnsureAppErrorLogsTable()
 	}
 	return &AdminOpsDomainService{
-		repo:       repo,
-		db:         db,
-		cfg:        cfg,
-		fcm:        fcm,
-		email:      email,
-		async:      asyncDispatcher,
-		redis:      redis,
-		httpClient: &http.Client{Timeout: 30 * time.Second},
+		repo:         repo,
+		db:           db,
+		cfg:          cfg,
+		fcm:          fcm,
+		email:        email,
+		async:        asyncDispatcher,
+		redis:        redis,
+		httpClient:   &http.Client{Timeout: 30 * time.Second},
+		newRelicLogs: newrelic.FromEnv(),
 	}
 }
 
@@ -385,6 +389,15 @@ func truncateStr(s string, maxLen int) string {
 
 // RecordAppErrorLog normalizes and persists a server or client error log into app_error_logs.
 func (s *AdminOpsDomainService) RecordAppErrorLog(ctx context.Context, input map[string]interface{}) {
+	s.recordAppErrorLog(ctx, input, false)
+}
+
+// RecordServerErrorLog is reserved for internally captured Go failures.
+func (s *AdminOpsDomainService) RecordServerErrorLog(ctx context.Context, input map[string]interface{}) {
+	s.recordAppErrorLog(ctx, input, true)
+}
+
+func (s *AdminOpsDomainService) recordAppErrorLog(ctx context.Context, input map[string]interface{}, server bool) {
 	if s == nil || s.repo == nil || input == nil {
 		return
 	}
@@ -431,6 +444,18 @@ func (s *AdminOpsDomainService) RecordAppErrorLog(ctx context.Context, input map
 		"created_at":   time.Now().UTC(),
 	}
 	_ = s.repo.InsertAppErrorLog(ctx, row)
+	// Dual-write during migration. Never send unconstrained client/error payloads.
+	if s.newRelicLogs != nil && s.async != nil {
+		event := newrelic.NewErrorLog(app, level, strings.ToUpper(strField("method", 16)), repository.ToInt64(input["statusCode"]))
+		if server {
+			event = event.WithServerDiagnostic(strField("referenceId", 32), strField("message", 2000), strField("rawError", 4000))
+		}
+		s.async.GoWithTimeout("new-relic-error-log", 3*time.Second, func(bg context.Context) {
+			if err := s.newRelicLogs.Send(bg, event); err != nil {
+				slog.Warn("New Relic error log delivery failed", "error", err)
+			}
+		})
+	}
 }
 
 func (s *AdminOpsDomainService) ListAppErrorLogs(ctx context.Context, limit int, app, level, q string, summary bool, id int64) ([]map[string]interface{}, error) {
