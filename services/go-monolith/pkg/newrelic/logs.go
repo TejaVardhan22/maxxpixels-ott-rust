@@ -27,6 +27,37 @@ type ErrorLog struct {
 	Code        string `json:"error.code,omitempty"`
 	ReferenceID string `json:"error.referenceId,omitempty"`
 	Category    string `json:"error.category,omitempty"`
+	Worker      string `json:"worker.name,omitempty"`
+}
+
+// NewWorkerErrorLog identifies a background failure without exporting raw SQL,
+// network addresses, credentials, campaign text or other customer data.
+func NewWorkerErrorLog(worker, category string) ErrorLog {
+	switch worker {
+	case "notification-worker", "dashboard-events":
+	default:
+		worker = "background-worker"
+	}
+	switch category {
+	case "DATABASE", "KAFKA", "TIMEOUT", "INTERNAL":
+	default:
+		category = "INTERNAL"
+	}
+	event := NewErrorLog("API", "ERROR", "", 0)
+	event.Worker, event.Category, event.Code = worker, category, "WORKER_ERROR"
+	event.Message = "MaxxPixels background error: " + worker + " (" + category + ")"
+	return event
+}
+
+// ReportWorkerError uses a bounded request and never forwards raw error text.
+func ReportWorkerError(ctx context.Context, worker, category string) error {
+	logs := FromEnv()
+	if logs == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return logs.Send(ctx, NewWorkerErrorLog(worker, category))
 }
 
 func NewErrorLog(app, level, method string, status int64) ErrorLog {

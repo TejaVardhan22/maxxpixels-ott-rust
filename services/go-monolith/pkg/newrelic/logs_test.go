@@ -91,3 +91,15 @@ func TestServerDiagnosticPrivacyAndCorrelation(t *testing.T) {
 		t.Fatalf("unsafe diagnostic: %+v", other)
 	}
 }
+
+func TestWorkerErrorLog(t *testing.T) {
+	event := NewWorkerErrorLog("notification-worker", "DATABASE")
+	if event.Worker != "notification-worker" || event.Category != "DATABASE" || event.Code != "WORKER_ERROR" || event.Status != 0 {
+		t.Fatalf("unexpected worker event: %+v", event)
+	}
+	invalid := NewWorkerErrorLog("customer@example.com", "password=private-test-value")
+	payload, err := json.Marshal(invalid)
+	if err != nil || strings.Contains(string(payload), "customer@example.com") || strings.Contains(string(payload), "private-test-value") {
+		t.Fatalf("untrusted worker details leaked: %s", payload)
+	}
+}

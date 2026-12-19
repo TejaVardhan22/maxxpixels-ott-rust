@@ -2,9 +2,13 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"log"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/maxxpixels/go-monolith/pkg/newrelic"
 )
 
 // NotificationWorker is a goroutine-based background worker that processes
@@ -54,6 +58,7 @@ func (w *NotificationWorker) run() {
 	defer w.wg.Done()
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
+	var lastReported time.Time
 
 	for {
 		select {
@@ -66,6 +71,20 @@ func (w *NotificationWorker) run() {
 			cancel()
 			if err != nil {
 				log.Printf("[notification-worker] error: %v", err)
+				if time.Since(lastReported) >= 30*time.Second {
+					category := "INTERNAL"
+					if errors.Is(err, context.DeadlineExceeded) {
+						category = "TIMEOUT"
+					} else if strings.Contains(err.Error(), "SQLSTATE") {
+						category = "DATABASE"
+					}
+					if reportErr := newrelic.ReportWorkerError(context.Background(), "notification-worker", category); reportErr != nil {
+						log.Printf("[notification-worker] %v", reportErr)
+					}
+					lastReported = time.Now()
+				}
+			} else {
+				lastReported = time.Time{}
 			}
 		}
 	}

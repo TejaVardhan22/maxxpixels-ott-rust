@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"strconv"
@@ -228,9 +229,8 @@ func (s *AdminOpsDomainService) expandPushCampaign(ctx context.Context) (bool, e
 		if result.Error != nil || camp.ID == 0 {
 			return result.Error
 		}
-		var notificationID int64
-		if err := tx.Raw(`INSERT INTO notifications(title,body,message,type,channel,action_url)
-			VALUES (?,?,?,?,'PUSH',?) RETURNING id`, camp.Title, camp.Body, camp.Body, camp.Category, pushTitlePath(camp.ContentID, camp.Slug, camp.ContentType)).Scan(&notificationID).Error; err != nil {
+		notificationID, err := insertCampaignNotification(tx, camp)
+		if err != nil {
 			return err
 		}
 		if err := tx.Exec(`WITH audience AS (
@@ -251,6 +251,45 @@ func (s *AdminOpsDomainService) expandPushCampaign(ctx context.Context) (bool, e
 		return tx.Exec("UPDATE push_campaigns SET expanded_at=NOW() WHERE id=?", camp.ID).Error
 	})
 	return camp.ID > 0, err
+}
+
+// The deployed notifications schema stores text in message and does not have
+// body/type. Keep compatibility with older installations that have those fields.
+func insertCampaignNotification(tx *gorm.DB, camp QueuedPushCampaign) (int64, error) {
+	var optional []string
+	if err := tx.Raw(`SELECT attname FROM pg_attribute WHERE attrelid = 'notifications'::regclass
+		AND attnum > 0 AND NOT attisdropped AND attname IN ('body','type')`).Scan(&optional).Error; err != nil {
+		return 0, fmt.Errorf("inspect notification columns: %w", err)
+	}
+	query, args := campaignNotificationInsert(camp, optional)
+	var id int64
+	if err := tx.Raw(query, args...).Scan(&id).Error; err != nil {
+		return 0, fmt.Errorf("create campaign notification: %w", err)
+	}
+	if id <= 0 {
+		return 0, errors.New("create campaign notification: missing returned ID")
+	}
+	return id, nil
+}
+
+func campaignNotificationInsert(camp QueuedPushCampaign, optional []string) (string, []interface{}) {
+	columns := "title,message,channel,action_url"
+	values := "?,?,?,?"
+	args := []interface{}{camp.Title, camp.Body, "PUSH", pushTitlePath(camp.ContentID, camp.Slug, camp.ContentType)}
+	for _, column := range optional {
+		switch column {
+		case "body":
+			columns += ",body"
+			args = append(args, camp.Body)
+		case "type":
+			columns += ",type"
+			args = append(args, camp.Category)
+		default:
+			continue
+		}
+		values += ",?"
+	}
+	return "INSERT INTO notifications(" + columns + ") VALUES (" + values + ") RETURNING id", args
 }
 
 type claimedPush struct {

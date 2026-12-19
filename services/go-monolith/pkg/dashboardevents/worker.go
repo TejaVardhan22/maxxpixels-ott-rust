@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/maxxpixels/go-monolith/pkg/newrelic"
 	"github.com/segmentio/kafka-go"
 	"github.com/segmentio/kafka-go/sasl"
 	"github.com/segmentio/kafka-go/sasl/plain"
@@ -124,6 +125,12 @@ func (w *Worker) relay(ctx context.Context) {
 			}
 			if (flushErr != nil || err != nil || publishErr != nil) && ctx.Err() == nil && time.Since(lastError) >= 30*time.Second {
 				log.Printf("[dashboard-events] view buffer=%v postgres=%v kafka=%v", flushErr, err, publishErr)
+				if flushErr != nil || err != nil {
+					reportDashboardError(ctx, "DATABASE")
+				}
+				if publishErr != nil {
+					reportDashboardError(ctx, "KAFKA")
+				}
 				lastError = time.Now()
 			}
 			if flushed == batchSize || count == batchSize || published == batchSize {
@@ -185,6 +192,7 @@ func (w *Worker) consume(ctx context.Context) {
 		if err != nil {
 			if ctx.Err() == nil && time.Since(lastError) >= 30*time.Second {
 				log.Printf("[dashboard-events] Kafka read: %v", err)
+				reportDashboardError(ctx, "KAFKA")
 				lastError = time.Now()
 			}
 			waitForRetry(ctx)
@@ -222,10 +230,17 @@ func (w *Worker) consume(ctx context.Context) {
 			}
 			if ctx.Err() == nil && time.Since(lastError) >= 30*time.Second {
 				log.Printf("[dashboard-events] Kafka batch: %v", err)
+				reportDashboardError(ctx, "INTERNAL")
 				lastError = time.Now()
 			}
 			waitForRetry(ctx)
 		}
+	}
+}
+
+func reportDashboardError(ctx context.Context, category string) {
+	if err := newrelic.ReportWorkerError(ctx, "dashboard-events", category); err != nil {
+		log.Printf("[dashboard-events] %v", err)
 	}
 }
 

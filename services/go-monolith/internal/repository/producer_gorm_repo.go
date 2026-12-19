@@ -182,16 +182,17 @@ func (r *producerGormRepo) UpdateProducerStatusWithReason(ctx context.Context, i
 
 func (r *producerGormRepo) ListContentSubmissions(ctx context.Context, status string) ([]map[string]interface{}, error) {
 	rows := make([]map[string]interface{}, 0)
+	// Public submissions contain their own production name and contact details;
+	// they need not belong to an existing producer profile.
 	q := r.db.WithContext(ctx).Table("producer_submissions ps").
-		Select("ps.*, COALESCE(pp.company_name, pp.studio_name, '') as studio_name, COALESCE(pp.email,'') as producer_email").
-		Joins("LEFT JOIN producer_profiles pp ON pp.id = ps.producer_id").
+		Select("ps.*, COALESCE(ps.production_name, '') AS studio_name").
 		Order("ps.id DESC").Limit(200)
 	if s := strings.ToUpper(strings.TrimSpace(status)); s != "" && s != "ALL" {
 		q = q.Where("UPPER(COALESCE(ps.status,'')) = ?", s)
 	}
 	err := q.Scan(&rows).Error
 	if err != nil {
-		return []map[string]interface{}{}, nil
+		return nil, fmt.Errorf("list producer submissions: %w", err)
 	}
 	for i := range rows {
 		rows[i] = redactKYC(NormalizeRow(rows[i]), false)
@@ -208,6 +209,7 @@ func (r *producerGormRepo) ReviewContentSubmission(ctx context.Context, id int64
 	if strings.TrimSpace(reason) != "" {
 		upd["rejection_reason"] = reason
 		upd["review_notes"] = reason
+		upd["admin_review_notes"] = reason
 	}
 	clean := r.schema.FilterColumns("producer_submissions", upd)
 	return r.db.WithContext(ctx).Table("producer_submissions").Where("id = ?", id).Updates(clean).Error
