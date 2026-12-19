@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/maxxpixels/go-monolith/internal/worker"
 	"github.com/maxxpixels/go-monolith/pkg/fieldcrypto"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type adminOpsGormRepo struct {
@@ -260,12 +262,23 @@ func (r *adminOpsGormRepo) EnsureNotificationTables() {
 	if r.db == nil {
 		return
 	}
-	r.db.Exec(`CREATE TABLE IF NOT EXISTS notification_templates (
+	if runtimeDDLAllowed() {
+		r.db.Exec(`CREATE TABLE IF NOT EXISTS notification_templates (
 		id BIGSERIAL PRIMARY KEY, name TEXT, title TEXT, body TEXT, channel TEXT, days_before_expiry INT, is_active BOOLEAN DEFAULT TRUE, created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW()
 	)`)
-	r.db.Exec(`CREATE TABLE IF NOT EXISTS notification_history (
+		r.db.Exec(`CREATE TABLE IF NOT EXISTS notification_history (
 		id BIGSERIAL PRIMARY KEY, channel TEXT, target TEXT, title TEXT, body TEXT, status TEXT, response TEXT, created_at TIMESTAMPTZ DEFAULT NOW()
-	)`)
+		)`)
+	}
+	if r.schema == nil {
+		return
+	}
+	r.schema.InvalidateTable("notification_templates")
+	cols := r.schema.TableColumns("notification_templates")
+	if len(cols) == 0 {
+		slog.Warn("notification template schema unavailable; apply owner migration")
+		return
+	}
 	for _, tpl := range []struct {
 		name, title, channel string
 		days                 int
@@ -277,18 +290,61 @@ func (r *adminOpsGormRepo) EnsureNotificationTables() {
 		{"content_published", "Your Content Is Published on MaxxPixels", "EMAIL", 0},
 	} {
 		var cnt int64
-		r.db.Table("notification_templates").Where("name = ? AND channel = ?", tpl.name, tpl.channel).Count(&cnt)
+		q := r.db.Table("notification_templates")
+		if cols["code"] {
+			q = q.Where("code = ? OR (name = ? AND channel = ?)", tpl.name, tpl.name, tpl.channel)
+		} else {
+			q = q.Where("name = ? AND channel = ?", tpl.name, tpl.channel)
+		}
+		if err := q.Count(&cnt).Error; err != nil {
+			slog.Warn("unable to check default notification template", "template", tpl.name)
+			continue
+		}
 		if cnt == 0 {
-			r.db.Exec("INSERT INTO notification_templates(name,title,body,channel,days_before_expiry,is_active,created_at,updated_at) VALUES (?,?,?,?,?,TRUE,NOW(),NOW())", tpl.name, tpl.title, "Default themed template managed by system", tpl.channel, tpl.days)
+			now := time.Now().UTC()
+			row := notificationTemplateFields(cols, map[string]interface{}{"code": tpl.name, "name": tpl.name, "title": tpl.title, "body": "Default themed template managed by system", "channel": tpl.channel, "days_before_expiry": tpl.days, "is_active": true, "created_at": now, "updated_at": now})
+			if err := r.db.Table("notification_templates").Clauses(clause.OnConflict{DoNothing: true}).Create(row).Error; err != nil {
+				slog.Warn("unable to seed default notification template", "template", tpl.name)
+			}
 		}
 	}
+}
+
+// Keep the existing API title/body contract while using the actual production
+// title_template/body_template columns. Never overwrite unrelated metadata.
+func notificationTemplateFields(cols map[string]bool, body map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(body))
+	for key, value := range body {
+		if cols[key] && safeColumnName.MatchString(key) {
+			out[key] = value
+		}
+	}
+	for _, pair := range [][2]string{{"title", "title_template"}, {"body", "body_template"}} {
+		if value, ok := body[pair[0]]; ok && cols[pair[1]] {
+			out[pair[1]] = value
+		}
+		if value, ok := body[pair[1]]; ok && cols[pair[0]] {
+			out[pair[0]] = value
+		}
+	}
+	return out
+}
+
+func normalizeNotificationTemplate(row map[string]interface{}) map[string]interface{} {
+	out := NormalizeRow(row)
+	for _, pair := range [][2]string{{"title", "titleTemplate"}, {"body", "bodyTemplate"}} {
+		if out[pair[0]] == nil || out[pair[0]] == "" {
+			out[pair[0]] = out[pair[1]]
+		}
+	}
+	return out
 }
 
 func (r *adminOpsGormRepo) ListNotificationTemplates(ctx context.Context) ([]map[string]interface{}, error) {
 	rows := make([]map[string]interface{}, 0)
 	err := r.db.WithContext(ctx).Table("notification_templates").Order("id DESC").Find(&rows).Error
 	for i := range rows {
-		rows[i] = NormalizeRow(rows[i])
+		rows[i] = normalizeNotificationTemplate(rows[i])
 		if (rows[i]["code"] == nil || rows[i]["code"] == "") && rows[i]["name"] != nil {
 			rows[i]["code"] = rows[i]["name"]
 		}
@@ -304,12 +360,16 @@ func (r *adminOpsGormRepo) CreateNotificationTemplate(ctx context.Context, body 
 	if (body["name"] == nil || body["name"] == "") && body["code"] != nil {
 		body["name"] = body["code"]
 	}
-	clean := r.schema.FilterColumns("notification_templates", body)
+	cols := r.schema.TableColumns("notification_templates")
+	if cols["code"] && (body["code"] == nil || body["code"] == "") {
+		body["code"] = body["name"]
+	}
+	clean := notificationTemplateFields(cols, body)
 	now := time.Now().UTC()
 	clean["created_at"] = now
 	clean["updated_at"] = now
 	err := r.db.WithContext(ctx).Table("notification_templates").Create(clean).Error
-	out := NormalizeRow(clean)
+	out := normalizeNotificationTemplate(clean)
 	if out["code"] == nil && out["name"] != nil {
 		out["code"] = out["name"]
 	}
@@ -321,7 +381,7 @@ func (r *adminOpsGormRepo) UpdateNotificationTemplate(ctx context.Context, id in
 	if (body["name"] == nil || body["name"] == "") && body["code"] != nil {
 		body["name"] = body["code"]
 	}
-	clean := r.schema.FilterColumns("notification_templates", body)
+	clean := notificationTemplateFields(r.schema.TableColumns("notification_templates"), body)
 	clean["updated_at"] = time.Now().UTC()
 	return r.db.WithContext(ctx).Table("notification_templates").Where("id=?", id).Updates(clean).Error
 }
@@ -945,6 +1005,11 @@ func (r *adminOpsGormRepo) DeleteDRMRule(ctx context.Context, id int64) error {
 
 func (r *adminOpsGormRepo) EnsureAppErrorLogsTable() {
 	if r.db == nil {
+		return
+	}
+	if !runtimeDDLAllowed() {
+		checkRuntimeIndex(r.db, "idx_app_error_logs_created")
+		checkRuntimeIndex(r.db, "idx_app_error_logs_app")
 		return
 	}
 	ddls := []string{

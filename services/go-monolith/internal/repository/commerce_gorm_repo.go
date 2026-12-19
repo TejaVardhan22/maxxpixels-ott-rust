@@ -727,6 +727,10 @@ func (r *commerceGormRepo) EnsureWebhookEventsTable() {
 	if r.db == nil {
 		return
 	}
+	if !runtimeDDLAllowed() {
+		checkRuntimeIndex(r.db, "idx_webhook_events_provider_event")
+		return
+	}
 	_ = r.db.Exec(`CREATE TABLE IF NOT EXISTS webhook_events (
 		id BIGSERIAL PRIMARY KEY,
 		provider TEXT NOT NULL,

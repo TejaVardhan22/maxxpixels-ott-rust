@@ -23,7 +23,7 @@ func NewAuthAccountGormRepository(db *gorm.DB, schema *SchemaHelper) repositorie
 }
 
 func (r *authAccountGormRepo) EnsureDevicesSchema() {
-	if r.db == nil {
+	if r.db == nil || !runtimeDDLAllowed() {
 		return
 	}
 	ddls := []string{
