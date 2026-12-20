@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { usePhoneLoginOtpRequest, EVENTS } from '@ott/shared';
@@ -26,6 +26,7 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [notRegistered, setNotRegistered] = useState(false);
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
   const [logoError, setLogoError] = useState(false);
 
   const selectedCC = COUNTRY_CODES.find((c) => c.code === countryCode) ?? COUNTRY_CODES[0];
@@ -38,6 +39,7 @@ export default function LoginPage() {
 
   const handleSendPhoneOtp = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (sendingRef.current) return;
     const digits = phone.replace(/\D/g, '').trim();
     if (!digits || digits.length < 10) {
       setError('Please enter a valid 10-digit mobile phone number.');
@@ -50,14 +52,15 @@ export default function LoginPage() {
 
     setError('');
     setNotRegistered(false);
+    sendingRef.current = true;
     setSending(true);
 
     try {
       const fullPhone = `${countryCode}${digits}`;
-      await phoneOtpRequest.mutateAsync({ phone: fullPhone, recaptchaToken });
+      const response = await phoneOtpRequest.mutateAsync({ phone: fullPhone, recaptchaToken });
       trackEvent(EVENTS.LOGIN, { method: 'phone_otp' });
       trackFbEvent('Lead', { content_name: 'phone_otp_login' });
-      sessionStorage.setItem('otp_phone', fullPhone);
+      sessionStorage.setItem('otp_phone', response?.phone || fullPhone);
       sessionStorage.setItem('otp_redirect', getRedirectTo());
       router.push('/login/verify');
     } catch (err: unknown) {
@@ -73,6 +76,7 @@ export default function LoginPage() {
         setError(msg);
       }
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   };

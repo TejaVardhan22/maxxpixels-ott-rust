@@ -37,6 +37,7 @@ export function useRegistrationOtp() {
 
 export function usePhoneLoginOtpRequest() {
   return useMutation({
+    retry: false,
     mutationFn: (input: string | { phone: string; recaptchaToken?: string | null }) => {
       const phone = typeof input === 'string' ? input : input.phone;
       const recaptchaToken = typeof input === 'string' ? undefined : input.recaptchaToken;
@@ -47,6 +48,7 @@ export function usePhoneLoginOtpRequest() {
 
 export function usePhoneOtpLogin() {
   return useMutation({
+    retry: false,
     mutationFn: ({ phone, code }: { phone: string; code: string }) => authApi.phoneOtpLogin(phone, code),
   });
 }

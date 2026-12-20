@@ -39,6 +39,8 @@ type Json = Record<string, unknown>;
 
 type AuthAcceptedEnvelope = {
   success: boolean;
+  phone?: string;
+  expiresInSeconds?: number;
   data: { accepted: boolean };
   meta: Record<string, unknown>;
 };

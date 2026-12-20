@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -314,6 +315,7 @@ func (s *AuthDomainService) SendOTP(ctx context.Context, body map[string]interfa
 	}
 	otpCode := fmt.Sprintf("%06d", random.Int64())
 	if err := s.otpStore.StoreLoginOTP(ctx, "otp:"+plus, otpCode, 5*time.Minute); err != nil {
+		slog.Warn("viewer OTP", "stage", "store", "outcome", "unavailable", "browser", browser)
 		return nil, NewServiceError(503, "OTP service unavailable")
 	}
 	provider := s.sendSmsOTPMsg91(ctx, last10, otpCode)
@@ -321,6 +323,7 @@ func (s *AuthDomainService) SendOTP(ctx context.Context, body map[string]interfa
 		return nil, NewServiceError(503, "Unable to send OTP")
 	}
 
+	slog.Info("viewer OTP", "stage", "dispatch", "outcome", "sent", "browser", browser)
 	return map[string]interface{}{
 		"accepted": true, "success": true, "phone": plus, "mobile": plus, "identifier": plus,
 		"otpSent": true, "expiresInSeconds": 300, "provider": provider, "message": "OTP sent successfully",
@@ -328,7 +331,7 @@ func (s *AuthDomainService) SendOTP(ctx context.Context, body map[string]interfa
 }
 
 // VerifyOTP verifies the submitted OTP, creates or updates the user, registers device, and issues JWT tokens.
-func (s *AuthDomainService) VerifyOTP(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
+func (s *AuthDomainService) VerifyOTP(ctx context.Context, body map[string]interface{}) (response map[string]interface{}, verifyErr error) {
 	if token := bodyStr(body, "deviceReplacementToken"); token != "" {
 		return s.completeOTPDeviceReplacement(ctx, token, body)
 	}
@@ -339,18 +342,34 @@ func (s *AuthDomainService) VerifyOTP(ctx context.Context, body map[string]inter
 		return nil, BadRequestErr("Phone number and OTP are required")
 	}
 
+	browser, _ := body["browserSession"].(bool)
 	result, err := s.otpStore.ConsumeLoginOTP(ctx, "otp:"+plus, submitted)
 	if err != nil {
+		slog.Warn("viewer OTP", "stage", "verify", "outcome", "store_unavailable", "browser", browser)
 		return nil, NewServiceError(503, "OTP service unavailable")
 	}
 	switch result {
 	case "verified":
+		// The OTP has been consumed. Track failures in the following login stages
+		// separately, without recording the phone number, OTP or credentials.
+		defer func() {
+			if verifyErr != nil {
+				status, _, _ := ExtractServiceError(verifyErr)
+				slog.Warn("viewer OTP", "stage", "session", "outcome", "failed_after_verification", "status", status, "browser", browser)
+			} else {
+				slog.Info("viewer OTP", "stage", "session", "outcome", "signed_in", "browser", browser)
+			}
+		}()
 	case "invalid":
 		return nil, BadRequestErr("Invalid OTP entered")
 	case "locked":
-		return nil, BadRequestErr("Maximum OTP verification attempts exceeded. Please request a new OTP.")
+		return nil, NewServiceJSONError(400, map[string]interface{}{"code": "OTP_ATTEMPTS_EXCEEDED", "message": "Maximum OTP verification attempts exceeded. Please request a new OTP."})
+	case "expired":
+		slog.Info("viewer OTP", "stage", "verify", "outcome", "expired_or_consumed", "browser", browser)
+		return nil, NewServiceJSONError(400, map[string]interface{}{"code": "OTP_EXPIRED", "message": "OTP has expired or was already used. Please request a new OTP."})
 	default:
-		return nil, BadRequestErr("OTP has expired or was not requested")
+		slog.Warn("viewer OTP", "stage", "verify", "outcome", "unexpected_store_result", "browser", browser)
+		return nil, NewServiceError(503, "OTP service unavailable")
 	}
 
 	mode := strings.ToLower(bodyStr(body, "mode"))

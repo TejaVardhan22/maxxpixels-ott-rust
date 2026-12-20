@@ -31,6 +31,8 @@ export default function VerifyLoginOtpPage() {
   const [recaptchaReset, setRecaptchaReset] = useState(0);
   const [logoError, setLogoError] = useState(false);
 
+  const otpRequestInFlight = useRef(false);
+  const otpVerified = useRef(false);
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   useEffect(() => {
@@ -92,6 +94,7 @@ export default function VerifyLoginOtpPage() {
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (otpRequestInFlight.current || otpVerified.current) return;
     if (!/^\d{6}$/.test(code)) {
       setError('Enter the 6-digit verification code sent to your mobile.');
       return;
@@ -101,6 +104,7 @@ export default function VerifyLoginOtpPage() {
       return;
     }
 
+    otpRequestInFlight.current = true;
     setError('');
     setNotice('');
     setBusy(true);
@@ -123,6 +127,7 @@ export default function VerifyLoginOtpPage() {
         throw new Error(res?.message || 'Verification failed.');
       }
 
+      otpVerified.current = true;
       const isNewRegistration = userPayload.isNewUser === true;
       const needsNamePrompt =
         isNewRegistration &&
@@ -148,18 +153,26 @@ export default function VerifyLoginOtpPage() {
       const target = hasSub ? (redirectTo === '/subscription' ? '/' : redirectTo) : '/subscription';
       router.push(target);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'OTP verification failed.');
+      const message = err instanceof Error ? err.message : 'OTP verification failed.';
+      setError(message);
+      if (/expired|not requested|already used|maximum otp verification attempts/i.test(message)) {
+        setDigits(['', '', '', '', '', '']);
+        setResendCooldown(0);
+        setShowResendCaptcha(true);
+      }
     } finally {
+      otpRequestInFlight.current = false;
       setBusy(false);
     }
   };
 
   const handleResend = async () => {
-    if (!fullPhone || resendCooldown > 0 || busy) return;
+    if (!fullPhone || resendCooldown > 0 || busy || otpRequestInFlight.current || otpVerified.current) return;
     if (!recaptchaToken) {
       setShowResendCaptcha(true);
       return;
     }
+    otpRequestInFlight.current = true;
     setError('');
     setNotice('');
     setBusy(true);
@@ -173,8 +186,10 @@ export default function VerifyLoginOtpPage() {
       setTimeout(() => inputRefs.current[0]?.focus(), 50);
     } catch (err: unknown) {
       setRecaptchaReset((c) => c + 1);
+      setRecaptchaToken(null);
       setError(err instanceof Error ? err.message : 'Unable to resend code.');
     } finally {
+      otpRequestInFlight.current = false;
       setBusy(false);
     }
   };
