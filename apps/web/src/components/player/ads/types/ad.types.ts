@@ -6,6 +6,8 @@ export type AdMode = 'AVOD' | 'SVOD' | 'TVOD';
 
 export type AdEventType =
   | 'AD_REQUEST'
+  | 'AD_IMPRESSION'
+  | 'AD_ATTEMPT_ERROR'
   | 'AD_LOADED'
   | 'AD_STARTED'
   | 'AD_PAUSED'
@@ -41,6 +43,7 @@ export interface AdInfo {
 export interface AdEventPayload {
   type: AdEventType;
   ad?: AdInfo;
+  providerCode?: string;
   error?: {
     errorCode: number;
     errorMessage: string;
@@ -50,6 +53,7 @@ export interface AdEventPayload {
 
 export interface AdRequestConfig {
   adTagUrl?: string;
+  adTagUrls?: string[];
   contentTitle?: string;
   contentId?: string | number;
   videoId?: number;
@@ -155,6 +159,7 @@ declare global {
             CONTENT_PAUSE_REQUESTED: string;
             CONTENT_RESUME_REQUESTED: string;
             STARTED: string;
+            IMPRESSION: string;
             PAUSED: string;
             RESUMED: string;
             FIRST_QUARTILE: string;

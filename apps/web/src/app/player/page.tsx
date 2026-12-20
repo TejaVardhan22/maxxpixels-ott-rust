@@ -180,6 +180,7 @@ function PlayerContent() {
                     adConfig={{
                       enabled: true,
                       adTagUrl: pending?.vastTagUrl ?? undefined,
+                      adTagUrls: pending?.vastTagUrls,
                       contentTitle: title,
                       videoId: adVideoId,
                       categoryId: adCategoryId,

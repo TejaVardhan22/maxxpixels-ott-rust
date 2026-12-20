@@ -371,6 +371,7 @@ function ContentDetailInner({
       let serverResumeAt: number | undefined = undefined;
       let showAds: boolean | undefined = undefined;
       let vastTagUrl: string | null | undefined = undefined;
+      let vastTagUrls: string[] | undefined;
 
       if (effectiveVid > 0) {
         const pb = await resolveSecurePlayback({
@@ -389,6 +390,7 @@ function ContentDetailInner({
           if (Number.isFinite(rawRes) && rawRes > 0) serverResumeAt = Math.floor(rawRes);
           showAds = pb.showAds;
           vastTagUrl = pb.vastTagUrl;
+          vastTagUrls = pb.vastTagUrls;
         }
       }
 
@@ -419,6 +421,7 @@ function ContentDetailInner({
           sessionToken: playbackSessionToken,
           showAds,
           vastTagUrl,
+          vastTagUrls,
         });
         router.push(getWatchUrl(content as any, undefined, resumeAt));
         return;
@@ -490,6 +493,7 @@ function ContentDetailInner({
         sessionToken: pb.sessionToken,
         showAds: pb.showAds,
         vastTagUrl: pb.vastTagUrl,
+        vastTagUrls: pb.vastTagUrls,
       });
       router.push(getWatchUrl(content as any, eid));
     } catch (e: any) {

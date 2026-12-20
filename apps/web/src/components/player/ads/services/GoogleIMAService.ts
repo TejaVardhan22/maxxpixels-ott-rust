@@ -20,13 +20,41 @@ export class GoogleIMAService implements VideoAdProvider {
   private adsActive = false;
   private currentConfig: AdRequestConfig | null = null;
   private sdkLoadPromise: Promise<void> | null = null;
+  private tags: string[] = [];
+  private tagIndex = 0;
+  private started = false;
+  private disposed = false;
+  private attempt = 0;
+  private timer?: ReturnType<typeof setTimeout>;
+
+  private clearTimer(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  private releaseAttempt(): void {
+    this.attempt++;
+    this.clearTimer();
+    try { this.adsManager?.destroy(); } catch {}
+    try { this.adsLoader?.destroy(); } catch {}
+    this.adsManager = null;
+    this.adsLoader = null;
+  }
 
   public async initialize(adContainer: HTMLElement, videoElement: HTMLVideoElement): Promise<void> {
     if (typeof window === 'undefined') return;
     this.adContainer = adContainer;
     this.videoElement = videoElement;
 
-    await this.loadSdk();
+    let sdkTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([this.loadSdk(), new Promise<never>((_, reject) => {
+        sdkTimer = setTimeout(() => reject(new Error('IMA SDK initialization timed out')), AD_CONFIG_DEFAULTS.adTimeoutMs);
+      })]);
+    } finally {
+      if (sdkTimer) clearTimeout(sdkTimer);
+    }
+    if (this.disposed) return;
     if (!window.google?.ima) {
       throw new Error('[GoogleIMAService] Google IMA SDK failed to load');
     }
@@ -36,29 +64,10 @@ export class GoogleIMAService implements VideoAdProvider {
         this.adContainer,
         this.videoElement,
       );
-      this.adsLoader = new window.google.ima.AdsLoader(this.adDisplayContainer);
-
-      this.adsLoader.addEventListener(
-        window.google.ima.AdsManagerLoadedEvent.Type.ADS_MANAGER_LOADED,
-        this.onAdsManagerLoaded.bind(this),
-        false,
-      );
-
-      this.adsLoader.addEventListener(
-        window.google.ima.AdErrorEvent.Type.AD_ERROR,
-        this.onAdError.bind(this),
-        false,
-      );
-
       this.isInitialized = true;
       this.log('Initialized Google IMA Service successfully');
     } catch (err) {
-      console.warn('[GoogleIMAService] Initialization error', err);
-      this.emit({
-        type: 'AD_ERROR',
-        error: { errorCode: -1, errorMessage: (err as Error).message || 'IMA init error' },
-        timestamp: Date.now(),
-      });
+      throw new Error('IMA initialization failed');
     }
   }
 
@@ -90,20 +99,34 @@ export class GoogleIMAService implements VideoAdProvider {
   }
 
   public requestAds(config: AdRequestConfig): void {
-    if (!this.isInitialized || !this.adsLoader || !this.adDisplayContainer) {
-      this.log('Cannot request ads, service not initialized');
-      return;
-    }
-
+    if (!this.isInitialized || !this.adDisplayContainer || this.disposed) return;
     this.currentConfig = config;
-    const tagUrl = config.adTagUrl || getDefaultAdTagUrl();
+    this.tags = [...new Set([config.adTagUrl, ...(config.adTagUrls || [])]
+      .filter((tag): tag is string => typeof tag === 'string' && /^https?:\/\//i.test(tag)))];
+    if (!this.tags.length) this.tags = [getDefaultAdTagUrl()];
+    this.tagIndex = 0;
+    this.requestCandidate();
+  }
 
+  private requestCandidate(): void {
+    if (this.disposed || !this.adDisplayContainer) return;
+    this.releaseAttempt();
+    this.started = false;
+    const tagUrl = this.tags[this.tagIndex];
+    const attempt = this.attempt;
     this.emit({ type: 'AD_REQUEST', timestamp: Date.now() });
-
     try {
-      // Must be called as result of user gesture or play initialization
+      this.adsLoader = new window.google!.ima!.AdsLoader(this.adDisplayContainer);
+      this.adsLoader.addEventListener(window.google!.ima!.AdsManagerLoadedEvent.Type.ADS_MANAGER_LOADED, event => {
+        if (attempt === this.attempt) this.onAdsManagerLoaded(event);
+      });
+      this.adsLoader.addEventListener(window.google!.ima!.AdErrorEvent.Type.AD_ERROR, event => {
+        if (attempt === this.attempt) this.onAdError(event);
+      });
       this.adDisplayContainer.initialize();
-
+      this.timer = setTimeout(() => {
+        if (attempt === this.attempt) this.failAttempt(-4, 'VAST request or startup timed out');
+      }, AD_CONFIG_DEFAULTS.adTimeoutMs);
       const adsRequest = new window.google!.ima!.AdsRequest();
       adsRequest.adTagUrl = tagUrl;
       adsRequest.linearAdSlotWidth = this.adContainer?.clientWidth || AD_CONFIG_DEFAULTS.linearAdSlotWidth;
@@ -111,15 +134,10 @@ export class GoogleIMAService implements VideoAdProvider {
       adsRequest.nonLinearAdSlotWidth = this.adContainer?.clientWidth || AD_CONFIG_DEFAULTS.linearAdSlotWidth;
       adsRequest.nonLinearAdSlotHeight = Math.floor((this.adContainer?.clientHeight || AD_CONFIG_DEFAULTS.linearAdSlotHeight) / 3);
 
-      this.log(`Requesting ads with tag: ${tagUrl}`);
+      this.log("Requesting video ad");
       this.adsLoader.requestAds(adsRequest);
     } catch (err) {
-      console.warn('[GoogleIMAService] Error requesting ads', err);
-      this.emit({
-        type: 'AD_ERROR',
-        error: { errorCode: -2, errorMessage: (err as Error).message || 'Request ads error' },
-        timestamp: Date.now(),
-      });
+      this.failAttempt(-2, 'VAST ad request failed');
     }
   }
 
@@ -135,63 +153,81 @@ export class GoogleIMAService implements VideoAdProvider {
       );
 
       const ima = window.google!.ima!;
+      const attempt = this.attempt;
+      const manager = this.adsManager!;
+      const listen = (type: string, callback: (e: any) => void) =>
+        manager.addEventListener(type, event => {
+          if (attempt === this.attempt && !this.disposed) callback(event);
+        });
 
-      this.adsManager!.addEventListener(ima.AdEvent.Type.CONTENT_PAUSE_REQUESTED, () => {
+      listen(ima.AdEvent.Type.CONTENT_PAUSE_REQUESTED, () => {
         this.adsActive = true;
         this.emit({ type: 'CONTENT_PAUSE_REQUESTED', timestamp: Date.now() });
       });
 
-      this.adsManager!.addEventListener(ima.AdEvent.Type.CONTENT_RESUME_REQUESTED, () => {
+      listen(ima.AdEvent.Type.CONTENT_RESUME_REQUESTED, () => {
+        if (!this.started && this.tagIndex + 1 < this.tags.length) { this.failAttempt(303, 'VAST no fill'); return; }
+        this.clearTimer();
         this.adsActive = false;
         this.emit({ type: 'CONTENT_RESUME_REQUESTED', timestamp: Date.now() });
       });
 
-      this.adsManager!.addEventListener(ima.AdEvent.Type.LOADED, (e: any) => {
+      listen(ima.AdEvent.Type.LOADED, (e: any) => {
         this.emit({ type: 'AD_LOADED', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
       });
 
-      this.adsManager!.addEventListener(ima.AdEvent.Type.STARTED, (e: any) => {
+      listen(ima.AdEvent.Type.IMPRESSION, (e: any) => {
+        this.started = true;
+        this.clearTimer();
+        this.emit({ type: 'AD_IMPRESSION', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
+      });
+
+      listen(ima.AdEvent.Type.STARTED, (e: any) => {
+        this.started = true;
+        this.clearTimer();
         this.emit({ type: 'AD_STARTED', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
       });
 
-      this.adsManager!.addEventListener(ima.AdEvent.Type.PAUSED, (e: any) => {
+      listen(ima.AdEvent.Type.PAUSED, (e: any) => {
         this.emit({ type: 'AD_PAUSED', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
       });
 
-      this.adsManager!.addEventListener(ima.AdEvent.Type.RESUMED, (e: any) => {
+      listen(ima.AdEvent.Type.RESUMED, (e: any) => {
         this.emit({ type: 'AD_RESUMED', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
       });
 
-      this.adsManager!.addEventListener(ima.AdEvent.Type.FIRST_QUARTILE, (e: any) => {
+      listen(ima.AdEvent.Type.FIRST_QUARTILE, (e: any) => {
         this.emit({ type: 'AD_FIRST_QUARTILE', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
       });
 
-      this.adsManager!.addEventListener(ima.AdEvent.Type.MIDPOINT, (e: any) => {
+      listen(ima.AdEvent.Type.MIDPOINT, (e: any) => {
         this.emit({ type: 'AD_MIDPOINT', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
       });
 
-      this.adsManager!.addEventListener(ima.AdEvent.Type.THIRD_QUARTILE, (e: any) => {
+      listen(ima.AdEvent.Type.THIRD_QUARTILE, (e: any) => {
         this.emit({ type: 'AD_THIRD_QUARTILE', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
       });
 
-      this.adsManager!.addEventListener(ima.AdEvent.Type.COMPLETE, (e: any) => {
+      listen(ima.AdEvent.Type.COMPLETE, (e: any) => {
         this.emit({ type: 'AD_COMPLETED', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
       });
 
-      this.adsManager!.addEventListener(ima.AdEvent.Type.SKIPPED, (e: any) => {
+      listen(ima.AdEvent.Type.SKIPPED, (e: any) => {
         this.emit({ type: 'AD_SKIPPED', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
       });
 
-      this.adsManager!.addEventListener(ima.AdEvent.Type.CLICK, (e: any) => {
+      listen(ima.AdEvent.Type.CLICK, (e: any) => {
         this.emit({ type: 'AD_CLICKED', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
       });
 
-      this.adsManager!.addEventListener(ima.AdEvent.Type.ALL_ADS_COMPLETED, () => {
+      listen(ima.AdEvent.Type.ALL_ADS_COMPLETED, () => {
+        if (!this.started && this.tagIndex + 1 < this.tags.length) { this.failAttempt(303, 'VAST no fill'); return; }
+        this.clearTimer();
         this.adsActive = false;
         this.emit({ type: 'ALL_ADS_COMPLETED', timestamp: Date.now() });
       });
 
-      this.adsManager!.addEventListener(ima.AdErrorEvent.Type.AD_ERROR, this.onAdError.bind(this));
+      listen(ima.AdErrorEvent.Type.AD_ERROR, this.onAdError.bind(this));
 
       const width = this.adContainer?.clientWidth || AD_CONFIG_DEFAULTS.linearAdSlotWidth;
       const height = this.adContainer?.clientHeight || AD_CONFIG_DEFAULTS.linearAdSlotHeight;
@@ -207,26 +243,29 @@ export class GoogleIMAService implements VideoAdProvider {
   private onAdError(adErrorEvent: any): void {
     const error = adErrorEvent?.getError?.();
     const code = error?.getErrorCode?.() || -1;
-    const msg = error?.getMessage?.() || 'Ad playback error';
+    this.failAttempt(code, 'VAST ad playback failed');
+  }
 
-    this.log(`Ad Error [Code ${code}]: ${msg}`);
-    this.adsActive = false;
-
+  private failAttempt(code: number, message: string): void {
+    if (this.disposed) return;
+    const canFallback = !this.started && this.tagIndex + 1 < this.tags.length;
     this.emit({
-      type: 'AD_ERROR',
-      error: { errorCode: code, errorMessage: msg },
+      type: 'AD_ATTEMPT_ERROR',
+      error: { errorCode: code, errorMessage: message },
       timestamp: Date.now(),
     });
-
-    // Ensure content playback is unblocked on error
-    this.emit({ type: 'CONTENT_RESUME_REQUESTED', timestamp: Date.now() });
-
-    if (this.adsManager) {
-      try {
-        this.adsManager.destroy();
-      } catch {}
-      this.adsManager = null;
+    this.releaseAttempt();
+    if (canFallback) {
+      this.tagIndex++;
+      this.requestCandidate();
+      return;
     }
+    this.adsActive = false;
+    this.emit({
+      type: 'AD_ERROR',
+      error: { errorCode: code, errorMessage: message },
+      timestamp: Date.now(),
+    });
   }
 
   private extractAdInfo(ad: any): AdInfo | undefined {
@@ -303,6 +342,8 @@ export class GoogleIMAService implements VideoAdProvider {
   }
 
   public destroy(): void {
+    this.disposed = true;
+    this.releaseAttempt();
     if (this.adsManager) {
       try {
         this.adsManager.destroy();
@@ -348,6 +389,10 @@ export class GoogleIMAService implements VideoAdProvider {
   }
 
   private emit(payload: AdEventPayload): void {
+    const tag = this.tags[this.tagIndex];
+    const host = /^https?:\/\/([^/:?#]+)/i.exec(tag || '')?.[1]?.toLowerCase();
+    payload.providerCode = host === 'ads.maxxpixels.com' ? 'MAXXPIXELS_VAST' :
+      host === 'inmobi.com' || host?.endsWith('.inmobi.com') ? 'INMOBI' : 'GAM';
     const set = this.listeners.get(payload.type);
     if (set) {
       set.forEach((cb) => {

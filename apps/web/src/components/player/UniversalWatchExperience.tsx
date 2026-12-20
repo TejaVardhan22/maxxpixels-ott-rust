@@ -454,6 +454,7 @@ function WatchExperienceContent({
                 adConfig={{
                   enabled: adsAllowed,
                   adTagUrl: vastTag,
+                  adTagUrls: playbackQuery.data?.vastTagUrls ?? pending?.vastTagUrls,
                   contentTitle: title,
                   videoId: activeVideoId,
                   categoryId,

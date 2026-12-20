@@ -218,3 +218,30 @@ func TestAVODVASTConfiguredTagAndPaidPlayback(t *testing.T) {
 		t.Fatalf("could not clear the AVOD tag: %v", err)
 	}
 }
+
+func TestAVODVASTClientFallbackOrder(t *testing.T) {
+	ctx := context.Background()
+	primary := "https://ads.maxxpixels.com/delivery/vast?zone=42"
+	fallback := "https://ads.inmobi.com/vast?placement=42"
+	ads := NewAdsDomainService(&vastTestRepository{mode: "AVOD"})
+	ads.SetVASTSettings(&vastTestSettings{tag: primary, inmobiTag: fallback})
+	queue, first, enabled := ads.BuildAdQueue(ctx, 128, "ANDROID", "kn", "MOVIE")
+	breaks := queue["pre_roll"].([]map[string]interface{})
+	if !enabled || first != primary || len(breaks) != 1 {
+		t.Fatalf("unexpected ad break: %v", queue)
+	}
+	tags := breaks[0]["vast_tag_urls"].([]string)
+	if len(tags) != 2 || tags[0] != primary || tags[1] != fallback {
+		t.Fatalf("unexpected candidate order: %v", tags)
+	}
+	playback := NewPlaybackDomainService(&vastPlaybackRepository{mode: "AVOD"}, ads, nil)
+	payload, err := playback.PlayVideo(ctx, 42, 128, 0, "WEB", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := payload["data"].(map[string]interface{})
+	tags = data["vast_tag_urls"].([]string)
+	if len(tags) != 2 || tags[1] != fallback {
+		t.Fatalf("unexpected playback tags: %v", tags)
+	}
+}

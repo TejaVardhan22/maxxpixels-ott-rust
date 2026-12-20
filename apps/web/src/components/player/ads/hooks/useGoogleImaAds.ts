@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GoogleIMAService } from '../services/GoogleIMAService';
 import type { AdEventPayload, AdInfo, AdRequestConfig } from '../types/ad.types';
+import { captureWebException } from '@/lib/monitoring';
 import { isVideoAdsEnabled } from '../config/ad.config';
 
 interface UseGoogleImaAdsOptions {
@@ -33,12 +34,12 @@ export function useGoogleImaAds({
     sessionTokenRef.current = `web-ima-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
   }
 
-  const enabled = config?.enabled !== false && (Boolean(config?.adTagUrl) || isVideoAdsEnabled());
+  const enabled = config?.enabled !== false && (Boolean(config?.adTagUrl || config?.adTagUrls?.length) || isVideoAdsEnabled());
 
-  const providerCode = config?.adTagUrl?.toLowerCase().startsWith('https://ads.maxxpixels.com/') ? 'MAXXPIXELS_VAST' : 'GAM';
+  const tagSignature = JSON.stringify(config?.adTagUrls || []);
 
   const reportAdTelemetry = useCallback(
-    (eventType: string, adTitle?: string) => {
+    (eventType: string, adTitle?: string, providerCode = 'GAM') => {
       const contentId = config?.videoId;
       if (!contentId || contentId <= 0) return;
 
@@ -60,7 +61,7 @@ export function useGoogleImaAds({
         }).catch(() => {});
       } catch {}
     },
-    [config?.videoId, config?.contentTitle, providerCode],
+    [config?.videoId, config?.contentTitle],
   );
 
   const handleAdEvent = useCallback(
@@ -80,39 +81,42 @@ export function useGoogleImaAds({
 
         case 'AD_LOADED':
           setAdInfo(payload.ad);
-          reportAdTelemetry('IMPRESSION', payload.ad?.title);
+          break;
+
+        case 'AD_IMPRESSION':
+          reportAdTelemetry('IMPRESSION', payload.ad?.title, payload.providerCode);
           break;
 
         case 'AD_STARTED':
           setAdInfo(payload.ad);
           setIsAdPlaying(true);
-          reportAdTelemetry('START', payload.ad?.title);
+          reportAdTelemetry('START', payload.ad?.title, payload.providerCode);
           break;
 
         case 'AD_FIRST_QUARTILE':
-          reportAdTelemetry('FIRST_QUARTILE', payload.ad?.title);
+          reportAdTelemetry('FIRST_QUARTILE', payload.ad?.title, payload.providerCode);
           break;
 
         case 'AD_MIDPOINT':
-          reportAdTelemetry('MIDPOINT', payload.ad?.title);
+          reportAdTelemetry('MIDPOINT', payload.ad?.title, payload.providerCode);
           break;
 
         case 'AD_THIRD_QUARTILE':
-          reportAdTelemetry('THIRD_QUARTILE', payload.ad?.title);
+          reportAdTelemetry('THIRD_QUARTILE', payload.ad?.title, payload.providerCode);
           break;
 
         case 'AD_COMPLETED':
           setAdInfo(undefined);
-          reportAdTelemetry('COMPLETE', payload.ad?.title);
+          reportAdTelemetry('COMPLETE', payload.ad?.title, payload.providerCode);
           break;
 
         case 'AD_SKIPPED':
           setAdInfo(undefined);
-          reportAdTelemetry('SKIP', payload.ad?.title);
+          reportAdTelemetry('SKIP', payload.ad?.title, payload.providerCode);
           break;
 
         case 'AD_CLICKED':
-          reportAdTelemetry('CLICK', payload.ad?.title);
+          reportAdTelemetry('CLICK', payload.ad?.title, payload.providerCode);
           break;
 
         case 'ALL_ADS_COMPLETED':
@@ -120,6 +124,15 @@ export function useGoogleImaAds({
           setAdInfo(undefined);
           onContentResumeRequested?.();
           onAdEnded?.();
+          break;
+
+        case 'AD_ATTEMPT_ERROR':
+          if (payload.error?.errorCode !== 303) {
+            captureWebException(new Error(payload.error?.errorMessage || 'Video ad failed'), {
+              tags: { providerCode: payload.providerCode || 'GAM', action: 'VAST_REQUEST_FAILED' },
+              extra: { contentId: config?.videoId, adErrorCode: payload.error?.errorCode },
+            });
+          }
           break;
 
         case 'AD_ERROR':
@@ -131,7 +144,7 @@ export function useGoogleImaAds({
           break;
       }
     },
-    [onAdEnded, onContentPauseRequested, onContentResumeRequested, reportAdTelemetry],
+    [onAdEnded, onContentPauseRequested, onContentResumeRequested, reportAdTelemetry, config?.videoId],
   );
 
   useEffect(() => {
@@ -141,6 +154,7 @@ export function useGoogleImaAds({
     const video = videoRef.current;
     if (!container || !video) return;
 
+    let cancelled = false;
     const service = new GoogleIMAService();
     serviceRef.current = service;
 
@@ -148,6 +162,8 @@ export function useGoogleImaAds({
       'CONTENT_PAUSE_REQUESTED',
       'CONTENT_RESUME_REQUESTED',
       'AD_LOADED',
+      'AD_IMPRESSION',
+      'AD_ATTEMPT_ERROR',
       'AD_STARTED',
       'AD_FIRST_QUARTILE',
       'AD_MIDPOINT',
@@ -164,18 +180,21 @@ export function useGoogleImaAds({
     service
       .initialize(container, video)
       .then(() => {
+        if (cancelled) return;
         setIsInitialized(true);
         if (config) {
           service.requestAds(config);
         }
       })
       .catch((err) => {
-        console.warn('[useGoogleImaAds] IMA initialization skipped/failed', err);
+        if (cancelled) return;
+        captureWebException(new Error('IMA SDK initialization failed'), { tags: { action: 'VAST_SDK_FAILED' } });
         setIsAdPlaying(false);
         onContentResumeRequested?.();
       });
 
     return () => {
+      cancelled = true;
       eventTypes.forEach((evt) => service.off(evt, handleAdEvent));
       service.destroy();
       serviceRef.current = null;
@@ -183,7 +202,7 @@ export function useGoogleImaAds({
     };
 
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled]);
+  }, [enabled, config?.adTagUrl, tagSignature, config?.videoId]);
 
   const requestAds = useCallback(
     (reqConfig?: AdRequestConfig) => {

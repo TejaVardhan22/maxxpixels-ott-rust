@@ -33,7 +33,8 @@ import {
   X,
 } from 'lucide-react-native';
 import { getPlaybackRecovery, PlaybackService, type PlaybackRecovery } from '../../services/playbackService';
-import { nextAd, PlaybackAd } from '../../services/adPlayback';
+import { ErrorTracker } from '../../services/errorTrackerService';
+import { nextAd, PlaybackAd, vastProviderCode } from '../../services/adPlayback';
 import { VastService } from '../../services/vastService';
 import { PlaybackConfig } from '../../types';
 import { SystemUiUtil } from '../../utils/systemUi';
@@ -220,11 +221,19 @@ export default function PlayerScreen() {
     const timer = setTimeout(() => setControls(false), 4000);
     return () => clearTimeout(timer);
   }, [controls, paused, settings, error, ad]);
+  const failAd = useCallback(() => {
+    if (!ad || active.current?.key !== ad.key) return;
+    ErrorTracker.captureMessage('Video ad failed or stalled', 'warning', {
+      screen: 'PlayerScreen', action: 'VAST_PLAYBACK_FAILED',
+      extra: { providerCode: vastProviderCode(ad.tagUrl), contentId },
+    });
+    finishAd();
+  }, [ad, contentId, finishAd]);
   useEffect(() => {
     if (!ad || !foreground || !focused) return;
-    const timer = setTimeout(finishAd, 15000);
+    const timer = setTimeout(failAd, 15000);
     return () => clearTimeout(timer);
-  }, [ad, adTime, foreground, focused, finishAd]);
+  }, [ad, adTime, foreground, focused, failAd]);
   useEffect(
     () => () => {
       if (contentId && position.current > 0)
@@ -422,8 +431,7 @@ export default function PlayerScreen() {
                   contentId,
                   config?.sessionToken || config?.adSessionId,
                   {
-                    providerCode: ad.tagUrl?.toLowerCase().startsWith('https://ads.maxxpixels.com/')
-                      ? 'MAXXPIXELS_VAST' : ad.isVast ? 'INMOBI' : 'DIRECT',
+                    providerCode: vastProviderCode(ad.tagUrl),
                   },
                 );
                 if (ad.impressionUrls) VastService.fireBeacons(ad.impressionUrls);
@@ -447,10 +455,13 @@ export default function PlayerScreen() {
               }
             }}
             onEnd={() => {
+              if (active.current?.key !== ad.key) return;
               if (ad.trackingEvents?.complete) VastService.fireBeacons(ad.trackingEvents.complete);
+              void PlaybackService.recordAdImpression(ad.id, contentId, config?.sessionToken || config?.adSessionId,
+                { providerCode: vastProviderCode(ad.tagUrl), eventType: 'COMPLETE' });
               finishAd();
             }}
-            onError={finishAd}
+            onError={failAd}
           />
           <View style={[styles.adHeader, { top: insets.top + 12 }]}>
             <Pressable

@@ -42,7 +42,7 @@ func TestPlaybackProxyReportsSafeUpstreamReason(t *testing.T) {
 				}
 				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader("private-response"))}, nil
 			})}
-			handler := httpx.SentryMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := httpx.MonitoringMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				proxyPlaybackMedia(w, r, asset, service.PlaybackMediaAccess{Upstream: upstream}, client)
 			}))
 			rec := httptest.NewRecorder()

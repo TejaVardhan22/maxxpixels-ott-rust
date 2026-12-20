@@ -9,6 +9,7 @@ type SecurePlaybackBase = {
   sessionToken?: string;
   showAds?: boolean;
   vastTagUrl?: string | null;
+  vastTagUrls?: string[];
 };
 
 export type SecurePlayback =
@@ -153,6 +154,7 @@ export async function resolveSecurePlayback(params: {
         sessionToken: r.session_token,
         showAds: r.show_ads,
         vastTagUrl: r.vast_tag_url ?? null,
+        vastTagUrls: r.vast_tag_urls,
       };
       setCachedPlayback(key, resolved, r.expires_in);
       return resolved;

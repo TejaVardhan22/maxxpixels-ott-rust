@@ -135,8 +135,9 @@ func (s *AdsDomainService) BuildAdQueue(ctx context.Context, contentID int64, de
 		tag := tags[0]
 		queue := emptyAdQueue()
 		queue["enabled"] = true
+		queue["vast_tag_urls"] = tags
 		queue["pre_roll"] = []map[string]interface{}{{
-			"title": "Advertisement", "tag_url": tag, "tagUrl": tag,
+			"title": "Advertisement", "tag_url": tag, "tagUrl": tag, "vast_tag_urls": tags,
 		}}
 		return queue, tag, true
 	}
@@ -261,14 +262,15 @@ func (s *AdsDomainService) GetPublicAdQueue(ctx context.Context, contentID int64
 		}
 	}
 	return map[string]interface{}{
-		"enabled":      hasAds,
-		"vast_tag_url": firstVast,
-		"pre_roll":     queue["pre_roll"],
-		"mid_roll":     queue["mid_roll"],
-		"post_roll":    queue["post_roll"],
-		"queue":        queue,
-		"data":         queue,
-		"result":       queue,
+		"enabled":       hasAds,
+		"vast_tag_url":  firstVast,
+		"vast_tag_urls": queue["vast_tag_urls"],
+		"pre_roll":      queue["pre_roll"],
+		"mid_roll":      queue["mid_roll"],
+		"post_roll":     queue["post_roll"],
+		"queue":         queue,
+		"data":          queue,
+		"result":        queue,
 	}
 }
 

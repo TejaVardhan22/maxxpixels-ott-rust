@@ -130,6 +130,7 @@ export default function LandscapeCard({ item, variant = 'default', fluid = false
         sessionToken: pb.sessionToken,
         showAds: pb.showAds,
         vastTagUrl: pb.vastTagUrl,
+        vastTagUrls: pb.vastTagUrls,
       });
       router.push(getWatchUrl(normalizedItem as any, undefined, resumeAt > 0 ? resumeAt : undefined));
     } catch {

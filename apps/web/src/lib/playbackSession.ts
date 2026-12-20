@@ -23,6 +23,7 @@ export type PendingPlayback = {
   sessionToken?: string;
   showAds?: boolean;
   vastTagUrl?: string | null;
+  vastTagUrls?: string[];
   ts: number;
 };
 

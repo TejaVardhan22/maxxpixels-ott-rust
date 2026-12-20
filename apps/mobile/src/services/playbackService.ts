@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
-import { parseAdQueue, PlaybackAd } from './adPlayback';
+import { parseAdQueue, PlaybackAd, vastProviderCode } from './adPlayback';
+import { ErrorTracker } from './errorTrackerService';
 import { VastService } from './vastService';
 import { CatalogItem, PlaybackConfig } from '../types';
 import { ApiClient } from './apiClient';
@@ -75,7 +76,7 @@ export class PlaybackService {
     if (!raw) throw new Error('The server did not provide a playable stream.');
     const streamUrl = this.normalizePlaybackUrl(raw);
     const adsAllowed = response?.showAds !== false && response?.show_ads !== false &&
-      response?.ads?.enabled !== false && !response?.is_premium && !response?.isPremium;
+      response?.ads?.enabled !== false && !response?.is_premium && !response?.isPremium && !response?.server_side_ads;
     let queue = response?.ads?.queue || response?.adQueue || response?.ad_queue;
     if (!adsAllowed) {
       queue = {};
@@ -98,54 +99,30 @@ export class PlaybackService {
 
     for (const ad of rawAds) {
       if (ad.isVast && ad.tagUrl) {
-        try {
-          const resolved = await VastService.resolveVastUrl(ad.tagUrl);
-          if (resolved) {
-            ads.push({
-              ...ad,
-              url: resolved.mediaUrl,
-              title: resolved.title || ad.title,
-              skipAfter: resolved.skipOffsetSeconds ?? ad.skipAfter ?? 5,
-              clickThroughUrl: resolved.clickThroughUrl,
-              clickTrackingUrls: resolved.clickTrackingUrls,
-              impressionUrls: resolved.impressionUrls,
-              trackingEvents: resolved.trackingEvents,
-            });
-            continue;
-          }
-        } catch (e: any) {
-          console.warn('[PlaybackService] Failed to resolve VAST tag for ad:', ad.id, e?.message);
+        const selected = await VastService.resolveFirstAvailable(
+          [ad.tagUrl, ...(ad.tagUrls || [])],
+          tagUrl => ErrorTracker.captureMessage('VAST request failed or timed out', 'warning', {
+            screen: 'PlayerScreen', action: 'VAST_REQUEST_FAILED',
+            extra: { providerCode: vastProviderCode(tagUrl), contentId: cleanId },
+          }),
+        );
+        if (selected) {
+          const { tagUrl, ad: resolved } = selected;
+          ads.push({
+            ...ad,
+            tagUrl,
+            url: resolved.mediaUrl,
+            title: resolved.title || ad.title,
+            skipAfter: resolved.skipOffsetSeconds,
+            clickThroughUrl: resolved.clickThroughUrl,
+            clickTrackingUrls: resolved.clickTrackingUrls,
+            impressionUrls: resolved.impressionUrls,
+            trackingEvents: resolved.trackingEvents,
+          });
+          continue;
         }
       }
       if (!ad.isVast || ad.url !== this.normalizePlaybackUrl(ad.tagUrl)) ads.push(ad);
-    }
-
-    // InMobi VAST Integration: If no video ads were returned in server queue,
-    // inject InMobi pre-roll video ad.
-    if (ads.length === 0 && rawAds.length === 0 && adsAllowed) {
-      try {
-        const inmobiTagUrl = VastService.buildInMobiVastTagUrl({ contentId: cleanId });
-        const inmobiAd = await VastService.resolveVastUrl(inmobiTagUrl);
-        if (inmobiAd) {
-          ads.push({
-            key: 'inmobi-preroll-0',
-            id: inmobiAd.id,
-            url: inmobiAd.mediaUrl,
-            tagUrl: inmobiTagUrl,
-            isVast: true,
-            at: 0,
-            placement: 'pre',
-            title: inmobiAd.title || 'InMobi Video Ad',
-            skipAfter: inmobiAd.skipOffsetSeconds ?? 5,
-            clickThroughUrl: inmobiAd.clickThroughUrl,
-            clickTrackingUrls: inmobiAd.clickTrackingUrls,
-            impressionUrls: inmobiAd.impressionUrls,
-            trackingEvents: inmobiAd.trackingEvents,
-          });
-        }
-      } catch (err: any) {
-        console.log('[PlaybackService] InMobi VAST tag unfulfilled:', err?.message);
-      }
     }
 
     return {

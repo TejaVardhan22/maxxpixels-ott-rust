@@ -22,6 +22,7 @@ export interface PlayUrlResult {
   showAds?: boolean;
   vast_tag_url?: string | null;
   vastTagUrl?: string | null;
+  vast_tag_urls?: string[];
 }
 
 export interface SubscriptionStatus {
@@ -143,6 +144,7 @@ export const videoAccessApi = {
           payload.session_token || payload.sessionToken || payload.session_id || payload.sessionId,
         show_ads: payload.show_ads ?? payload.showAds,
         vast_tag_url: payload.vast_tag_url || payload.vastTagUrl || null,
+        vast_tag_urls: payload.vast_tag_urls || payload.vastTagUrls || undefined,
       };
     }
     return payload as PlayUrlResult;
@@ -178,6 +180,7 @@ export const videoAccessApi = {
           payload.session_token || payload.sessionToken || payload.session_id || payload.sessionId,
         show_ads: payload.show_ads ?? payload.showAds,
         vast_tag_url: payload.vast_tag_url || payload.vastTagUrl || null,
+        vast_tag_urls: payload.vast_tag_urls || payload.vastTagUrls || undefined,
       };
     }
     return payload as PlayUrlResult;

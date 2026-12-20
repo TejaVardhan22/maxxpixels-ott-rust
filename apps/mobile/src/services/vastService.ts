@@ -33,31 +33,7 @@ export interface ResolvedVastAd {
 }
 
 export class VastService {
-  public static readonly INMOBI_ACCOUNT_ID = 'b0e3f3a3b99e4ed7b9a82cd25cc59481';
-  public static readonly INMOBI_SITE_ID = '8839a620596f46169ed937f1568740db';
   private static readonly MAX_WRAPPER_DEPTH = 5;
-
-  /**
-   * Generates a standard InMobi Video VAST tag URL using the publisher's InMobi site ID & account ID.
-   */
-  public static buildInMobiVastTagUrl(params?: {
-    placementId?: string;
-    contentId?: string | number;
-    siteId?: string;
-    accountId?: string;
-    width?: number;
-    height?: number;
-  }): string {
-    const siteId = params?.siteId || this.INMOBI_SITE_ID;
-    const accountId = params?.accountId || this.INMOBI_ACCOUNT_ID;
-    const placementId = params?.placementId || '1730000000001';
-    const cid = params?.contentId || '0';
-    const w = params?.width || 1920;
-    const h = params?.height || 1080;
-    const ts = Date.now();
-
-    return `https://ad.inmobi.com/ad.jsp?mk-siteid=${siteId}&account_id=${accountId}&placement=${placementId}&format=vast&v=4.2&w=${w}&h=${h}&content_id=${cid}&cb=${ts}`;
-  }
 
   /**
    * Resolves a VAST tag URL into a playable video ad with all tracking metadata.
@@ -65,32 +41,50 @@ export class VastService {
    */
   public static async resolveVastUrl(
     tagUrl: string,
-    depth = 0,
   ): Promise<ResolvedVastAd | null> {
-    if (!tagUrl || !/^https?:\/\//i.test(tagUrl) || depth > this.MAX_WRAPPER_DEPTH) {
-      return null;
-    }
-
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const response = await fetch(tagUrl, {
-        method: 'GET',
-        headers: {
-          Accept: 'application/xml, text/xml, */*',
-          'User-Agent': 'MaxxPixels/1.0 (Android; Mobile)',
-        },
-      });
+      return await Promise.race([
+        this.fetchVast(tagUrl, 0, controller.signal),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(new Error('VAST request timed out'));
+          }, 8000);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
 
-      if (!response.ok) {
-        console.warn(`[VastService] HTTP error ${response.status} fetching VAST: ${tagUrl}`);
-        return null;
+  public static async resolveFirstAvailable(
+    tags: string[],
+    onFailure: (tag: string) => void,
+  ): Promise<{ tagUrl: string; ad: ResolvedVastAd } | null> {
+    for (const tagUrl of [...new Set(tags)]) {
+      try {
+        const ad = await this.resolveVastUrl(tagUrl);
+        if (ad) return { tagUrl, ad };
+      } catch {
+        onFailure(tagUrl);
       }
+    }
+    return null;
+  }
 
-      const xmlText = await response.text();
-      return this.parseVastXml(xmlText, depth, tagUrl);
-    } catch (err: any) {
-      console.warn(`[VastService] Failed to fetch or resolve VAST tag (${tagUrl}):`, err.message);
+  private static async fetchVast(tagUrl: string, depth: number, signal?: AbortSignal): Promise<ResolvedVastAd | null> {
+    if (!tagUrl || !/^https?:\/\//i.test(tagUrl) || depth > this.MAX_WRAPPER_DEPTH || signal?.aborted) {
       return null;
     }
+    const response = await fetch(tagUrl, {
+      method: 'GET',
+      signal,
+      headers: { Accept: 'application/xml, text/xml, */*' },
+    });
+    if (!response.ok) throw new Error(`VAST HTTP ${response.status}`);
+    return this.parseVastXml(await response.text(), depth, tagUrl, signal);
   }
 
   /**
@@ -100,6 +94,7 @@ export class VastService {
     xml: string,
     depth = 0,
     parentUrl?: string,
+    signal?: AbortSignal,
   ): Promise<ResolvedVastAd | null> {
     if (!xml || typeof xml !== 'string') return null;
 
@@ -108,8 +103,7 @@ export class VastService {
     if (wrapperMatch && wrapperMatch[1]) {
       const wrappedUrl = this.cleanCdata(wrapperMatch[1].trim());
       if (wrappedUrl && wrappedUrl !== parentUrl && depth < this.MAX_WRAPPER_DEPTH) {
-        console.log(`[VastService] Following VAST wrapper (depth=${depth + 1}) -> ${wrappedUrl}`);
-        const resolved = await this.resolveVastUrl(wrappedUrl, depth + 1);
+        const resolved = await this.fetchVast(wrappedUrl, depth + 1, signal);
         if (resolved) {
           // Merge wrapper impressions and tracking events with wrapped ad
           const wrapperImpressions = this.extractMultipleTags(xml, 'Impression');
@@ -145,7 +139,8 @@ export class VastService {
           /mp4/i.test(m.type) ||
           /mpegURL/i.test(m.type) ||
           /\.(mp4|m3u8)(\?|$)/i.test(m.url),
-      ) || mediaFiles[0];
+      );
+    if (!selectedMedia) return null;
 
     // Extract Metadata
     const adIdMatch = xml.match(/<Ad\s+[^>]*id=["']([^"']+)["']/i);
@@ -160,7 +155,7 @@ export class VastService {
       ? this.parseDurationToSeconds(this.cleanCdata(durationMatch[1].trim()))
       : 15;
 
-    let skipOffsetSeconds: number | null = 5;
+    let skipOffsetSeconds: number | null = null;
     const skipMatch = xml.match(/skipoffset=["']([^"']+)["']/i);
     if (skipMatch && skipMatch[1]) {
       skipOffsetSeconds = this.parseDurationToSeconds(skipMatch[1].trim(), durationSeconds);
@@ -222,6 +217,7 @@ export class VastService {
     return text
       .replace(/^<!\[CDATA\[/i, '')
       .replace(/\]\]>$/i, '')
+      .replace(/&amp;/gi, '&')
       .trim();
   }
 
@@ -260,7 +256,9 @@ export class VastService {
     const regex = /<Tracking\s+[^>]*event=["']([^"']+)["'][^>]*>([\s\S]*?)<\/Tracking>/gi;
     let match: RegExpExecArray | null;
     while ((match = regex.exec(xml)) !== null) {
-      const eventName = match[1].toLowerCase().trim() as keyof VastTrackingEvents;
+      const eventNames = { firstquartile: 'firstQuartile', thirdquartile: 'thirdQuartile' } as const;
+      const lower = match[1].toLowerCase().trim();
+      const eventName = (eventNames[lower as keyof typeof eventNames] || lower) as keyof VastTrackingEvents;
       const url = this.cleanCdata(match[2]);
       if (url && /^https?:\/\//i.test(url)) {
         if (!events[eventName]) {
@@ -276,10 +274,11 @@ export class VastService {
     xml: string,
   ): Array<{ url: string; type: string; width: number; height: number }> {
     const files: Array<{ url: string; type: string; width: number; height: number }> = [];
-    const regex = /<MediaFile([^>]*)>([\s\S]*?)<\/MediaFile>/gi;
+    const regex = /<MediaFile\b([^>]*)>([\s\S]*?)<\/MediaFile>/gi;
     let match: RegExpExecArray | null;
     while ((match = regex.exec(xml)) !== null) {
       const attrs = match[1];
+      if (/apiFramework\s*=/i.test(attrs)) continue;
       const rawUrl = this.cleanCdata(match[2]);
       if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) continue;
 

@@ -484,6 +484,7 @@ func (s *PlaybackDomainService) playVideo(ctx context.Context, uid, contentID, e
 			"show_ads": showAds, "showAds": showAds,
 			"server_side_ads": stitchedURL != "",
 			"vast_tag_url":    firstVast, "vastTagUrl": firstVast,
+			"vast_tag_urls": adQueue["vast_tag_urls"], "vastTagUrls": adQueue["vast_tag_urls"],
 			"ads":     map[string]interface{}{"enabled": adsEnabled, "queue": adQueue},
 			"adQueue": adQueue, "ad_queue": adQueue,
 			"subtitles": []interface{}{}, "resume_position_seconds": resumePos, "duration_seconds": durSecs,

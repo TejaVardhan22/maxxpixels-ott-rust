@@ -3,6 +3,7 @@ export interface PlaybackAd {
   id: string;
   url: string;
   tagUrl?: string;
+  tagUrls?: string[];
   isVast?: boolean;
   skipAfter: number | null;
   at: number;
@@ -89,6 +90,7 @@ export function parseAdQueue(
           id: String(ad.ad_id ?? ad.id ?? `${placement}-${index}`),
           url,
           tagUrl,
+          tagUrls: Array.isArray(ad.vast_tag_urls) ? ad.vast_tag_urls.filter((tag: unknown): tag is string => typeof tag === "string" && /^https:\/\//i.test(tag)) : undefined,
           isVast,
           at,
           placement,
@@ -111,4 +113,12 @@ export function nextAd(
     ad =>
       !played.has(ad.key) && (ad.placement === 'post' ? ended : ad.at <= time),
   );
+}
+
+export function vastProviderCode(tagUrl?: string): string {
+  if (!tagUrl) return 'DIRECT';
+  const host = /^https?:\/\/([^/:?#]+)/i.exec(tagUrl)?.[1]?.toLowerCase();
+  if (host === 'ads.maxxpixels.com') return 'MAXXPIXELS_VAST';
+  if (host === 'inmobi.com' || host?.endsWith('.inmobi.com')) return 'INMOBI';
+  return 'GAM';
 }
