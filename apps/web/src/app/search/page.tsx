@@ -16,6 +16,7 @@ import {
 import type { Category, ContentItem, Language } from '@ott/shared';
 import ContentCard from '@/components/home/ContentCard';
 import ContentRail from '@/components/home/ContentRail';
+import GoogleAdBanner from '@/components/ads/GoogleAdBanner';
 import { PageHero, PageShell } from '@/components/layout/PageChrome';
 import { trackEvent, trackFbEvent } from '@/lib/analytics';
 import { useStoredUser } from '@/lib/auth';
@@ -135,6 +136,10 @@ function SearchPageInner() {
           ) : null}
         </div>
       </PageHero>
+
+      {(results.length > 0 || (!query.trim() && trendingItems.length > 0)) && (
+        <GoogleAdBanner placement="explore" />
+      )}
 
       <div>
         {query.trim().length > 0 ? (

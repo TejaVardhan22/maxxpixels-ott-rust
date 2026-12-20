@@ -1,136 +1,110 @@
 'use client';
 
-import React, { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { resolveBannerSlot, shouldReportBanner } from './bannerPolicy';
+
+const slots = {
+  home: process.env.NEXT_PUBLIC_ADSENSE_SLOT_HOME,
+  explore: process.env.NEXT_PUBLIC_ADSENSE_SLOT_EXPLORE,
+  detail: process.env.NEXT_PUBLIC_ADSENSE_SLOT_DETAIL,
+  player: process.env.NEXT_PUBLIC_ADSENSE_SLOT_PLAYER,
+} as const;
+
+export type BannerPlacement = keyof typeof slots;
 
 export interface GoogleAdBannerProps {
-  /**
-   * Google AdSense Ad Slot ID.
-   * If omitted, defaults to responsive auto format.
-   */
-  slot?: string;
-  /**
-   * Ad format: 'auto' | 'fluid' | 'rectangle' | 'horizontal' | 'vertical'
-   */
-  format?: 'auto' | 'fluid' | 'rectangle' | 'horizontal' | 'vertical';
-  /**
-   * Whether to enable full width responsive ads (default true)
-   */
-  responsive?: boolean;
-  /**
-   * Layout key for in-feed native ads (data-ad-layout-key)
-   */
-  layoutKey?: string;
-  /**
-   * Optional custom CSS class name for outer wrapper
-   */
+  placement: BannerPlacement;
   className?: string;
-  /**
-   * Optional inline styles for the ad unit container
-   */
-  style?: React.CSSProperties;
-  /**
-   * Optional content ID when banner is rendered in context of a movie/series/watch page
-   */
   contentId?: number;
 }
 
-export default function GoogleAdBanner({
-  slot,
-  format = 'auto',
-  responsive = true,
-  layoutKey,
-  className = '',
-  style,
-  contentId,
-}: GoogleAdBannerProps) {
-  const isPushedRef = useRef(false);
-  const containerRef = useRef<HTMLDivElement>(null);
+export default function GoogleAdBanner(props: GoogleAdBannerProps) {
+  const slot = resolveBannerSlot(slots[props.placement], process.env.NEXT_PUBLIC_GOOGLE_ADSENSE_DEFAULT_SLOT);
+  const client = process.env.NEXT_PUBLIC_GOOGLE_ADSENSE_CLIENT_ID?.trim() ||
+    'ca-pub-2191993313473081';
 
-  const clientId =
-    process.env.NEXT_PUBLIC_GOOGLE_ADSENSE_CLIENT_ID || 'ca-pub-2191993313473081';
+  // A display ad must use a real AdSense ad unit, not a made-up placement ID.
+  if (!slot || !/^ca-pub-\d{16}$/.test(client)) return null;
+  return <BannerUnit key={`${props.placement}:${slot}:${props.contentId ?? ''}`} {...props} slot={slot} client={client} />;
+}
 
-  // Google AdSense requires purely numeric 10-digit IDs for data-ad-slot (e.g. "8394857291").
-  // Passing non-numeric string labels like "home-top-banner" causes Google AdSense server to return HTTP 400.
-  const isNumericSlot = (val?: string): boolean => Boolean(val && /^\d+$/.test(val.trim()));
-  const envKey = slot ? `NEXT_PUBLIC_ADSENSE_SLOT_${slot.toUpperCase().replace(/[^A-Z0-9]/g, '_')}` : '';
-  const envSlot = envKey && typeof process !== 'undefined' ? process.env[envKey] : undefined;
-  const defaultSlot = typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_GOOGLE_ADSENSE_DEFAULT_SLOT : undefined;
-
-  let resolvedNumericSlot: string | undefined = undefined;
-  if (isNumericSlot(slot)) {
-    resolvedNumericSlot = slot?.trim();
-  } else if (isNumericSlot(envSlot)) {
-    resolvedNumericSlot = envSlot?.trim();
-  } else if (isNumericSlot(defaultSlot)) {
-    resolvedNumericSlot = defaultSlot?.trim();
-  }
+function BannerUnit({
+  placement, className = '', contentId, slot, client,
+}: GoogleAdBannerProps & { slot: string; client: string }) {
+  const adRef = useRef<HTMLModElement>(null);
+  const requested = useRef(false);
+  const reported = useRef(false);
+  const [status, setStatus] = useState<string | null>(null);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    const ad = adRef.current;
+    if (!ad) return;
+    let visible = false;
 
-    // Track banner ad impression to backend analytics if contentId is associated
-    if (contentId && contentId > 0) {
-      try {
-        fetch('/api/v1/ads/events', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sessionToken: `web-banner-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-            contentId,
-            providerCode: 'ADMOB',
-            eventType: 'IMPRESSION',
-            metadata: {
-              device: 'WEB',
-              format: 'BANNER',
-              slot: slot || 'default_banner',
-              timestamp: Date.now(),
-            },
-          }),
-        }).catch(() => {});
-      } catch {}
-    }
+    // Google controls data-ad-status. Only report filled units that have
+    // actually entered the viewport, not requests, blanks or ad-blocked units.
+    const reportIfVisible = () => {
+      const nextStatus = ad.getAttribute('data-ad-status');
+      setStatus(nextStatus);
+      if (!shouldReportBanner(nextStatus, visible && document.visibilityState === 'visible', reported.current)) return;
+      reported.current = true;
+      const token = `web-banner-${crypto.randomUUID()}`;
+      void fetch('/api/v1/ads/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({
+          sessionToken: token,
+          dedupKey: token,
+          ...(contentId && contentId > 0 ? { contentId } : {}),
+          providerCode: 'ADSENSE',
+          eventType: 'IMPRESSION',
+          metadata: { device: 'WEB', format: 'BANNER', placement, slot },
+        }),
+      }).catch(() => {});
+    };
 
-    // Avoid duplicate pushes for the same component lifecycle in Next.js SPA
-    if (!isPushedRef.current) {
+    const statusObserver = new MutationObserver(reportIfVisible);
+    statusObserver.observe(ad, { attributes: true, attributeFilter: ['data-ad-status'] });
+    const visibilityObserver = new IntersectionObserver(([entry]) => {
+      visible = Boolean(entry?.isIntersecting && entry.intersectionRatio >= 0.5);
+      reportIfVisible();
+    }, { threshold: 0.5 });
+    visibilityObserver.observe(ad);
+    document.addEventListener('visibilitychange', reportIfVisible);
+
+    if (!requested.current) {
+      requested.current = true;
       try {
-        const adsWindow = window as unknown as { adsbygoogle?: Array<Record<string, unknown>> };
-        adsWindow.adsbygoogle = adsWindow.adsbygoogle || [];
-        adsWindow.adsbygoogle.push({});
-        isPushedRef.current = true;
-      } catch (err) {
-        // Suppress AdSense push collisions or ad blocker errors gracefully
+        const adsWindow = window as Window & { adsbygoogle?: Record<string, unknown>[] };
+        (adsWindow.adsbygoogle = adsWindow.adsbygoogle || []).push({});
+      } catch {
+        // Never retry a single ad unit automatically or interrupt playback.
       }
     }
-  }, [contentId, slot]);
+    reportIfVisible();
+    return () => {
+      statusObserver.disconnect();
+      visibilityObserver.disconnect();
+      document.removeEventListener('visibilitychange', reportIfVisible);
+    };
+  }, [contentId, placement, slot]);
 
   return (
     <div
-      ref={containerRef}
-      className={`relative mx-auto my-4 w-full overflow-hidden rounded-xl border border-white/[0.06] bg-[#0c1017]/80 p-2.5 text-center transition-all ${className}`}
-      style={style}
+      data-maxx-banner={placement}
+      hidden={status === 'unfilled'}
+      className={`mx-auto w-full max-w-5xl shrink-0 px-4 ${status === 'filled' ? 'py-4' : ''} ${className}`}
     >
-      <div className="mb-1.5 flex items-center justify-center gap-1.5 text-[10px] font-semibold tracking-wider text-white/40 uppercase">
-        <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary/60" />
-        Advertisement
-      </div>
-
-      <div className="flex min-h-[90px] w-full items-center justify-center overflow-hidden">
-        <ins
-          className="adsbygoogle"
-          style={{
-            display: 'block',
-            width: '100%',
-            minHeight: '90px',
-            ...style,
-          }}
-          data-ad-client={clientId}
-          data-ad-slot={resolvedNumericSlot || undefined}
-          data-ad-format={format}
-          data-full-width-responsive={responsive ? 'true' : 'false'}
-          {...(layoutKey ? { 'data-ad-layout-key': layoutKey } : {})}
-        />
-      </div>
+      <ins
+        ref={adRef}
+        className="adsbygoogle"
+        style={{ display: 'block' }}
+        data-ad-client={client}
+        data-ad-slot={slot}
+        data-ad-format="auto"
+        data-full-width-responsive="true"
+      />
     </div>
   );
 }
-

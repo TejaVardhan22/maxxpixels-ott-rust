@@ -5,6 +5,7 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Clapperboard, Crown } from 'lucide-react';
 import Link from 'next/link';
 import VideoPlayer from '@/components/player/VideoPlayer';
+import GoogleAdBanner from '@/components/ads/GoogleAdBanner';
 import AdAwareVideoPlayer from '@/components/player/AdAwareVideoPlayer';
 import GoogleImaAdPlayer from '@/components/player/GoogleImaAdPlayer';
 import { isVideoAdsEnabled } from '@/components/player/ads/config/ad.config';
@@ -532,6 +533,9 @@ function WatchExperienceContent({
           </div>
         )}
       </div>
+      {authChecked && isLoggedIn && streamUrl && !accessExpired && !playbackQuery.isError && adsAllowed && (
+        <GoogleAdBanner placement="player" contentId={activeVideoId || undefined} />
+      )}
     </main>
   );
 }

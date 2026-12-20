@@ -29,6 +29,7 @@ import type { ContentItem, Episode } from '@ott/shared';
 import Link from 'next/link';
 import EpisodeList from '@/components/detail/EpisodeList';
 import ContentRail from '@/components/home/ContentRail';
+import GoogleAdBanner from '@/components/ads/GoogleAdBanner';
 import Skeleton from '@/components/ui/Skeleton';
 import { showToast } from '@/components/ui/ToastHost';
 import { useStoredUser } from '@/lib/auth';
@@ -1113,6 +1114,8 @@ function ContentDetailInner({
           );
         })()}
       </div>
+
+      <GoogleAdBanner placement="detail" contentId={effectiveVid} />
 
       {related.length > 0 && (
         <div className="mt-10">

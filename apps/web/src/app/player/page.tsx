@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { ArrowLeft, Clapperboard, Radio } from 'lucide-react';
 import Link from 'next/link';
 import VideoPlayer from '@/components/player/VideoPlayer';
+import GoogleAdBanner from '@/components/ads/GoogleAdBanner';
 import AdAwareVideoPlayer from '@/components/player/AdAwareVideoPlayer';
 import GoogleImaAdPlayer from '@/components/player/GoogleImaAdPlayer';
 import { isVideoAdsEnabled } from '@/components/player/ads/config/ad.config';
@@ -252,6 +253,9 @@ function PlayerContent() {
               Browse titles
             </Link>
           </div>
+          {playableUrl && !accessExpired && pending?.showAds === true && (
+            <GoogleAdBanner placement="player" contentId={adVideoId || undefined} />
+          )}
         </section>
       </div>
     </main>

@@ -24,6 +24,7 @@ import type { Section, ContentItem, Banner, Category, PortalBanner } from '@ott/
 import { BannerSkeleton, RailSkeleton } from '@/components/ui/Skeleton';
 import { useStoredUser } from '@/lib/auth';
 import ContentRail from '@/components/home/ContentRail';
+import GoogleAdBanner from '@/components/ads/GoogleAdBanner';
 import LiveChannelRail from '@/components/home/LiveChannelRail';
 import Top10Rail from '@/components/home/Top10Rail';
 import HeroBanner from '@/components/home/HeroBanner';
@@ -1049,6 +1050,10 @@ export function HomePageClient({
             }
             items={top10Items}
           />
+        )}
+
+        {!sectionsQ.isLoading && (top10Items.length > 0 || allIndianLanguageRails.length > 0 || languageSpecificRails.length > 0 || filteredSections.length > 0) && (
+          <GoogleAdBanner placement="home" />
         )}
 
         {/* 3. DEDICATED LANGUAGE RAILS FOR ALL INDIAN HUB (ALL LANGUAGES EXCEPT KANNADA) */}
