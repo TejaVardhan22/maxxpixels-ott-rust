@@ -232,7 +232,17 @@ export async function apiRequest<T = any>(path: string, options: RequestInit = {
 }
 
 export const apiGetBlob = async (path: string) => (await requestPortalResponse(path, { method: "GET" })).blob();
-export const apiGet = <T = any>(path: string) => apiRequest<T>(path, { method: "GET" });
+// Ordinary JSON reads must not leave a page spinner waiting for the proxy's
+// five-minute timeout. Uploads, downloads and streaming use separate methods.
+export async function apiGet<T = any>(path: string): Promise<T> {
+  const timeout = AbortSignal.timeout(25_000);
+  try {
+    return await apiRequest<T>(path, { method: "GET", signal: timeout });
+  } catch (error) {
+    if (timeout.aborted) throw new Error("This page took too long to load. Please try again.");
+    throw error;
+  }
+}
 
 export async function getAdminContentDetails(id: string | number, signal: AbortSignal): Promise<any> {
   const timeout = AbortSignal.timeout(16_000);
@@ -246,7 +256,18 @@ export async function getAdminContentDetails(id: string | number, signal: AbortS
   }
 }
 
-export const getPublicSettings = <T = any>() => apiRequest<T>("/settings/public", { credentials: "omit" });
+let brandingSnapshot: { value: any; expires: number } | undefined;
+let brandingRequest: Promise<any> | undefined;
+export function getPublicSettings<T = any>(force = false): Promise<T> {
+  if (brandingRequest) return brandingRequest;
+  if (!force && brandingSnapshot && brandingSnapshot.expires > Date.now()) return Promise.resolve(brandingSnapshot.value);
+  brandingRequest = apiRequest<T>("/settings/public", { credentials: "omit", signal: AbortSignal.timeout(15_000) })
+    .then(value => {
+      brandingSnapshot = { value, expires: Date.now() + 30_000 };
+      return value;
+    }).finally(() => { brandingRequest = undefined; });
+  return brandingRequest;
+}
 export const apiPost = <T = any>(path: string, body?: any) =>
   apiRequest<T>(path, { method: "POST", body: body !== undefined ? JSON.stringify(body) : undefined });
 export const apiPut = <T = any>(path: string, body?: any) =>

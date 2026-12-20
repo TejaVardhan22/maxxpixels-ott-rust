@@ -350,7 +350,7 @@ test.describe('6. Subscription & Plans Pages', () => {
 });
 
 test.describe('7. Producer Content Collect & Admin Console Pages', () => {
-  test('renders /producer/content/collect and sends OTP via /api/v1/producer/collect/send-otp', async ({ page, request }) => {
+  test('renders /producer/content/collect and blocks OTP without CAPTCHA', async ({ page, request }) => {
     const errors = trackPageErrors(page);
 
     await page.goto(`${WEB_URL}/producer/content/collect`, { waitUntil: 'domcontentloaded' });
@@ -359,9 +359,9 @@ test.describe('7. Producer Content Collect & Admin Console Pages', () => {
     const otpRes = await request.post(`${API_URL}/api/v1/producer/collect/send-otp`, {
       data: { phone: '9876543210' },
     });
-    expect(otpRes.status()).toBe(200);
+    expect(otpRes.status()).toBe(400);
     const otpBody = await otpRes.json();
-    expect(otpBody.success).toBe(true);
+    expect(otpBody.code).toBe('CAPTCHA_REQUIRED');
 
     expect(errors).toEqual([]);
   });

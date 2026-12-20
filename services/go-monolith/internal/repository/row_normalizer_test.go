@@ -70,26 +70,26 @@ func TestNormalizeRow(t *testing.T) {
 }
 
 func TestLanguageWhere(t *testing.T) {
-	w, args := LanguageWhere("kannada")
-	if !strings.Contains(w, "IN (?,?)") || !reflect.DeepEqual(args, []interface{}{"kannada", "kn"}) {
-		t.Fatalf("kannada where = (%q, %#v)", w, args)
-	}
-
-	w, args = LanguageWhere("non-kannada")
-	if !strings.Contains(w, "NOT IN (?,?)") || !reflect.DeepEqual(args, []interface{}{"kannada", "kn"}) {
-		t.Fatalf("non-kannada where = (%q, %#v)", w, args)
-	}
-
-	for _, key := range []string{"hindi", "hi"} {
-		w, args = LanguageWhere(key)
-		if !strings.Contains(w, "IN (?,?)") || !reflect.DeepEqual(args, []interface{}{"hindi", "hi"}) {
-			t.Fatalf("%s where = (%q, %#v)", key, w, args)
+	for _, test := range []struct {
+		key     string
+		values  []interface{}
+		exclude bool
+	}{
+		{"kannada", []interface{}{"kannada", "kn", "kan"}, false},
+		{"non-kannada", []interface{}{"kannada", "kn", "kan"}, true},
+		{"hi", []interface{}{"hindi", "hi"}, false},
+		{"od", []interface{}{"odia", "or", "od", "oriya", "ori"}, false},
+		{"gon", []interface{}{"gon"}, false},
+	} {
+		where, args := LanguageWhere(test.key)
+		expectedArgs := append(append(append([]interface{}{}, test.values...), test.values...), test.values...)
+		if !strings.Contains(where, "FROM languages lang") || strings.HasPrefix(where, "NOT (") != test.exclude ||
+			!reflect.DeepEqual(args, expectedArgs) || strings.Count(where, "?") != len(args) {
+			t.Fatalf("%s where = (%q, %#v)", test.key, where, args)
 		}
 	}
-
-	w, args = LanguageWhere("all")
-	if w != "1=1" || args != nil {
-		t.Fatalf("all where = (%q, %#v)", w, args)
+	if where, args := LanguageWhere("all"); where != "1=1" || args != nil {
+		t.Fatalf("all where = (%q, %#v)", where, args)
 	}
 }
 

@@ -209,13 +209,17 @@ docker logs --since 30m maxx-games 2>&1 | grep -E 'Coin recharge settled|PFF coi
 
 Docker keeps up to five 10 MB log files per core container. For a failed PlayforFun grant, the Games log includes its HTTP status and response when one was received. The local recharge can succeed while the provider grant is pending.
 
-If the VPS uses GlitchTip, set its database and Redis connection in the environment before running its migration and starting its services.
+A timed-out grant stays `PENDING_PFF_SYNC` and is retried automatically with the original payment ID as its `Idempotency-Key`. Do not reconcile grants by comparing balances, because game wins and losses also change the PlayforFun balance. To read a player's live PlayforFun balance (read-only, shares the 60 requests/minute tenant limit):
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.sentry.yml run --rm sentry-migrate
-docker compose -f docker-compose.yml -f docker-compose.sentry.yml up -d --wait sentry-web sentry-worker
-docker logs --tail 50 maxx-sentry-worker
+set -a; . ./.env; set +a
+curl -sS -H "x-pff-tenant: ${PLAYFORFUN_TENANT_ID:-maxxpixels}" -H "x-pff-secret: ${PLAYFORFUN_SECRET}" \
+  "https://playforfun.in/api/public/coins/balance?userId=<GAMER_ID>"
 ```
+
+The viewer's `/games/playforfun/me` response shows this live balance as `coins` with `coinsSource: "playforfun"`. It falls back to the local ledger (`coinsSource: "local"`) when PlayforFun is slow, rate-limited, or has not seen the player yet. `pendingCoins` is the total of recharges still waiting for delivery.
+
+New application builds use New Relic rather than GlitchTip/Sentry. Follow `infra/newrelic/README.md` to provision the private server ingest key and generated web Browser agent before deploying `api`, `web`, or `admin`. Check that telemetry from API, WEB, ADMIN, PRODUCER and MOBILE is visible in New Relic before stopping the legacy GlitchTip containers. Keep old volumes and database records; do not run a data deletion command. The standalone GlitchTip Compose file remains available only for historical recovery.
 
 ## 5. Local Docker and the mobile release
 

@@ -129,6 +129,7 @@ type AuthAccountRepository interface {
 }
 
 type MovieListFilter struct {
+	Status      string
 	Type        string
 	ContentType string
 	Language    string
@@ -139,6 +140,8 @@ type MovieListFilter struct {
 type CatalogAdminRepository interface {
 	ListPublicTaxonomies(ctx context.Context, table string, activeOnly bool) ([]map[string]interface{}, error)
 	ListPublicSectionsWithItems(ctx context.Context) ([]map[string]interface{}, error)
+	ListPublicSectionItems(ctx context.Context, sectionID int64, language string) ([]map[string]interface{}, error)
+	ReorderSections(ctx context.Context, ids []int64) error
 	ListPublishedByLanguage(ctx context.Context, where string, args []interface{}) ([]map[string]interface{}, error)
 	GetActiveIntroVideo(ctx context.Context) (map[string]interface{}, error)
 	ListActivePortalBanners(ctx context.Context, portalKey string) ([]map[string]interface{}, error)
@@ -204,7 +207,7 @@ type PlaybackAdminRepository interface {
 	GetMoviePlaybackRow(ctx context.Context, contentID int64) (map[string]interface{}, error)
 	IsAdminUser(ctx context.Context, userID int64) bool
 	HasActiveTVODPurchase(ctx context.Context, userID, contentID int64) (bool, error)
-	HasActiveSubscription(ctx context.Context, userID int64) (bool, map[string]interface{})
+	LookupActiveSubscription(ctx context.Context, userID int64) (map[string]interface{}, error)
 	ResolveDefaultProfileID(ctx context.Context, userID int64) int64
 	CreatePlaybackSession(ctx context.Context, row map[string]interface{}) error
 	ReservePlaybackSession(ctx context.Context, userID int64, deviceID string, maxStreams int, row map[string]interface{}, now time.Time) (int64, string, error)
@@ -265,6 +268,7 @@ type TVODPurchaseExportRow struct {
 // CommerceAdminRepository handles plans, subscriptions, payment orders, payments, TVOD, coupons, and Razorpay sync.
 type CommerceAdminRepository interface {
 	HasActiveSubscription(ctx context.Context, userID int64) (bool, map[string]interface{})
+	LookupActiveSubscription(ctx context.Context, userID int64) (map[string]interface{}, error)
 	UserExists(ctx context.Context, userID int64) bool
 	IsProducerOnlyUser(ctx context.Context, userID int64) bool
 	ListActivePlans(ctx context.Context) ([]map[string]interface{}, error)
@@ -336,6 +340,7 @@ type ProducerAdminRepository interface {
 	UpdateProducerStatus(ctx context.Context, id int64, status string, now time.Time) error
 	UpdateProducerStatusWithReason(ctx context.Context, id int64, status, reason string, now time.Time) error
 	ListContentSubmissions(ctx context.Context, status string) ([]map[string]interface{}, error)
+	CountPendingSubmissions(ctx context.Context) (int64, error)
 	ReviewContentSubmission(ctx context.Context, id int64, approve bool, reason string, now time.Time) error
 	ResetProducerPassword(ctx context.Context, id int64, passwordHash string) (email string, err error)
 	OnboardProducer(ctx context.Context, email, studioName, producerName, phone, passwordHash string, profile map[string]interface{}, now time.Time) (producerID, userID int64, err error)
@@ -362,7 +367,7 @@ type AnalyticsAdminRepository interface {
 	CountActiveUsersSince(ctx context.Context, interval string) int64
 	SumContentViewCounts(ctx context.Context) int64
 	SumMonthlyContentViewCounts(ctx context.Context, start, end time.Time) int64
-	GetTrendPoint(ctx context.Context, paidStatuses []string, start, end time.Time, label string) TrendPoint
+	GetDailyTrends(ctx context.Context, paidStatuses []string, start, end time.Time) (map[string]TrendPoint, error)
 	GetDeviceBreakdown(ctx context.Context) []DeviceBreakdownItem
 	GetDashboardTopContent(ctx context.Context) []TopContentItem
 	GetAnalyticsTopContent(ctx context.Context) []TopContentItem

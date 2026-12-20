@@ -103,7 +103,16 @@ export class GoogleIMAService implements VideoAdProvider {
     this.currentConfig = config;
     this.tags = [...new Set([config.adTagUrl, ...(config.adTagUrls || [])]
       .filter((tag): tag is string => typeof tag === 'string' && /^https?:\/\//i.test(tag)))];
-    if (!this.tags.length) this.tags = [getDefaultAdTagUrl()];
+    if (!this.tags.length) {
+      const fallback = getDefaultAdTagUrl();
+      if (fallback) this.tags = [fallback];
+    }
+    if (!this.tags.length) {
+      this.releaseAttempt();
+      this.adsActive = false;
+      this.emit({ type: 'CONTENT_RESUME_REQUESTED', timestamp: Date.now() });
+      return;
+    }
     this.tagIndex = 0;
     this.requestCandidate();
   }

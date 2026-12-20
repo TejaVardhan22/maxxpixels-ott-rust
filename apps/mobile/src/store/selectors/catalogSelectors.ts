@@ -12,6 +12,7 @@ import {
   isKannadaCatalogItem,
   isNonKannadaCatalogItem,
   matchesIndianSubLanguage,
+  resolveCatalogLanguage,
 } from '../../utils/contentUtils';
 import {
   buildHomeContentTypes,
@@ -248,13 +249,14 @@ export const selectIndianLanguagePills = createSelector(
     const visible = languages.length > 0
       ? languages.filter((language) => language.isActive !== false)
       : INDIAN_LANGUAGES_EXCLUDING_KANNADA;
-    const excluded = new Set(['all', 'kn', 'kannada', 'en', 'english', '']);
+    const excluded = new Set(['all', 'kn', 'en', '']);
     const pills: PortalPill[] = [{ id: 'lang_all', label: 'All Indian', kind: 'language', langKey: 'all' }];
     for (const language of visible) {
       const name = language.name.trim();
       const key = (language.code || name).trim().toLowerCase();
-      if (excluded.has(key) || excluded.has(name.toLowerCase())) continue;
-      excluded.add(key);
+      const canonical = resolveCatalogLanguage(key, languages);
+      if (excluded.has(canonical)) continue;
+      excluded.add(canonical);
       pills.push({ id: `lang_${key}`, label: name, kind: 'language', langKey: key });
     }
     return pills;
@@ -290,12 +292,34 @@ export const selectFilteredContinueWatching = createSelector(
   }
 );
 
+function sectionPortal(section: { portalScope?: string; slug?: string }): string {
+  if (section.portalScope) return section.portalScope;
+  if (/^(cms-kannada-|continue-watching-kannada)/.test(section.slug ?? '')) return 'KANNADA';
+  if (/^(cms-all-indian-|continue-watching-all-indian-languages)/.test(section.slug ?? '')) return 'ALL_INDIAN';
+  return 'SHARED';
+}
+
+function sectionMatchesPortal(section: { portalScope?: string; slug?: string }, portal: string): boolean {
+  const scope = sectionPortal(section);
+  return scope === 'SHARED' || scope === portal.toUpperCase();
+}
+
+export const selectContinueWatchingSection = createSelector(
+  [selectSections, selectPortalMode],
+  (sections, portalMode) => {
+    const resumeSections = sections.filter(section => section.sectionType === 'CONTINUE_WATCHING');
+    return resumeSections.find(section => sectionPortal(section) === portalMode.toUpperCase())
+      ?? resumeSections.find(section => sectionPortal(section) === 'SHARED');
+  }
+);
+
 const selectSubscriber = (_: RootState, isSubscriber: boolean) => isSubscriber;
 const selectScopedSections = createSelector(
   [selectSections, selectPortalMode, selectSelectedIndianLanguage, selectLanguages, selectSelectedTypeId, selectHomeContentTypes, selectSubscriber],
   (sections, portalMode, selectedIndianLanguage, languages, selectedTypeId, types, isSubscriber) =>
     sections
       .filter((section) => {
+        if (!sectionMatchesPortal(section, portalMode)) return false;
         if (section.targetAudience === 'SUBSCRIBERS_ONLY') return isSubscriber;
         if (section.targetAudience === 'FREE_TIER') return !isSubscriber;
         return true;
@@ -332,12 +356,12 @@ export const selectHeroBanners = createSelector(
       const [scope, slot] = page.split(':', 2);
       const isAllIndianScope = ['all-indian', 'all_indian', 'non-kannada'].includes(scope);
       const scopedLanguage = languages.find((language) => language.code === scope || language.name.toLowerCase() === scope);
-      if (slot !== undefined || scope === 'kannada' || isAllIndianScope || scopedLanguage) {
+      const canonicalScope = resolveCatalogLanguage(scope, languages);
+      if (slot !== undefined || canonicalScope === 'kn' || isAllIndianScope || scopedLanguage) {
         const portalMatches = scope === 'all' ||
-          (scope === 'kannada' && portalMode === 'kannada') ||
+          (canonicalScope === 'kn' && portalMode === 'kannada') ||
           (isAllIndianScope && portalMode === 'all_indian') ||
-          (portalMode === 'all_indian' && (scope === selectedIndianLanguage ||
-            scopedLanguage?.code === selectedIndianLanguage));
+          (portalMode === 'all_indian' && canonicalScope === resolveCatalogLanguage(selectedIndianLanguage, languages));
         const typeMatches = normalizeContentType(slot || 'all') === activeType.slug;
         if (!portalMatches || !typeMatches) return false;
       } else if (page !== 'all' && normalizeContentType(page) !== activeType.slug) {
@@ -372,20 +396,21 @@ export const selectHomeRails = createSelector(
     const rails = sections.map((section) => ({
       key: `section-${section.id}`,
       title: section.title,
-      items: section.data,
+      items: section.sectionType === 'TOP_10' ? section.data.slice(0, 10) : section.data,
       landscape: section.landscape,
       square: section.square,
       ranked: section.sectionType === 'TOP_10',
     }));
     const allTypes = activeType.id === MAIN_TYPE_IDS.ALL;
+    const shown = new Set(sections.flatMap((section) => section.data.map((item) => String(item.id))));
     if (portal === 'all_indian' && selectedLanguage === 'all') {
-      const shown = new Set(sections.flatMap((section) => section.data.map((item) => String(item.id))));
       for (const language of languagePills) {
         if (!language.langKey || language.langKey === 'all') continue;
         const group = items.filter((item) =>
           !shown.has(String(item.id)) && matchesIndianSubLanguage(item, language.langKey!, languages)
         ).sort(sortByLatest);
         if (!group.length) continue;
+        group.forEach((item) => shown.add(String(item.id)));
         rails.push({
           key: language.id.toString(),
           title: allTypes ? language.label : `${language.label} ${activeType.label}`,
@@ -395,31 +420,64 @@ export const selectHomeRails = createSelector(
           ranked: false,
         });
       }
-      if (rails.length > 0) return rails;
+      const otherTitles = items.filter((item) => !shown.has(String(item.id))).sort(sortByLatest);
+      if (otherTitles.length > 0) {
+        rails.push({
+          key: 'other-indian-titles',
+          title: allTypes ? 'More Titles' : `More ${activeType.label}`,
+          items: otherTitles,
+          landscape: undefined,
+          square: undefined,
+          ranked: false,
+        });
+      }
+      return rails;
     }
     if (!allTypes) {
-      if (rails.length === 0 && activeType.backendId && items.length > 0) {
-        rails.push({ key: `type-${activeType.id}`, title: activeType.label, items: [...items].sort(sortByLatest), landscape: undefined, square: undefined, ranked: false });
+      const remaining = items.filter((item) => !shown.has(String(item.id))).sort(sortByLatest);
+      if ((activeType.backendId || rails.length > 0) && remaining.length > 0) {
+        rails.push({ key: `type-${activeType.id}`, title: rails.length ? `More ${activeType.label}` : activeType.label, items: remaining, landscape: undefined, square: undefined, ranked: false });
       }
       return rails;
     }
 
-    if (!types.some((type) => type.backendId)) return rails;
-    const configured = new Set(sections.flatMap((section) => section.data.map((item) => getHomeContentTypeId(item, types))));
+    const hasBackendTypes = types.some((type) => type.backendId);
+    if (!hasBackendTypes && rails.length === 0) return rails;
+    const curatedTypes = new Set(sections.flatMap((section) =>
+      section.data.map((item) => getHomeContentTypeId(item, types))
+    ));
     const itemsByType = new Map<typeof activeType.id, CatalogItem[]>();
+    const remaining: CatalogItem[] = [];
     for (const item of items) {
+      if (shown.has(String(item.id))) continue;
       const typeId = getHomeContentTypeId(item, types);
-      if (!configured.has(typeId)) {
-        const group = itemsByType.get(typeId) ?? [];
-        group.push(item);
-        itemsByType.set(typeId, group);
+      if (!hasBackendTypes || curatedTypes.has(typeId)) {
+        remaining.push(item);
+        continue;
       }
+      const group = itemsByType.get(typeId) ?? [];
+      group.push(item);
+      itemsByType.set(typeId, group);
     }
     for (const type of types) {
       const group = itemsByType.get(type.id);
       if (group?.length) {
         rails.push({ key: `type-${type.id}`, title: type.label, items: group.sort(sortByLatest), landscape: undefined, square: undefined, ranked: false });
       }
+    }
+    if (remaining.length > 0) {
+      rails.push({
+        key: 'more-portal-titles',
+        title: 'More Titles',
+        items: remaining.sort((a, b) => {
+          const dateA = Date.parse(a.createdAt ?? '') || 0;
+          const dateB = Date.parse(b.createdAt ?? '') || 0;
+          return dateB - dateA || sortByLatest(a, b);
+        }),
+        landscape: undefined,
+        square: undefined,
+        ranked: false,
+      });
     }
     return rails;
   }

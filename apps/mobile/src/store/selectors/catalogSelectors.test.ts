@@ -5,7 +5,7 @@ import { EngagementService } from '../../services/engagementService';
 import { CatalogItem, HomeBanner } from '../../types';
 import type { RootState } from '../index';
 import type { CatalogState } from '../slices/catalogSlice';
-import { selectFilteredAllItems, selectHeroBanners, selectHomeRails, selectIndianLanguagePills, selectPortalPills } from './catalogSelectors';
+import { selectContinueWatchingSection, selectFilteredAllItems, selectFilteredContinueWatching, selectHeroBanners, selectHomeRails, selectIndianLanguagePills, selectPortalPills } from './catalogSelectors';
 
 jest.mock('../../services/authService', () => ({ AuthService: {} }));
 
@@ -76,6 +76,20 @@ test('honors CMS hero and rail configuration for the selected audience and porta
   expect(rails.map((rail) => rail.title)).toEqual(['Picked Shorts', 'Films', 'Documentaries']);
 });
 
+test('matches the Continue Watching CMS row and personal progress to the current portal', () => {
+  const kannada = { id: 1, title: 'Continue Watching Kannada', slug: 'continue-watching-kannada-9679', videoType: 1, sectionType: 'CONTINUE_WATCHING', data: [] };
+  const allIndian = { ...kannada, id: 2, title: 'Continue Watching All Indian Languages', slug: 'continue-watching-all-indian-languages-9695' };
+  const tamilMovie = { ...movie, id: 15, originalLanguageCode: 'ta' };
+  const state = makeState({ sections: [kannada, allIndian] });
+  state.engagement.continueWatching = [movie, tamilMovie];
+  const otherPortal = { ...state, catalog: { ...state.catalog, portalMode: 'all_indian' as const } };
+
+  expect(selectContinueWatchingSection(state)).toEqual(kannada);
+  expect(selectFilteredContinueWatching(state)).toEqual([movie]);
+  expect(selectContinueWatchingSection(otherPortal)).toEqual(allIndian);
+  expect(selectFilteredContinueWatching(otherPortal)).toEqual([tamilMovie]);
+});
+
 test('keeps the legacy home layout when backend types and CMS sections are unavailable', () => {
   const state = makeState({ contentTypes: [], selectedTypeId: MAIN_TYPE_IDS.SHORTS });
   expect(selectPortalPills(state).some((pill) => pill.label === 'Shorts')).toBe(true);
@@ -108,7 +122,7 @@ test('loads ordered backend types and usable mobile banners from the catalog API
     expect(result.types.map((type) => type.id)).toEqual([3, 8]);
     expect(result.banners).toHaveLength(1);
     expect(result.banners[0]).toMatchObject({ id: 11, slug: 'film-11', contentTypeId: 3, landscape: 'https://media.example.com/phone.jpg' });
-    expect(read).toHaveBeenCalledWith('cms/banners', { queryParams: { language: 'kannada', platform: 'MOBILE' } });
+    expect(read).toHaveBeenCalledWith('cms/banners', { anonymous: true, queryParams: { language: 'kannada', compact: '1', platform: 'MOBILE' } });
   } finally {
     read.mockRestore();
   }
@@ -152,4 +166,65 @@ test('reads wishlist titles using their content IDs and keeps errors distinct fr
   } finally {
     read.mockRestore();
   }
+});
+
+test('places a published Odia title in the matching rail when the catalog and taxonomy codes differ', () => {
+  const pencil = { ...short, id: 126, name: 'Pencil', originalLanguageCode: 'or' };
+  const fallbackTitle = { ...short, id: 127, name: 'Another published short', originalLanguageCode: 'en' };
+  const state = makeState({
+    portalMode: 'all_indian',
+    latest: [pencil, fallbackTitle, movie],
+    languages: [
+      { id: 6, code: 'kn', name: 'Kannada', isActive: true },
+      { id: 19, code: 'od', name: 'Odia', isActive: true },
+    ],
+  });
+
+  expect(selectHeroBanners(state, false)).toContain(pencil);
+  expect(selectHomeRails(state, false).map(rail => [rail.title, rail.items.map(item => item.id)])).toEqual([
+    ['Odia', [126]],
+    ['More Titles', [127]],
+  ]);
+  expect(selectHomeRails(makeState({ ...state.catalog, selectedTypeId: MAIN_TYPE_IDS.SHORTS }), false)
+    .flatMap(rail => rail.items)).toEqual([pencil, fallbackTitle]);
+});
+
+test('picks up Admin languages and keeps newly published Kannada titles beside curated rails', () => {
+  const tulu = { ...movie, id: 128, name: 'Tulu feature', originalLanguageCode: 'Tulu' };
+  const kannada = { ...movie, id: 129, name: 'Kannada feature', originalLanguageCode: 'kan', description: 'Hindi subtitles' };
+  const state = makeState({
+    latest: [tulu, kannada, movie],
+    languages: [
+      { id: 6, code: 'kan', name: 'Kannada', isActive: true },
+      { id: 30, code: 'tcy', name: 'Tulu', isActive: true },
+    ],
+    sections: [{ id: 2, title: 'Curated films', videoType: 1, data: [movie] }],
+  });
+
+  expect(selectFilteredAllItems(state).map(item => item.id)).toEqual([movie.id, kannada.id]);
+  expect(selectHomeRails(state, false).map(rail => [rail.title, rail.items.map(item => item.id)])).toEqual([
+    ['Curated films', [movie.id]],
+    ['More Titles', [kannada.id]],
+  ]);
+  expect(selectHomeRails(makeState({ ...state.catalog, selectedTypeId: MAIN_TYPE_IDS.MOVIES }), false)
+    .flatMap(rail => rail.items)).toEqual([movie, kannada]);
+  const allIndian = makeState({ ...state.catalog, portalMode: 'all_indian' });
+  expect(selectHomeRails(allIndian, false).map(rail => [rail.title, rail.items.map(item => item.id)])).toEqual([
+    ['Tulu', [tulu.id]],
+  ]);
+});
+
+test('keeps explicitly assigned rails in their portal even with mixed or shared title data', () => {
+  const telugu = { ...movie, id: 21, originalLanguageCode: 'te' };
+  const sections = [
+    { id: 1, title: 'Kannada picks', videoType: 1, portalScope: 'KANNADA', data: [movie, telugu] },
+    { id: 2, title: 'Indian picks', videoType: 1, portalScope: 'ALL_INDIAN', data: [movie, telugu] },
+    { id: 3, title: 'Shared picks', videoType: 1, portalScope: 'SHARED', data: [movie, telugu] },
+  ];
+  const kn = selectHomeRails(makeState({ sections }), false);
+  expect(kn.slice(0, 2).map(r => r.title)).toEqual(['Kannada picks', 'Shared picks']);
+  expect(kn.some(r => r.title === 'Indian picks')).toBe(false);
+  const indian = selectHomeRails(makeState({ sections, portalMode: 'all_indian' }), false);
+  expect(indian.slice(0, 2).map(r => r.title)).toEqual(['Indian picks', 'Shared picks']);
+  expect(indian[0].items).toEqual([telugu]);
 });

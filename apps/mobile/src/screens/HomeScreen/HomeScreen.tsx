@@ -64,6 +64,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     filteredSections,
     filteredAllItems,
     filteredContinueWatching,
+    continueWatchingSection,
     moviesPool,
     podcastsPool,
     songsPool,
@@ -97,18 +98,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     loading,
     refreshing,
     loadingLanguage,
+    error,
     watchlistMap,
     onRefresh,
-    refreshWatchlist,
     toggleWatchlist,
   } = useHomeCatalog(initialTypeId, initialLang);
-
-  // Sync watchlist on focus
-  useFocusEffect(
-    useCallback(() => {
-      refreshWatchlist();
-    }, [refreshWatchlist])
-  );
+  const resumeTitle = continueWatchingSection?.title || (selectedTypeId === MAIN_TYPE_IDS.PODCASTS ? 'Continue Listening' : 'Continue Watching');
 
   const [liveChannels, setLiveChannels] = useState<LiveChannel[]>([]);
   const [liveRefresh, setLiveRefresh] = useState(0);
@@ -198,6 +193,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           autoPlayIntervalMs={isFocused ? 5000 : 0}
         />
 
+        {filteredContinueWatching.length > 0 && (
+          <ContentRail
+            title={resumeTitle}
+            items={filteredContinueWatching}
+            isLandscape={continueWatchingSection?.landscape}
+            showProgress
+            onItemPress={(item) => navigation.navigate('Details', { movie: item })}
+            onSeeAllPress={() => navigation.navigate('CategoryContent', { title: resumeTitle, initialItems: filteredContinueWatching })}
+          />
+        )}
+
         {/* Top AdMob Banner below Hero Carousel */}
         <AdMobBanner style={{ marginVertical: 8 }} />
 
@@ -215,18 +221,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </View>
         ) : filteredAllItems.length === 0 && filteredSections.length === 0 ? (
           <EmptyStateView
-            title={`No ${featuredTitle} content available`}
-            subtitle="Exciting new releases and titles are arriving soon!"
+            title={error ? 'Unable to load the catalog' : `No ${featuredTitle} content available`}
+            subtitle={error ? 'Pull down to try again.' : 'Exciting new releases and titles are arriving soon!'}
           />
         ) : homeRails.length > 0 ? (
           <>
-            <ContentRail
-              title="Continue Watching"
-              items={filteredContinueWatching}
-              showProgress
-              onItemPress={(item) => navigation.navigate('Details', { movie: item })}
-              onSeeAllPress={() => navigation.navigate('CategoryContent', { title: 'Continue Watching', initialItems: filteredContinueWatching })}
-            />
             {homeRails.map((rail) => (
               <ContentRail
                 key={rail.key}
@@ -245,7 +244,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             portalMode={portalMode}
             selectedTypeId={typeof selectedTypeId === 'number' ? selectedTypeId : MAIN_TYPE_IDS.ALL}
             selectedIndianLanguage={selectedIndianLanguage}
-            continueWatching={filteredContinueWatching}
             moviesPool={moviesPool}
             podcastsPool={podcastsPool}
             songsPool={songsPool}

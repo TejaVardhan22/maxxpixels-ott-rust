@@ -16,6 +16,9 @@ import {
   Row,
   Col,
   Statistic,
+  Tabs,
+  List,
+  Alert,
   message,
 } from "antd";
 import {
@@ -32,9 +35,31 @@ import { apiGet, apiPost, apiPut, apiDelete, extractArray } from "../../provider
 const { Title } = Typography;
 
 type CatalogOption = { value: string; label: string };
+type Portal = "KANNADA" | "ALL_INDIAN" | "SHARED";
+const portalOptions = [
+  { value: "KANNADA", label: "Kannada" },
+  { value: "ALL_INDIAN", label: "All Indian Languages (except Kannada)" },
+  { value: "SHARED", label: "Shared — both portals" },
+];
+const portalOf = (row: any): Portal => {
+  const scope = row?.portalScope ?? row?.portal_scope;
+  if (scope === "KANNADA" || scope === "ALL_INDIAN" || scope === "SHARED") return scope;
+  const slug = String(row?.slug ?? "");
+  if (/^(cms-kannada-|continue-watching-kannada)/.test(slug)) return "KANNADA";
+  if (/^(cms-all-indian-|continue-watching-all-indian-languages)/.test(slug)) return "ALL_INDIAN";
+  return "SHARED";
+};
+const isKannada = (code: string) => ["kn", "kan", "kannada"].includes(code.toLowerCase());
+const isResume = (row: any) => String(row?.sectionType ?? row?.section_type ?? row?.type ?? "").toUpperCase() === "CONTINUE_WATCHING";
 
 export const HomeCmsPage: React.FC = () => {
   const [sections, setSections] = useState<any[]>([]);
+  const [portal, setPortal] = useState<Portal>("KANNADA");
+  const visibleSections = sections.filter(row => portalOf(row) === portal);
+  const [saving, setSaving] = useState(false);
+  const [attached, setAttached] = useState<any[]>([]);
+  const [itemsLoading, setItemsLoading] = useState(false);
+  const [itemsError, setItemsError] = useState(false);
   const [loading, setLoading] = useState(false);
   const [mutatingId, setMutatingId] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -94,11 +119,25 @@ export const HomeCmsPage: React.FC = () => {
     return () => { active = false; };
   }, [itemModal.open]);
 
+  const loadItems = async (sectionId: string | number) => {
+    setItemsLoading(true);
+    setItemsError(false);
+    try {
+      setAttached(extractArray(await apiGet(`/admin/cms/sections/${sectionId}/items`)));
+    } catch (e: any) {
+      setItemsError(true);
+      message.error(e.message || "Failed to load attached titles");
+    } finally { setItemsLoading(false); }
+  };
+
   useEffect(() => {
     if (!itemModal.open) return;
     let active = true;
-    const filters = new URLSearchParams({ size: "100" });
-    if (language) filters.set("language", language);
+    const filters = new URLSearchParams({ size: "100", status: "PUBLISHED" });
+    const scope = portalOf(itemModal.section);
+    if (scope === "KANNADA") filters.set("language", "kannada");
+    else if (language) filters.set("language", language);
+    else if (scope === "ALL_INDIAN") filters.set("language", "non-kannada");
     if (contentType) filters.set("contentType", contentType);
     if (titleQuery.trim()) filters.set("q", titleQuery.trim());
 
@@ -109,7 +148,11 @@ export const HomeCmsPage: React.FC = () => {
       try {
         const response = await apiGet(`/admin/movies?${filters}`);
         if (!active) return;
-        setCatalog(extractArray(response).map((row) => ({
+        setCatalog(extractArray(response).filter(row => {
+          const code = String(row.originalLanguageCode ?? row.original_language_code ?? "").trim();
+          return String(row.status ?? "").toUpperCase() === "PUBLISHED"
+            && (scope === "SHARED" || (scope === "KANNADA" ? isKannada(code) : Boolean(code) && !isKannada(code)));
+        }).map((row) => ({
           value: String(row.id),
           label: [row.title, row.contentType || row.type || "MOVIE", row.originalLanguage].filter(Boolean).join(" · "),
         })));
@@ -124,18 +167,19 @@ export const HomeCmsPage: React.FC = () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [itemModal.open, language, contentType, titleQuery]);
+  }, [itemModal.open, itemModal.section, language, contentType, titleQuery]);
 
   const openModal = (rec?: any, preset?: { title: string; sectionType: string; layout: string }) => {
     setEditing(rec || null);
     form.resetFields();
     if (rec) {
-      form.setFieldsValue(rec);
+      form.setFieldsValue({ ...rec, portalScope: portalOf(rec), active: rec.active !== false && rec.isActive !== false });
     } else if (preset) {
       form.setFieldsValue({
         ...preset,
         targetAudience: "ALL",
-        displayOrder: sections.length + 1,
+        portalScope: portal,
+        displayOrder: Math.max(0, ...visibleSections.map(s => Number(s.displayOrder ?? 0))) + 1,
         active: true,
       });
     } else {
@@ -143,7 +187,8 @@ export const HomeCmsPage: React.FC = () => {
         sectionType: "TRENDING_RAIL",
         layout: "PORTRAIT",
         targetAudience: "ALL",
-        displayOrder: sections.length + 1,
+        portalScope: portal,
+        displayOrder: Math.max(0, ...visibleSections.map(s => Number(s.displayOrder ?? 0))) + 1,
         active: true,
       });
     }
@@ -151,9 +196,13 @@ export const HomeCmsPage: React.FC = () => {
   };
 
   const saveSection = async () => {
+    if (saving) return;
+    setSaving(true);
     try {
       const values = await form.validateFields();
+      const destination = values.portalScope as Portal;
       if (editing?.id) {
+        if (destination === portalOf(editing)) delete values.portalScope;
         await apiPut(`/admin/cms/sections/${editing.id}`, values);
         message.success("Home row updated");
       } else {
@@ -161,11 +210,12 @@ export const HomeCmsPage: React.FC = () => {
         message.success("Home row created");
       }
       setModalOpen(false);
-      loadSections();
+      setPortal(destination);
+      await loadSections();
     } catch (e: any) {
       if (e?.errorFields) return;
       message.error(e.message || "Failed to save home row");
-    }
+    } finally { setSaving(false); }
   };
 
   const toggleActive = async (rec: any, active: boolean) => {
@@ -185,22 +235,20 @@ export const HomeCmsPage: React.FC = () => {
 
   const moveRow = async (index: number, delta: number) => {
     const target = index + delta;
-    if (target < 0 || target >= sections.length) return;
-    const copy = [...sections];
+    if (mutatingId !== null || target < 0 || target >= visibleSections.length) return;
+    const copy = [...visibleSections];
     const [moved] = copy.splice(index, 1);
     copy.splice(target, 0, moved);
-    setSections(copy);
+    setMutatingId(String(moved.id));
     try {
-      await Promise.all(
-        copy.map((s, idx) =>
-          apiPut(`/admin/cms/sections/${s.id}`, { displayOrder: idx + 1 })
-        )
-      );
+      // Reorder only this portal, without modifying the other portal's rows.
+      await apiPut("/admin/cms/sections/reorder", { ids: copy.map(s => s.id) });
       message.success("Row order saved");
-      loadSections();
     } catch (e: any) {
       message.error(e.message || "Failed to reorder");
-      loadSections();
+    } finally {
+      await loadSections();
+      setMutatingId(null);
     }
   };
 
@@ -220,11 +268,13 @@ export const HomeCmsPage: React.FC = () => {
   };
 
   const openAttachModal = (section: any) => {
-    setLanguage(undefined);
+    setLanguage(portalOf(section) === "KANNADA" ? "kn" : undefined);
+    setAttached([]);
     setContentType(undefined);
     setTitleQuery("");
     setSelectedTitle(undefined);
     setItemModal({ open: true, section });
+    void loadItems(section.id);
   };
 
   const attachItem = async () => {
@@ -233,8 +283,9 @@ export const HomeCmsPage: React.FC = () => {
     try {
       await apiPost(`/admin/cms/sections/${itemModal.section.id}/items`, { contentId: selectedTitle.value });
       message.success("Title attached to home row");
-      setItemModal({ open: false });
-      loadSections();
+      setSelectedTitle(undefined);
+      await loadItems(itemModal.section.id);
+      await loadSections();
     } catch (e: any) {
       message.error(e.message || "Failed to attach item");
     } finally {
@@ -242,7 +293,19 @@ export const HomeCmsPage: React.FC = () => {
     }
   };
 
-  const activeCount = sections.filter((s) => s.active !== false && s.isActive !== false).length;
+  const removeItem = async (id: string | number) => {
+    if (attaching || !itemModal.section?.id) return;
+    setAttaching(true);
+    try {
+      await apiDelete(`/admin/cms/sections/${itemModal.section.id}/items/${id}`);
+      await loadItems(itemModal.section.id);
+      await loadSections();
+      message.success("Title removed from rail");
+    } catch (e: any) { message.error(e.message || "Failed to remove title"); }
+    finally { setAttaching(false); }
+  };
+
+  const activeCount = visibleSections.filter((s) => s.active !== false && s.isActive !== false).length;
 
   return (
     <div>
@@ -258,11 +321,13 @@ export const HomeCmsPage: React.FC = () => {
         </Space>
       </div>
 
+      <Tabs activeKey={portal} onChange={key => setPortal(key as Portal)} items={portalOptions.map(option => ({ key: option.value, label: `${option.label} (${sections.filter(row => portalOf(row) === option.value).length})` }))} />
+      {portal === "SHARED" && <Alert style={{ marginBottom: 16 }} type="info" showIcon message="Shared rails appear in both portals, with titles filtered by language. Existing unassigned rails are kept here." />}
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-        <Col xs={12} md={6}><Card><Statistic title="Total Home Rows" value={sections.length} /></Card></Col>
-        <Col xs={12} md={6}><Card><Statistic title="Live on Web & App" value={activeCount} valueStyle={{ color: "#52c41a" }} /></Card></Col>
-        <Col xs={12} md={6}><Card><Statistic title="Hero Banners" value={sections.filter((s) => s.sectionType === "HERO_BANNER").length} /></Card></Col>
-        <Col xs={12} md={6}><Card><Statistic title="Attached Titles" value={sections.reduce((acc, s) => acc + (s.itemCount || s.items?.length || 0), 0)} /></Card></Col>
+        <Col xs={12} md={6}><Card><Statistic title="Total Home Rows" value={visibleSections.length} /></Card></Col>
+        <Col xs={12} md={6}><Card><Statistic title="Active Rails" value={activeCount} valueStyle={{ color: "#52c41a" }} /></Card></Col>
+        <Col xs={12} md={6}><Card><Statistic title="Hero Banners" value={visibleSections.filter((s) => s.sectionType === "HERO_BANNER").length} /></Card></Col>
+        <Col xs={12} md={6}><Card><Statistic title="Attached Titles" value={visibleSections.reduce((acc, s) => acc + (s.itemCount || s.items?.length || 0), 0)} /></Card></Col>
       </Row>
 
       <Card size="small" style={{ marginBottom: 16 }}>
@@ -273,6 +338,13 @@ export const HomeCmsPage: React.FC = () => {
           <Button size="small" onClick={() => openModal(undefined, { title: "Top 10 in India", sectionType: "TOP_10", layout: "PORTRAIT" })}>+ Top 10 Ranked</Button>
           <Button size="small" onClick={() => openModal(undefined, { title: "Featured Genre", sectionType: "GENRE_TRAY", layout: "LANDSCAPE" })}>+ Genre Row</Button>
           <Button size="small" onClick={() => openModal(undefined, { title: "Continue Watching", sectionType: "CONTINUE_WATCHING", layout: "LANDSCAPE" })}>+ Continue Watching</Button>
+          {["Movies", "Short Films", "Micro Dramas", "Web Series", "Music Albums", "Podcasts", "AI Cinema"].map(title => (
+            <Button key={title} size="small" onClick={() => openModal(undefined, {
+              title: `${portal === "KANNADA" ? "Kannada " : portal === "ALL_INDIAN" ? "All Indian " : ""}${title}`,
+              sectionType: "CURATED",
+              layout: title === "Music Albums" || title === "Podcasts" ? "SQUARE" : "PORTRAIT",
+            })}>+ {title}</Button>
+          ))}
         </Space>
       </Card>
 
@@ -280,7 +352,7 @@ export const HomeCmsPage: React.FC = () => {
         <Table
           rowKey={(r) => String(r.id)}
           loading={loading}
-          dataSource={sections}
+          dataSource={visibleSections}
           pagination={false}
           columns={[
             {
@@ -288,8 +360,8 @@ export const HomeCmsPage: React.FC = () => {
               width: 110,
               render: (_: any, __: any, index: number) => (
                 <Space size={4}>
-                  <Button size="small" icon={<ArrowUpOutlined />} disabled={index === 0} onClick={() => moveRow(index, -1)} />
-                  <Button size="small" icon={<ArrowDownOutlined />} disabled={index === sections.length - 1} onClick={() => moveRow(index, 1)} />
+                  <Button size="small" icon={<ArrowUpOutlined />} disabled={mutatingId !== null || index === 0} onClick={() => moveRow(index, -1)} />
+                  <Button size="small" icon={<ArrowDownOutlined />} disabled={mutatingId !== null || index === visibleSections.length - 1} onClick={() => moveRow(index, 1)} />
                 </Space>
               ),
             },
@@ -315,7 +387,7 @@ export const HomeCmsPage: React.FC = () => {
               width: 150,
               render: (_: any, r: any) => (
                 <Space>
-                  <Button size="small" icon={<AppstoreAddOutlined />} title="Attach Title" onClick={() => openAttachModal(r)} />
+                  <Button size="small" icon={<AppstoreAddOutlined />} title={isResume(r) ? "Continue Watching is automatic" : "Manage attached titles"} disabled={isResume(r)} onClick={() => openAttachModal(r)} />
                   <Button size="small" icon={<EditOutlined />} onClick={() => openModal(r)} />
                   <Popconfirm title="Delete home row?" description="Attached titles will remain in the catalog." onConfirm={() => deleteSection(r.id)} disabled={mutatingId !== null}>
                     <Button size="small" danger icon={<DeleteOutlined />} disabled={mutatingId !== null} />
@@ -330,10 +402,14 @@ export const HomeCmsPage: React.FC = () => {
       <Modal
         title={editing ? "Edit Home Row" : "Create Home Row"}
         open={modalOpen}
+        confirmLoading={saving}
         onOk={saveSection}
         onCancel={() => setModalOpen(false)}
       >
         <Form form={form} layout="vertical">
+          <Form.Item name="portalScope" label="Portal" extra={editing ? "Remove any incompatible titles before moving this rail to another portal." : undefined} rules={[{ required: true }]}>
+            <Select options={portalOptions} />
+          </Form.Item>
           <Form.Item name="title" label="Row Title" rules={[{ required: true }]}>
             <Input placeholder="Trending Movies in India" />
           </Form.Item>
@@ -341,6 +417,7 @@ export const HomeCmsPage: React.FC = () => {
             <Select
               options={[
                 { value: "HERO_BANNER", label: "Hero Banner" },
+                { value: "CURATED", label: "Curated Content Rail" },
                 { value: "TRENDING_RAIL", label: "Trending Row" },
                 { value: "TOP_10", label: "Top 10 Ranked" },
                 { value: "GENRE_TRAY", label: "Genre / Category Row" },
@@ -379,7 +456,7 @@ export const HomeCmsPage: React.FC = () => {
       </Modal>
 
       <Modal
-        title={`Attach Title to "${itemModal.section?.title || ""}"`}
+        title={`Manage Titles — ${itemModal.section?.title || ""}`}
         open={itemModal.open}
         okText="Attach Title"
         okButtonProps={{ disabled: !selectedTitle }}
@@ -387,17 +464,23 @@ export const HomeCmsPage: React.FC = () => {
         onOk={attachItem}
         onCancel={() => { if (!attaching) setItemModal({ open: false }); }}
       >
-        <Form layout="vertical" disabled={attaching}>
+        <List size="small" loading={itemsLoading} dataSource={attached} locale={{ emptyText: itemsError ? "Unable to load attached titles" : "No titles attached" }} renderItem={(item: any) => (
+          <List.Item actions={[<Popconfirm key="remove" title="Remove title from this rail?" onConfirm={() => removeItem(item.id)}><Button size="small" danger disabled={attaching} icon={<DeleteOutlined />} /></Popconfirm>]}>
+            <List.Item.Meta title={item.title || `Content #${item.contentId ?? item.content_id}`} description={[item.originalLanguageCode ?? item.original_language_code, item.status].filter(Boolean).join(" · ")} />
+          </List.Item>
+        )} />
+        <Form layout="vertical" disabled={attaching} style={{ marginTop: 16 }}>
           <Row gutter={12}>
             <Col xs={24} sm={12}>
               <Form.Item label="Language" htmlFor="rail-title-language">
                 <Select
                   id="rail-title-language"
-                  allowClear
+                  allowClear={portalOf(itemModal.section) !== "KANNADA"}
+                  disabled={portalOf(itemModal.section) === "KANNADA"}
                   showSearch={{ optionFilterProp: "label" }}
-                  placeholder="All languages"
+                  placeholder={portalOf(itemModal.section) === "ALL_INDIAN" ? "All except Kannada" : "All languages"}
                   value={language}
-                  options={languages}
+                  options={languages.filter(option => portalOf(itemModal.section) === "KANNADA" ? isKannada(option.value) : portalOf(itemModal.section) === "ALL_INDIAN" ? !isKannada(option.value) : true)}
                   onChange={(value) => { setLanguage(value); setSelectedTitle(undefined); }}
                 />
               </Form.Item>
@@ -426,7 +509,7 @@ export const HomeCmsPage: React.FC = () => {
               notFoundContent={catalogLoading ? "Loading titles…" : catalogError ? "Could not load titles" : "No matching titles"}
               value={selectedTitle}
               onChange={setSelectedTitle}
-              options={catalog}
+              options={catalog.filter(option => !attached.some(item => String(item.contentId ?? item.content_id) === option.value))}
             />
           </Form.Item>
         </Form>

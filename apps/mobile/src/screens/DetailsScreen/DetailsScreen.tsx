@@ -309,35 +309,10 @@ export const DetailsScreen: React.FC = () => {
       return;
     }
 
-    // Check Active Subscription Guard for Premium Content Only
-    const mode = String(movie.monetization || '').toUpperCase();
+    // The playback endpoint checks the current entitlement for signed-in viewers.
+    const mode = String(movie.monetization || '').trim().toUpperCase();
     const isPremiumTitle = mode !== 'AVOD' && mode !== 'FREE' &&
       (movie.isPremium === 1 || (movie as any).is_premium === 1 || mode === 'SVOD');
-
-    if (!isTvod && isPremiumTitle) {
-      let hasActiveSub = AuthService.isSubscriptionActive(user);
-      if (!hasActiveSub && isLoggedIn) {
-        // Re-verify with backend in case user has an active plan or session cache is stale
-        hasActiveSub = await AuthService.syncSubscription();
-      }
-
-      if (!hasActiveSub) {
-        if (!isLoggedIn) {
-          navigation.navigate('Login');
-          return;
-        }
-        const viewPlans = await SweetAlert.confirm(
-          'Subscription required',
-          user?.isBuy === 1
-            ? 'Your subscription has ended. Choose an active plan to keep watching.'
-            : 'Choose an active subscription plan to continue watching.',
-          'View active plans',
-          'Not now'
-        );
-        if (viewPlans) navigation.navigate('Subscription');
-        return;
-      }
-    }
 
     const launchPlayer = () => {
       const effectiveVideoUrl =

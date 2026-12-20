@@ -60,14 +60,18 @@ func NewCommerceDomainService(
 	}
 }
 
-func (s *CommerceDomainService) GetPublicSubscriptionStatus(ctx context.Context, uid int64) map[string]interface{} {
+func (s *CommerceDomainService) GetPublicSubscriptionStatus(ctx context.Context, uid int64) (map[string]interface{}, error) {
 	if uid <= 0 {
 		return map[string]interface{}{
 			"status": 200, "is_subscribed": false, "isSubscribed": false,
 			"is_buy": 0, "isBuy": 0, "subscription": nil, "data": nil,
-		}
+		}, nil
 	}
-	isSub, activeSub := s.repo.HasActiveSubscription(ctx, uid)
+	activeSub, err := s.repo.LookupActiveSubscription(ctx, uid)
+	if err != nil {
+		return nil, fmt.Errorf("check current subscription: %w", err)
+	}
+	isSub := activeSub != nil
 	isBuyInt := 0
 	if isSub {
 		isBuyInt = 1
@@ -82,7 +86,7 @@ func (s *CommerceDomainService) GetPublicSubscriptionStatus(ctx context.Context,
 		"status": 200, "is_subscribed": isSub, "isSubscribed": isSub,
 		"is_buy": isBuyInt, "isBuy": isBuyInt,
 		"subscription": activeSub, "data": activeSub,
-	}
+	}, nil
 }
 
 func isStaleAdminPlanDesc(s string) bool {

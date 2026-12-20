@@ -286,8 +286,11 @@ func (s *PlaybackDomainService) playVideo(ctx context.Context, uid, contentID, e
 					return nil, NewServiceJSONError(403, map[string]interface{}{"error": "TVOD rental required", "code": "TVOD_RENTAL_REQUIRED", "message": "Rent this title to continue watching."})
 				}
 			} else {
-				hasSub, _ := s.repo.HasActiveSubscription(ctx, uid)
-				if !hasSub {
+				activeSub, err := s.repo.LookupActiveSubscription(ctx, uid)
+				if err != nil {
+					return nil, fmt.Errorf("check playback subscription: %w", err)
+				}
+				if activeSub == nil {
 					return nil, NewServiceJSONError(403, map[string]interface{}{"error": "Subscription required", "code": "SUBSCRIPTION_REQUIRED", "message": "Choose an active subscription plan to continue watching."})
 				}
 			}

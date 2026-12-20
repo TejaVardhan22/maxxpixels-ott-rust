@@ -96,6 +96,10 @@ type Service struct {
 	playerSync      singleflight.Group
 	pffRetryTimeout time.Duration
 	pffGrantWake    chan struct{}
+
+	pffBalances      pffBalanceCache
+	pffBalanceSync   singleflight.Group
+	pffBalanceBudget *requestBudget
 }
 
 func NewService(db *gorm.DB, cfg Config) *Service {
@@ -123,6 +127,10 @@ func NewService(db *gorm.DB, cfg Config) *Service {
 		healthSlots:     slots(1, 1, 1),
 		pffRetryTimeout: time.Duration(min(max(getEnvInt("PFF_REQUEST_TIMEOUT_SECONDS", 30), 5), 60)) * time.Second,
 		pffGrantWake:    make(chan struct{}, 1),
+		pffBalanceBudget: &requestBudget{
+			perSecond: float64(pffBalancePerMinute) / 60.0,
+			burst:     10,
+		},
 	}
 }
 
@@ -606,9 +614,9 @@ func (s *Service) BuildLaunchURL(player *Player, game string) (map[string]any, e
 	exp := time.Now().UTC().Unix() + 600
 	nonce := strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 
-	gamerID := player.UserID
-	if player.GamerUID != nil && strings.TrimSpace(*player.GamerUID) != "" {
-		gamerID = strings.TrimSpace(*player.GamerUID)
+	gamerID := pffGrantUserID(player)
+	if gamerID == "" {
+		return nil, errInternal("Player is missing a gamer UID")
 	}
 
 	displayName := player.DisplayName
@@ -647,7 +655,7 @@ func (s *Service) BuildLaunchURL(player *Player, game string) (map[string]any, e
 		"launchUrl":   launchURL,
 		"expiresAt":   expiresAt,
 		"tenant":      s.Config.PFFTenant,
-		"userId":      gamerID,
+		"userId":      player.UserID,
 		"externalId":  player.ExternalID,
 		"gamerUid":    player.GamerUID,
 		"displayName": displayName,
@@ -1294,7 +1302,9 @@ func (s *Service) PlayerSnapshot(ctx context.Context, player *Player) (map[strin
 			'recentTransactions', COALESCE((SELECT jsonb_agg(to_jsonb(t) - 'payload' ORDER BY t.created_at DESC, t.id DESC)
 				FROM (SELECT * FROM coin_transactions WHERE player_id = p.id ORDER BY created_at DESC, id DESC LIMIT 15) t), '[]'::jsonb),
 			'recentRecharges', COALESCE((SELECT jsonb_agg(to_jsonb(r) - 'payload' ORDER BY r.created_at DESC, r.id DESC)
-				FROM (SELECT * FROM recharges WHERE player_id = p.id ORDER BY created_at DESC, id DESC LIMIT 15) r), '[]'::jsonb)
+				FROM (SELECT * FROM recharges WHERE player_id = p.id ORDER BY created_at DESC, id DESC LIMIT 15) r), '[]'::jsonb),
+			'pendingPffCoins', COALESCE((SELECT SUM(coins) FROM recharges
+				WHERE player_id = p.id AND status = 'PENDING_PFF_SYNC'), 0)
 		) AS row
 		FROM players p WHERE p.id = ?::uuid`
 	snapshot, err := queryRowJSON(ctx, s.DB, query, player.ID)
@@ -1306,6 +1316,21 @@ func (s *Service) PlayerSnapshot(ctx context.Context, player *Player) (map[strin
 		return nil, errNotFound("Gamer record not found")
 	}
 
+	// PlayforFun owns the live wallet (wins/losses happen there). Prefer its
+	// balance and fall back to the local ledger if it is unavailable.
+	coins := row["coins"]
+	coinsSource := balanceSourceLocal
+	var coinsSyncedAt any
+	pffActivated := true
+	if live, notFound, fetchedAt, ok := s.LivePFFBalance(ctx, player); ok {
+		coins = live
+		coinsSource = balanceSourcePFF
+		coinsSyncedAt = fetchedAt.UTC().Format(time.RFC3339)
+	} else if notFound {
+		pffActivated = false
+	}
+	pendingCoins, _ := probeInt64(snapshot, "pendingPffCoins")
+
 	return map[string]any{
 		"player": map[string]any{
 			"gamerUid":            row["gamer_uid"],
@@ -1316,7 +1341,12 @@ func (s *Service) PlayerSnapshot(ctx context.Context, player *Player) (map[strin
 			"age":                 row["age"],
 			"mobileNumber":        row["mobile_number"],
 			"displayName":         row["display_name"],
-			"coins":               row["coins"],
+			"coins":               coins,
+			"coinsSource":         coinsSource,
+			"coinsSyncedAt":       coinsSyncedAt,
+			"localCoins":          row["coins"],
+			"pendingCoins":        pendingCoins,
+			"pffActivated":        pffActivated,
 			"totalCoinsWon":       row["total_coins_won"],
 			"totalCoinsRecharged": row["total_coins_recharged"],
 			"totalCoinsSpent":     row["total_coins_spent"],

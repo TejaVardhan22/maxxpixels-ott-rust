@@ -142,106 +142,69 @@ export function extractLanguageString(item: CatalogItem): string {
 
 const NON_KANNADA_LANG_IDS = new Set([2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 99]);
 const KANNADA_LANG_IDS = new Set([1, 6]);
-
-const NON_KANNADA_CODES = new Set([
-  'te', 'ta', 'hi', 'ml', 'bn', 'mr', 'pa', 'gu', 'or', 'as', 'en', 'all_indian', 'all-indian'
-]);
-
-// Word-boundary matching for non-Kannada languages in title, description, category or genre tags
-const NON_KANNADA_WORD_REGEX = /\b(telugu|tamil|hindi|malayalam|bengali|marathi|punjabi|gujarati|odia|oriya|assamese|english)\b/i;
-const KANNADA_WORD_REGEX = /\b(kannada|kannad)\b/i;
-
-/**
- * Checks if a catalog item is strictly Kannada content (High-Performance O(1) fast-path)
- */
-export function isKannadaCatalogItem(item: CatalogItem, languages: CatalogLanguage[] = []): boolean {
-  if (!item) return false;
-
-  const code = String(item.originalLanguageCode || (item as any).original_language_code || (item as any).language_code || '').toLowerCase().trim();
-  if (['kn', 'kan', 'kannada'].includes(code)) return true;
-  const label = extractLanguageString(item);
-  const value = code || label;
-  const language = languages.find((entry) => value === entry.code || value === entry.name.toLowerCase());
-  if (language) return language.code === 'kn' || language.name.toLowerCase() === 'kannada';
-  if (NON_KANNADA_CODES.has(code)) return false;
-
-  // Use descriptive tags for older items without a recognized language code.
-  const title = String(item.name || (item as any).title || '');
-  const desc = String(item.description || '');
-  const categoryName = String((item as any).category_name || item.categoryName || '');
-  const genres = (item.genres || []).map((g: any) => String(g)).join(' ');
-  const combinedText = `${title} ${desc} ${categoryName} ${genres}`;
-
-  // If any non-Kannada language keyword is found in title or metadata, strictly REJECT:
-  if (NON_KANNADA_WORD_REGEX.test(combinedText)) {
-    return false;
-  }
-
-  // 3. Language String check
-  const langStr = label;
-  if (
-    langStr.includes('telugu') || langStr.includes('tamil') ||
-    langStr.includes('hindi') || langStr.includes('malayalam') ||
-    langStr.includes('bengali') || langStr.includes('marathi') ||
-    langStr.includes('punjabi') || langStr.includes('gujarati') ||
-    langStr.includes('odia') || langStr.includes('english') ||
-    langStr.includes('all indian') || langStr.includes('all_indian')
-  ) {
-    return false;
-  }
-
-  // 4. Integer Language ID
-  const langId = Number(
-    item.languageId ||
-    (item as any).language_id ||
-    (item as any).language?.id ||
-    (item as any).languageId ||
-    0
-  );
-
-  // 5. Explicit Kannada markers (fast-track)
-  if (code === 'kn' || code === 'kan' || langStr.includes('kannada') || langStr === 'kn' || KANNADA_LANG_IDS.has(langId)) {
-    return true;
-  }
-
-  // 6. Integer Language ID check
-  if (NON_KANNADA_LANG_IDS.has(langId)) return false;
-
-  // 7. Default fallback for genuine platform titles without explicit language markers
-  return true;
+const catalogLanguageAliases = new Map(
+  BASE_INDIAN_LANGUAGES.flatMap(({ code, name }) => [[code, code], [name.toLowerCase(), code]])
+);
+for (const [alias, code] of [
+  ['kan', 'kn'], ['od', 'or'], ['oriya', 'or'], ['ori', 'or'],
+  ['english', 'en'], ['urdu', 'ur'], ['bhojpuri', 'bho'],
+]) {
+  catalogLanguageAliases.set(alias, code);
 }
 
-/**
- * Checks if a catalog item is strictly Non-Kannada Indian content
- */
+export function resolveCatalogLanguage(value: string, languages: CatalogLanguage[] = []): string {
+  const key = value.trim().toLowerCase();
+  if (!key) return '';
+  const entry = languages.find((language) =>
+    [language.code, language.name].some((label) => label?.trim().toLowerCase() === key)
+  );
+  const name = entry?.name.trim().toLowerCase() ?? '';
+  const code = entry?.code?.trim().toLowerCase() ?? '';
+  return catalogLanguageAliases.get(name) || catalogLanguageAliases.get(code) ||
+    catalogLanguageAliases.get(key) || code || key;
+}
+
+function getItemLanguageKey(item: CatalogItem, languages: CatalogLanguage[]): string {
+  const explicit = String(item.originalLanguageCode || (item as any).original_language_code ||
+    (item as any).language_code || extractLanguageString(item)).trim().toLowerCase();
+  if (explicit && !['unknown', 'und', 'n/a', 'null'].includes(explicit) && !/^\d+$/.test(explicit)) {
+    return resolveCatalogLanguage(explicit, languages);
+  }
+  const id = Number(item.languageId || item.language_id || (item as any).language?.id || explicit);
+  const entry = id ? languages.find((language) => language.id === id) : undefined;
+  return entry ? resolveCatalogLanguage(entry.code || entry.name, languages) : '';
+}
+
+// Descriptive metadata remains a fallback for older content without a language.
+const NON_KANNADA_WORD_REGEX = /\b(telugu|tamil|hindi|malayalam|bengali|marathi|punjabi|gujarati|odia|oriya|assamese|english)\b/i;
+
+export function isKannadaCatalogItem(item: CatalogItem, languages: CatalogLanguage[] = []): boolean {
+  if (!item) return false;
+  const key = getItemLanguageKey(item, languages);
+  if (key) return key === 'kn';
+
+  const id = Number(item.languageId || item.language_id || (item as any).language?.id || extractLanguageString(item));
+  if (KANNADA_LANG_IDS.has(id)) return true;
+  if (NON_KANNADA_LANG_IDS.has(id)) return false;
+
+  const metadata = `${item.name || ''} ${item.description || ''} ${item.categoryName || ''} ${(item.genres || []).join(' ')}`;
+  return !NON_KANNADA_WORD_REGEX.test(metadata);
+}
+
 export function isNonKannadaCatalogItem(item: CatalogItem, languages: CatalogLanguage[] = []): boolean {
   return Boolean(item) && !isKannadaCatalogItem(item, languages);
 }
 
-/**
- * Checks if item matches a given Indian sub-language in All Indian Languages portal
- */
 export function matchesIndianSubLanguage(
   item: CatalogItem,
   targetLang: string,
-  languagesList: CatalogLanguage[] = []
+  languages: CatalogLanguage[] = []
 ): boolean {
-  if (!targetLang || ['all', 'all_indian', 'all-indian'].includes(targetLang)) {
-    return isNonKannadaCatalogItem(item, languagesList);
+  const target = targetLang.trim().toLowerCase();
+  if (!target || ['all', 'all_indian', 'all-indian'].includes(target)) {
+    return isNonKannadaCatalogItem(item, languages);
   }
-  const target = targetLang.toLowerCase().trim();
-  const itemLang = extractLanguageString(item);
-  const itemCode = (item.originalLanguageCode || '').toLowerCase().trim();
-  const itemLangId = Number(item.languageId || item.language_id || (item as any).language?.id || 0);
-  const matchedLang = languagesList.find(
-    (l) => l.name.toLowerCase() === target || (l.code && l.code.toLowerCase() === target)
-  );
-  const fallback = BASE_INDIAN_LANGUAGES.find((language) => language.name.toLowerCase() === target || language.code === target);
-  const name = (matchedLang?.name || fallback?.name || target).toLowerCase();
-  const code = matchedLang?.code || fallback?.code || target;
-  if (itemCode) return itemCode === code || itemCode === name || itemCode === target;
-  if (itemLang) return itemLang === code || itemLang === name || itemLang === target;
-  return Boolean(matchedLang?.id && itemLangId === matchedLang.id);
+  return getItemLanguageKey(item, languages) === resolveCatalogLanguage(target, languages);
 }
 
 /**

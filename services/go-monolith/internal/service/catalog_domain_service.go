@@ -57,6 +57,10 @@ func (s *CatalogDomainService) ListPublicSections(ctx context.Context) ([]map[st
 	return s.repo.ListPublicSectionsWithItems(ctx)
 }
 
+func (s *CatalogDomainService) ListPublicSectionItems(ctx context.Context, sectionID int64, language string) ([]map[string]interface{}, error) {
+	return s.repo.ListPublicSectionItems(ctx, sectionID, language)
+}
+
 func (s *CatalogDomainService) ListPublicBanners(ctx context.Context, activeOnly bool, platform string) ([]map[string]interface{}, error) {
 	return s.repo.ListPublicBanners(ctx, activeOnly, platform)
 }
@@ -425,6 +429,9 @@ func (s *CatalogDomainService) CreateTableRow(ctx context.Context, table string,
 			return nil, err
 		}
 		setSectionTypeColumns(clean, body, "CURATED")
+		if err := setSectionPortal(clean, body); err != nil {
+			return nil, err
+		}
 		if slug, _ := clean["slug"].(string); strings.TrimSpace(slug) == "" {
 			if title, _ := clean["title"].(string); strings.TrimSpace(title) != "" {
 				sSlug := strings.ToLower(strings.TrimSpace(title))
@@ -498,9 +505,48 @@ func (s *CatalogDomainService) UpdateTableRow(ctx context.Context, table string,
 			return err
 		}
 		setSectionTypeColumns(clean, body, "")
+		if err := setSectionPortal(clean, body); err != nil {
+			return err
+		}
 		return mapSectionWriteError(s.repo.UpdateTableRow(ctx, table, id, clean))
 	}
 	return s.repo.UpdateTableRow(ctx, table, id, clean)
+}
+
+// The portal is stored in the existing unique slug. Legacy writes without a
+// portal field retain their original slug and visibility.
+func setSectionPortal(clean, body map[string]interface{}) error {
+	value, present := body["portalScope"]
+	if !present {
+		value, present = body["portal_scope"]
+	}
+	if !present {
+		return nil
+	}
+	scope, ok := value.(string)
+	if !ok {
+		return BadRequestErr("Select Kannada, All Indian Languages or Shared")
+	}
+	scope = strings.ToUpper(strings.TrimSpace(scope))
+	prefix := ""
+	switch scope {
+	case repository.PortalKannada:
+		prefix = "cms-kannada-"
+	case repository.PortalAllIndian:
+		prefix = "cms-all-indian-"
+	case repository.PortalShared:
+		prefix = "cms-shared-"
+	default:
+		return BadRequestErr("Invalid home rail portal")
+	}
+	title, _ := clean["title"].(string)
+	slug := repository.Slugify(title)
+	if slug == "" {
+		slug = "rail"
+	}
+	slug = strings.TrimRight(slug[:min(len(slug), 100)], "-")
+	clean["slug"] = prefix + slug + "-" + uuid.NewString()
+	return nil
 }
 
 // Admin clients may send a complete row with stale snake_case aliases. The
@@ -523,6 +569,9 @@ func setSectionVisibility(clean, body map[string]interface{}) error {
 }
 
 func mapSectionWriteError(err error) error {
+	if errors.Is(err, repository.ErrSectionLanguage) {
+		return BadRequestErr("Remove titles that do not match the destination portal before moving this rail")
+	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return NotFoundErr("Home row not found")
 	}
@@ -550,6 +599,28 @@ func setSectionTypeColumns(clean, body map[string]interface{}, fallback string) 
 	clean["type"] = sectionType
 }
 
+func (s *CatalogDomainService) ReorderSections(ctx context.Context, body map[string]interface{}) error {
+	values, ok := body["ids"].([]interface{})
+	if !ok || len(values) == 0 || len(values) > 1000 {
+		return BadRequestErr("Provide the ordered rail IDs")
+	}
+	ids := make([]int64, 0, len(values))
+	seen := map[int64]bool{}
+	for _, value := range values {
+		id := repository.ToInt64(value)
+		if id <= 0 || seen[id] {
+			return BadRequestErr("Rail IDs must be unique positive numbers")
+		}
+		ids = append(ids, id)
+		seen[id] = true
+	}
+	err := s.repo.ReorderSections(ctx, ids)
+	if errors.Is(err, repository.ErrSectionLanguage) {
+		return BadRequestErr("Reorder rails within one portal at a time")
+	}
+	return mapSectionWriteError(err)
+}
+
 func (s *CatalogDomainService) DeleteTableRow(ctx context.Context, table string, id int64) error {
 	err := s.repo.DeleteTableRow(ctx, table, id)
 	if table == "sections" {
@@ -564,11 +635,27 @@ func (s *CatalogDomainService) ListSectionItems(ctx context.Context, sectionID i
 
 func (s *CatalogDomainService) AddSectionItem(ctx context.Context, sectionID int64, body map[string]interface{}) (map[string]interface{}, error) {
 	clean := repository.NormalizeSnakeBody(body, SectionItemCols)
-	return s.repo.AddSectionItem(ctx, sectionID, clean)
+	if repository.ToInt64(clean["content_id"]) <= 0 {
+		return nil, BadRequestErr("Select a valid published title")
+	}
+	row, err := s.repo.AddSectionItem(ctx, sectionID, clean)
+	if errors.Is(err, repository.ErrSectionLanguage) {
+		return nil, BadRequestErr("Title language does not match this rail's portal")
+	}
+	if errors.Is(err, repository.ErrSectionUnpublished) {
+		return nil, BadRequestErr("Only published titles may be attached to a rail")
+	}
+	if errors.Is(err, repository.ErrSectionDuplicate) {
+		return nil, ConflictErr("Title is already attached to this rail")
+	}
+	if errors.Is(err, repository.ErrSectionResume) {
+		return nil, BadRequestErr("Continue Watching is populated automatically")
+	}
+	return row, mapSectionWriteError(err)
 }
 
 func (s *CatalogDomainService) RemoveSectionItem(ctx context.Context, sectionID, itemID int64) error {
-	return s.repo.RemoveSectionItem(ctx, sectionID, itemID)
+	return mapSectionWriteError(s.repo.RemoveSectionItem(ctx, sectionID, itemID))
 }
 
 func (s *CatalogDomainService) ActivateIntroVideo(ctx context.Context, id int64) error {

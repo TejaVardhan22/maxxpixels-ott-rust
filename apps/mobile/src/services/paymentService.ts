@@ -83,44 +83,29 @@ export class PaymentService {
     expiryDate: string;
     subscription?: any;
   }> {
-    try {
-      const raw = await ApiClient.getApi('payments/my-subscription', { userToken: AuthService.authToken || undefined });
-      const result = Array.isArray(raw) ? raw[0] : (raw?.data || raw?.result || raw || {});
-      const statusUpper = String(result?.status ?? result?.subscription?.status ?? '').toUpperCase();
-      const statusActive = ['ACTIVE', 'TRIALING', 'AUTHENTICATED'].includes(statusUpper);
-      const isBuy =
-        Number(result?.is_buy ?? result?.isBuy ?? (result?.isSubscribed || result?.is_subscribed || statusActive ? 1 : 0)) === 1
-          ? 1
-          : 0;
-      const pkgId = Number(result?.package_id ?? result?.planId ?? result?.plan_id ?? result?.subscription?.planId ?? 0);
-      const pkgName = String(result?.package_name ?? result?.packageName ?? result?.planName ?? result?.plan_name ?? result?.plan?.name ?? (isBuy === 1 ? 'VIP Membership' : 'Free'));
-      const expDate = String(result?.expire_date ?? result?.expiryDate ?? result?.end_date ?? result?.endDate ?? '');
-      return {
-        is_buy: isBuy,
-        isBuy,
-        isSubscribed: isBuy === 1,
-        package_id: pkgId,
-        planId: pkgId,
-        package_name: pkgName,
-        packageName: pkgName,
-        expire_date: expDate,
-        expiryDate: expDate,
-        subscription: result?.subscription || result,
-      };
-    } catch (e) {
-      console.warn('getCurrentSubscription error:', e);
-      return {
-        is_buy: 0,
-        isBuy: 0,
-        isSubscribed: false,
-        package_id: 0,
-        planId: 0,
-        package_name: 'Free',
-        packageName: 'Free',
-        expire_date: '',
-        expiryDate: '',
-      };
-    }
+    const raw = await ApiClient.getApi('payments/my-subscription', { userToken: AuthService.authToken || undefined });
+    const result = Array.isArray(raw) ? raw[0] : (raw?.data || raw?.result || raw || {});
+    const statusUpper = String(result?.status ?? result?.subscription?.status ?? '').toUpperCase();
+    const statusActive = ['ACTIVE', 'TRIALING', 'AUTHENTICATED'].includes(statusUpper);
+    const isBuy =
+      Number(result?.is_buy ?? result?.isBuy ?? (result?.isSubscribed || result?.is_subscribed || statusActive ? 1 : 0)) === 1
+        ? 1
+        : 0;
+    const pkgId = Number(result?.package_id ?? result?.planId ?? result?.plan_id ?? result?.subscription?.planId ?? 0);
+    const pkgName = String(result?.package_name ?? result?.packageName ?? result?.planName ?? result?.plan_name ?? result?.plan?.name ?? (isBuy === 1 ? 'VIP Membership' : 'Free'));
+    const expDate = String(result?.expire_date ?? result?.expiryDate ?? result?.end_date ?? result?.endDate ?? '');
+    return {
+      is_buy: isBuy,
+      isBuy,
+      isSubscribed: isBuy === 1,
+      package_id: pkgId,
+      planId: pkgId,
+      package_name: pkgName,
+      packageName: pkgName,
+      expire_date: expDate,
+      expiryDate: expDate,
+      subscription: result?.subscription || result,
+    };
   }
 
   public static async createSubscriptionOrder(params: {

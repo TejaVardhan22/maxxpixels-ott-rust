@@ -31,8 +31,25 @@ import HeroBanner from '@/components/home/HeroBanner';
 import type { HomeInitialData } from '@/lib/ott-api-server';
 
 function usesLandscapeCards(section: Section): boolean {
-  const layout = String(section.screen_layout ?? '').toLowerCase();
+  const layout = String(section.layout ?? section.screenLayout ?? section.screen_layout ?? '').toLowerCase();
   return layout.includes('landscape') || layout.includes('horizontal') || Number(section.section_type) === 2;
+}
+
+function sectionPortal(section: Section): string {
+  const scope = String(section.portalScope ?? section.portal_scope ?? '').toUpperCase();
+  if (scope) return scope;
+  const slug = String(section.slug ?? '');
+  if (/^(cms-kannada-|continue-watching-kannada)/.test(slug)) return 'KANNADA';
+  if (/^(cms-all-indian-|continue-watching-all-indian-languages)/.test(slug)) return 'ALL_INDIAN';
+  return 'SHARED';
+}
+
+function sectionKind(section: Section): string {
+  return String(section.sectionType ?? section.section_type ?? section.type ?? "").toUpperCase();
+}
+
+function isContinueWatchingSection(section: Section): boolean {
+  return String(section.sectionType ?? section.section_type ?? section.type ?? '').toUpperCase() === 'CONTINUE_WATCHING';
 }
 
 function mergeManagedPortalBanner(fallback: Banner, managed?: PortalBanner): Banner {
@@ -221,7 +238,7 @@ export function HomePageClient({
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
-  const { session } = useStoredUser();
+  const { session, user } = useStoredUser();
 
   const resolveTypeId = (val: string | null | undefined): number => {
     if (!val) return 0;
@@ -574,7 +591,7 @@ export function HomePageClient({
     return sortByLatest(filtered);
   }, [directCatalogQ.data, latestQ.data, nonKannadaQ.data, langSpecificQ.data, isMoviesMode, langMode, selectedLanguage, langSpecificTypeId, typeId]);
 
-  const allSections = useMemo((): Section[] => {
+  const cmsSections = useMemo((): Section[] => {
     const pages = sectionsQ.data?.pages;
     let list: Section[] = [];
     if (Array.isArray(pages)) {
@@ -591,10 +608,29 @@ export function HomePageClient({
       else if (Array.isArray(raw?.data)) list = raw.data as Section[];
     }
 
-    const resultSections = list
+    return list;
+  }, [sectionsQ.data]);
+
+  const isKannadaPortal = langMode === 'kannada' || (langMode === 'lang_specific' && ['kn', 'kan', 'kannada'].includes(selectedLanguage));
+  const activePortal = isKannadaPortal ? 'KANNADA' : 'ALL_INDIAN';
+  const subscriber = Number(user?.is_buy ?? 0) === 1;
+  const scopedCmsSections = useMemo(() => cmsSections.filter(section => {
+    const scope = sectionPortal(section);
+    const audience = String(section.targetAudience ?? section.target_audience ?? 'ALL').toUpperCase();
+    return (scope === 'SHARED' || scope === activePortal) &&
+      section.active !== false && section.isActive !== false && section.is_active !== false &&
+      (audience !== 'SUBSCRIBERS_ONLY' || subscriber) && (audience !== 'FREE_TIER' || !subscriber);
+  }), [cmsSections, activePortal, subscriber]);
+  const resumeSections = scopedCmsSections.filter(isContinueWatchingSection);
+  const continueWatchingSection = resumeSections.find(section => sectionPortal(section) === activePortal)
+    ?? resumeSections.find(section => sectionPortal(section) === 'SHARED');
+
+  const allSections = useMemo((): Section[] => {
+    const resultSections = scopedCmsSections
+      .filter((section) => !isContinueWatchingSection(section) && sectionKind(section) !== "HERO_BANNER")
       .map((sec) => ({
         ...sec,
-        data: sortByLatest(((sec.data && sec.data.length > 0 ? sec.data : (sec as any).items) || []).filter(filterItemByLanguageAndAi)) as ContentItem[],
+        data: ((sec.data && sec.data.length > 0 ? sec.data : (sec as any).items) || []).filter(filterItemByLanguageAndAi) as ContentItem[],
       }))
       .filter((sec) => sec.data && sec.data.length > 0);
 
@@ -632,7 +668,7 @@ export function HomePageClient({
     }
 
     return resultSections as Section[];
-  }, [sectionsQ.data, latestItems, nonKannadaQ.data, isMoviesMode, langMode, selectedLanguage, langSpecificTypeId, typeId]);
+  }, [scopedCmsSections, latestItems, nonKannadaQ.data, isMoviesMode, langMode, selectedLanguage, langSpecificTypeId, typeId]);
 
   const cw = useMemo((): ContentItem[] => {
     const raw = cwQ.data as any;
@@ -641,8 +677,8 @@ export function HomePageClient({
     else if (Array.isArray(raw?.result)) list = raw.result as ContentItem[];
     else if (Array.isArray(raw?.data)) list = raw.data as ContentItem[];
 
-    return list.filter(filterItemByLanguageAndAi);
-  }, [cwQ.data, isMoviesMode, langMode, selectedLanguage, langSpecificTypeId, typeId]);
+    return list.filter((item) => isKannadaContentItem(item) === isKannadaPortal && filterItemByLanguageAndAi(item));
+  }, [cwQ.data, isKannadaPortal, isMoviesMode, langMode, selectedLanguage, langSpecificTypeId, typeId]);
 
   const categories = useMemo((): Category[] => {
     const raw = categoriesQ.data as any;
@@ -722,6 +758,11 @@ export function HomePageClient({
       return banners.slice(0, 10);
     }
 
+    const cmsHero = scopedCmsSections
+      .filter(section => sectionKind(section) === "HERO_BANNER")
+      .flatMap(section => ((section.data ?? section.items ?? []) as ContentItem[]).filter(filterItemByLanguageAndAi));
+    if (cmsHero.length > 0) return cmsHero.slice(0, 10) as Banner[];
+
     // 2. Fallback: candidate content items from latest catalog when no Admin Hero Banners are configured
     const contentCandidates = (latestItems || []).filter(
       (item: any) =>
@@ -776,7 +817,7 @@ export function HomePageClient({
     }
 
     return result.slice(0, 10);
-  }, [banners, latestItems, allIndianBanner, kannadaBanner, isMoviesMode, langMode, selectedLanguage]);
+  }, [banners, scopedCmsSections, latestItems, allIndianBanner, kannadaBanner, isMoviesMode, langMode, selectedLanguage, langSpecificTypeId, typeId]);
 
   const displaySections = useMemo((): Section[] => allSections.filter((section: Section) => (section.data?.length ?? 0) >= 1), [allSections]);
 
@@ -1023,21 +1064,21 @@ export function HomePageClient({
         className="relative z-20 space-y-10 pt-2 lg:space-y-12"
       >
 
-        <LiveChannelRail section={langMode === 'kannada' ? 'kannada' : 'all-indian'} />
-
         {/* 1. CONTINUE WATCHING RAIL */}
         {cw.length > 0 && (
           <ContentRail
-            title="Continue Watching for You"
+            title={continueWatchingSection?.title || 'Continue Watching for You'}
             items={typeId === 1 ? cw.filter((i) => resolveItemTypeId(i) === 1) : cw}
-            landscape
+            landscape={continueWatchingSection ? usesLandscapeCards(continueWatchingSection) : true}
             resume
             seeAllHref="/continuewatching"
           />
         )}
 
+        <LiveChannelRail section={langMode === 'kannada' ? 'kannada' : 'all-indian'} />
+
         {/* 2. TOP 10 RANKED DAILY SHOWCASE RAIL */}
-        {top10Items.length > 0 && (
+        {top10Items.length > 0 && !filteredSections.some(section => sectionKind(section) === "TOP_10") && (
           <Top10Rail
             title={
               isAiMode
@@ -1054,6 +1095,30 @@ export function HomePageClient({
 
         {!sectionsQ.isLoading && (top10Items.length > 0 || allIndianLanguageRails.length > 0 || languageSpecificRails.length > 0 || filteredSections.length > 0) && (
           <GoogleAdBanner placement="home" />
+        )}
+
+        {/* 5. DYNAMIC BACKEND SECTIONS / RAILS */}
+        {sectionsQ.isLoading && filteredSections.length === 0 ? (
+          <>
+            <RailSkeleton />
+            <RailSkeleton />
+          </>
+        ) : (
+          filteredSections.map((section: Section, index: number) => (
+            <div key={section.id ?? `section-${index}`}>
+              {sectionKind(section) === "TOP_10" ? (
+                <Top10Rail title={section.title ?? 'Top 10'} items={(section.data ?? []).slice(0, 10)} />
+              ) : (
+                <ContentRail
+                  title={section.title ?? section.short_title ?? 'Featured Collection'}
+                  items={section.data ?? []}
+                  seeAllHref={section.id && section.id !== 9999 && section.id !== 9991 ? `/sections/${section.id}?language=${encodeURIComponent(langMode === "lang_specific" ? selectedLanguage : isKannadaPortal ? "kannada" : "non-kannada")}` : undefined}
+                  landscape={usesLandscapeCards(section)}
+                  square={String(section.layout ?? section.screenLayout ?? section.screen_layout ?? "").toUpperCase() === "SQUARE"}
+                />
+              )}
+            </div>
+          ))
         )}
 
         {/* 3. DEDICATED LANGUAGE RAILS FOR ALL INDIAN HUB (ALL LANGUAGES EXCEPT KANNADA) */}
@@ -1080,25 +1145,6 @@ export function HomePageClient({
               title={rail.title}
               items={rail.items}
             />
-          ))
-        )}
-
-        {/* 5. DYNAMIC BACKEND SECTIONS / RAILS */}
-        {sectionsQ.isLoading && filteredSections.length === 0 ? (
-          <>
-            <RailSkeleton />
-            <RailSkeleton />
-          </>
-        ) : (
-          filteredSections.map((section: Section, index: number) => (
-            <div key={section.id ?? `section-${index}`}>
-              <ContentRail
-                title={section.title ?? section.short_title ?? 'Featured Collection'}
-                items={section.data ?? []}
-                seeAllHref={section.id ? `/sections/${section.id}` : undefined}
-                landscape={usesLandscapeCards(section)}
-              />
-            </div>
           ))
         )}
 

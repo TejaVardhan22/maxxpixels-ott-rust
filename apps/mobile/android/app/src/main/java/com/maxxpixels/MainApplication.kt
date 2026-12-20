@@ -46,7 +46,7 @@ class MainApplication : Application(), ReactApplication {
 
     try {
       NewRelic.enableFeature(FeatureFlag.NativeReporting)
-      NewRelic.disableFeature(FeatureFlag.HttpResponseBodyCaptureEnabled)
+      NewRelic.disableFeature(FeatureFlag.HttpResponseBodyCapture)
       // Network events can contain playback-ticket URL paths. Enable only after a privacy review.
       if (BuildConfig.NEW_RELIC_ANDROID_NETWORK_ENABLED) {
         NewRelic.enableFeature(FeatureFlag.NetworkRequests)

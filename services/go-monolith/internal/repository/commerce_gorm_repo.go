@@ -27,6 +27,10 @@ func (r *commerceGormRepo) HasActiveSubscription(ctx context.Context, userID int
 	return hasActiveSubscriptionQuery(ctx, r.db, r.schema, userID)
 }
 
+func (r *commerceGormRepo) LookupActiveSubscription(ctx context.Context, userID int64) (map[string]interface{}, error) {
+	return lookupActiveSubscription(ctx, r.db, r.schema, userID)
+}
+
 func (r *commerceGormRepo) ListActivePlans(ctx context.Context) ([]map[string]interface{}, error) {
 	rows := make([]map[string]interface{}, 0)
 	err := r.db.WithContext(ctx).Table("plans").Where("COALESCE(is_active,true)=true").Order("id ASC").Find(&rows).Error

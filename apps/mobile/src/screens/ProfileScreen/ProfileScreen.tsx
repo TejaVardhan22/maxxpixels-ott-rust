@@ -29,6 +29,7 @@ import {
   Camera,
   AlertCircle,
   Bookmark,
+  Smartphone,
 } from 'lucide-react-native';
 import { AppTheme } from '../../core/theme';
 import { AppConfig } from '../../core/config';
@@ -246,6 +247,12 @@ export const ProfileScreen: React.FC = () => {
             title="Account"
             subtitle="Update personal details and profile picture"
             onPress={() => navigation.navigate('Account')}
+          />
+          <MenuItem
+            icon={<Smartphone size={20} color="#60A5FA" />}
+            title="Signed-in devices"
+            subtitle="See and sign out devices on your account"
+            onPress={() => navigation.navigate('Devices')}
           />
           <MenuItem
             icon={<HardDrive size={20} color="#F472B6" />}

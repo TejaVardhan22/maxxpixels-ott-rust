@@ -250,18 +250,18 @@ func TestRegisterAll_NoDuplicatePatternsAndSmoke(t *testing.T) {
 		}
 	}
 
-	// Producer Collect Send-OTP route
-	{
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/producer/collect/send-otp", strings.NewReader(`{"phone":"9876543210"}`))
+	// Public producer actions must reject missing CAPTCHA before any side effects.
+	for _, path := range []string{"/api/v1/producer/collect/send-otp", "/api/v1/producer/submit", "/api/v1/producer/collect/kyc/test-token"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"phone":"9876543210"}`))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("POST /api/v1/producer/collect/send-otp status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST %s status=%d, want 400 (body=%s)", path, rec.Code, rec.Body.String())
 		}
-		var otpResp map[string]interface{}
-		if err := json.Unmarshal(rec.Body.Bytes(), &otpResp); err != nil || otpResp["success"] != true {
-			t.Fatalf("POST /api/v1/producer/collect/send-otp unexpected body: %s", rec.Body.String())
+		var payload map[string]interface{}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil || payload["code"] != "CAPTCHA_REQUIRED" {
+			t.Fatalf("POST %s unexpected body: %s", path, rec.Body.String())
 		}
 	}
 }

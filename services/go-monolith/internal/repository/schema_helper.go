@@ -250,8 +250,13 @@ func (h *SchemaHelper) WatchHistoryTimeExpr(alias string) string {
 }
 
 func hasActiveSubscriptionQuery(ctx context.Context, db *gorm.DB, schema *SchemaHelper, userID int64) (bool, map[string]interface{}) {
+	row, err := lookupActiveSubscription(ctx, db, schema, userID)
+	return err == nil && row != nil, row
+}
+
+func lookupActiveSubscription(ctx context.Context, db *gorm.DB, schema *SchemaHelper, userID int64) (map[string]interface{}, error) {
 	if userID <= 0 || db == nil {
-		return false, nil
+		return nil, nil
 	}
 	where := schema.SubActiveWhere("s")
 	endExpr := schema.SubEndExpr("s")
@@ -270,10 +275,13 @@ func hasActiveSubscriptionQuery(ctx context.Context, db *gorm.DB, schema *Schema
 		ORDER BY s.id DESC
 		LIMIT 1
 	`, userID).Scan(&row).Error
-	if err != nil || len(row) == 0 || ToInt64(row["id"]) == 0 {
-		return false, nil
+	if err != nil {
+		return nil, err
 	}
-	return true, NormalizeRow(row)
+	if ToInt64(row["id"]) == 0 {
+		return nil, nil
+	}
+	return NormalizeRow(row), nil
 }
 
 func recordNotificationHistoryRow(ctx context.Context, db *gorm.DB, channel, target, title, body, status, response string) {

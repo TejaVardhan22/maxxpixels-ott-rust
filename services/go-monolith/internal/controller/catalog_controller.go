@@ -31,9 +31,29 @@ func (c *CatalogController) SetRentalStatus(commerce *service.CommerceDomainServ
 	c.jwtSecret = jwtSecret
 }
 
+// Compact catalog responses avoid encoding identical lists multiple times.
+// Legacy clients retain their existing response aliases.
+func writePublicCatalogList(w http.ResponseWriter, r *http.Request, rows []map[string]interface{}, aliases ...string) {
+	compact := r.URL.Query().Get("compact") == "1"
+	if compact && rows == nil {
+		rows = []map[string]interface{}{}
+	}
+	payload := map[string]interface{}{"data": rows}
+	if !compact {
+		for _, alias := range aliases {
+			payload[alias] = rows
+		}
+	}
+	WriteJSON(w, payload)
+}
+
 func (c *CatalogController) PublicContentTypes(w http.ResponseWriter, r *http.Request) {
-	rows, _ := c.svc.ListPublicTaxonomies(r.Context(), "content_types", true)
-	WriteJSON(w, map[string]interface{}{"content_types": rows, "contentTypes": rows, "data": rows, "items": rows})
+	rows, err := c.svc.ListPublicTaxonomies(r.Context(), "content_types", true)
+	if err != nil && r.URL.Query().Get("compact") == "1" {
+		WriteServiceError(w, err)
+		return
+	}
+	writePublicCatalogList(w, r, rows, "content_types", "contentTypes", "items")
 }
 
 func (c *CatalogController) PublicGenres(w http.ResponseWriter, r *http.Request) {
@@ -42,27 +62,88 @@ func (c *CatalogController) PublicGenres(w http.ResponseWriter, r *http.Request)
 }
 
 func (c *CatalogController) PublicLanguages(w http.ResponseWriter, r *http.Request) {
-	rows, _ := c.svc.ListPublicTaxonomies(r.Context(), "languages", false)
-	WriteJSON(w, map[string]interface{}{"languages": rows, "data": rows, "items": rows})
+	rows, err := c.svc.ListPublicTaxonomies(r.Context(), "languages", false)
+	if err != nil && r.URL.Query().Get("compact") == "1" {
+		WriteServiceError(w, err)
+		return
+	}
+	writePublicCatalogList(w, r, rows, "languages", "items")
 }
 
 func (c *CatalogController) PublicCategories(w http.ResponseWriter, r *http.Request) {
-	rows, _ := c.svc.ListPublicTaxonomies(r.Context(), "categories", false)
-	WriteJSON(w, map[string]interface{}{"categories": rows, "data": rows, "items": rows})
+	rows, err := c.svc.ListPublicTaxonomies(r.Context(), "categories", false)
+	if err != nil && r.URL.Query().Get("compact") == "1" {
+		WriteServiceError(w, err)
+		return
+	}
+	writePublicCatalogList(w, r, rows, "categories", "items")
 }
 
 func (c *CatalogController) PublicSections(w http.ResponseWriter, r *http.Request) {
+	if value := r.URL.Query().Get("section_id"); value != "" {
+		id, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || id <= 0 {
+			WriteErrorJSON(w, http.StatusBadRequest, "Invalid home rail ID")
+			return
+		}
+		rows, err := c.svc.ListPublicSectionItems(r.Context(), id, r.URL.Query().Get("language"))
+		if err != nil {
+			WriteServiceError(w, err)
+			return
+		}
+		writePublicCatalogList(w, r, rows, "result", "items")
+		return
+	}
 	out, err := c.svc.ListPublicSections(r.Context())
 	if err != nil {
 		WriteServiceError(w, err)
 		return
 	}
-	WriteJSON(w, map[string]interface{}{"sections": out, "data": out, "items": out})
+	// Mobile sends its current portal with the public catalog request.
+	lang := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("language")))
+	scope := ""
+	switch lang {
+	case "kn", "kan", "kannada":
+		scope = "KANNADA"
+	case "all-indian", "all_indian", "non-kannada", "non_kannada":
+		scope = "ALL_INDIAN"
+	}
+	if scope != "" {
+		filtered := make([]map[string]interface{}, 0, len(out))
+		for _, row := range out {
+			portal, _ := row["portalScope"].(string)
+			if portal == "" || portal == "SHARED" || portal == scope {
+				filtered = append(filtered, row)
+			}
+		}
+		out = filtered
+	}
+	if r.URL.Query().Get("compact") == "1" {
+		// The repository returns both items and data for older consumers.
+		// Keep only items for compact mobile requests.
+		for _, section := range out {
+			if _, ok := section["items"]; ok {
+				delete(section, "data")
+			}
+		}
+	}
+	writePublicCatalogList(w, r, out, "sections", "items")
 }
 
 func (c *CatalogController) LanguageContent(lang string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		out, _ := c.svc.ListPublishedByLanguage(r.Context(), lang)
+		out, err := c.svc.ListPublishedByLanguage(r.Context(), lang)
+		if r.URL.Query().Get("compact") == "1" {
+			if err != nil {
+				WriteServiceError(w, err)
+				return
+			}
+			if out == nil {
+				out = []map[string]interface{}{}
+			}
+			WriteJSON(w, map[string]interface{}{"data": out, "total_elements": len(out)})
+			return
+		}
 		WriteJSON(w, map[string]interface{}{"result": out, "data": out, "content": out, "total_elements": len(out)})
 	}
 }
@@ -104,7 +185,7 @@ func (c *CatalogController) PublicBanners(w http.ResponseWriter, r *http.Request
 		WriteServiceError(w, err)
 		return
 	}
-	WriteJSON(w, map[string]interface{}{"banners": rows, "result": rows, "data": rows, "items": rows})
+	writePublicCatalogList(w, r, rows, "banners", "result", "items")
 }
 
 func (c *CatalogController) PublicCatalogRouter(w http.ResponseWriter, r *http.Request) {
@@ -248,6 +329,7 @@ func (c *CatalogController) AdminMoviesList(w http.ResponseWriter, r *http.Reque
 		ContentType: query.Get("contentType"),
 		Language:    query.Get("language"),
 		Title:       query.Get("q"),
+		Status:      query.Get("status"),
 	})
 	if err != nil {
 		WriteServiceError(w, err)
@@ -787,6 +869,23 @@ func (c *CatalogController) AdminSections(w http.ResponseWriter, r *http.Request
 		c.AdminSimpleCRUD("sections", service.SectionCols)(w, r)
 		return
 	}
+	if len(parts) == 1 && parts[0] == "reorder" {
+		if r.Method != http.MethodPut {
+			WriteErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		body, err := DecodeJSONMap(r, false)
+		if err != nil {
+			WriteErrorJSON(w, http.StatusBadRequest, "Invalid rail order")
+			return
+		}
+		if err := c.svc.ReorderSections(r.Context(), body); err != nil {
+			WriteServiceError(w, err)
+			return
+		}
+		WriteJSON(w, map[string]interface{}{"status": "updated"})
+		return
+	}
 	sectionID, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || sectionID <= 0 {
 		WriteErrorJSON(w, http.StatusBadRequest, "Invalid home row ID")
@@ -795,7 +894,11 @@ func (c *CatalogController) AdminSections(w http.ResponseWriter, r *http.Request
 	if len(parts) == 2 && parts[1] == "items" {
 		switch r.Method {
 		case http.MethodGet:
-			rows, _ := c.svc.ListSectionItems(r.Context(), sectionID)
+			rows, err := c.svc.ListSectionItems(r.Context(), sectionID)
+			if err != nil {
+				WriteServiceError(w, err)
+				return
+			}
 			WriteJSON(w, rows)
 		case http.MethodPost:
 			body, err := DecodeJSONMap(r, false)

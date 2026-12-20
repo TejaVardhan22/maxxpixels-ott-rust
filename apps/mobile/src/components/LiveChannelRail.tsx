@@ -12,7 +12,7 @@ export function LiveChannelRail({
   onWatch: (channelID: number) => void;
   onSeeAll: () => void;
 }) {
-  if (channels.length === 0) return <ContentRailHeader title="Live TV" onSeeAllPress={onSeeAll} />;
+  if (channels.length === 0) return null;
   return (
     <View style={styles.rail}>
       <ContentRailHeader title={title} onSeeAllPress={onSeeAll} />

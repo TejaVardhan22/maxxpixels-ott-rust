@@ -174,7 +174,7 @@ export const catalogApi = {
     getJson('cms/sections'),
 
   sectionDetail: (body?: Json): Promise<ApiListResponse<ContentItem[]>> =>
-    getJson('catalog', { params: body as any }),
+    getJson('cms/sections', { params: body as any }),
 
   contentDetail: (body: Json): Promise<ApiListResponse<ContentItem[]>> => {
     const id = body?.contentId ?? body?.id ?? body?.video_id ?? body?.slug ?? '';

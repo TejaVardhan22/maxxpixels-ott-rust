@@ -441,6 +441,8 @@ export interface CatalogLanguage {
 }
 
 export interface HomeSection {
+  portalScope?: string;
+  slug?: string;
   landscape?: boolean;
   square?: boolean;
   sectionType?: string;

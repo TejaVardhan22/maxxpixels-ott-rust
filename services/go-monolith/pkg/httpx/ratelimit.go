@@ -116,7 +116,7 @@ func RateLimitMiddleware(store RateLimitStore, cfg RateLimitConfig) func(http.Ha
 				strings.Contains(p, "/auth/send-otp") || strings.Contains(p, "/auth/verify-otp") ||
 				strings.Contains(p, "/auth/firebase-verify") || strings.Contains(p, "/auth/email-change") ||
 				strings.Contains(p, "/auth/forgot-password") || strings.Contains(p, "/auth/otp/") ||
-				strings.Contains(p, "/auth/resend-otp") || strings.Contains(p, "/producer/collect/") ||
+				strings.Contains(p, "/auth/resend-otp") || strings.Contains(p, "/producer/collect/") || strings.HasSuffix(p, "/producer/submit") ||
 				strings.Contains(p, "/auth/verify-pin") || strings.Contains(p, "/auth/tv") ||
 				strings.Contains(p, "/refund/"):
 				tier = "auth"

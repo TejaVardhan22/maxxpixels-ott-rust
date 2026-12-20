@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Card,
   Tabs,
@@ -84,39 +84,46 @@ export const PlatformAdminPage: React.FC = () => {
   const [pwModal, setPwModal] = useState<{ open: boolean; user?: any }>({ open: false });
   const [newPassword, setNewPassword] = useState("");
 
+  const requestVersion = useRef(0);
+  const inFlight = useRef(false);
   const loadAll = async (silent = false) => {
+    if (silent && (inFlight.current || document.visibilityState !== "visible")) return;
+    const version = ++requestVersion.current;
+    inFlight.current = true;
     if (!silent) setLoading(true);
     try {
       const outboxQs = outboxStatus ? `?status=${outboxStatus}&limit=100` : "?limit=100";
       const [ovRes, admRes, oRes, liveRes, devRes, aRes] = await Promise.all([
-        apiGet("/admin/platform/overview").catch(() => ({})),
-        apiGet("/admin/platform/admins").catch(() => []),
-        apiGet(`/admin/outbox${outboxQs}`).catch(() => []),
-        apiGet("/admin/analytics/live").catch(() => ({})),
-        apiGet("/admin/devices").catch(() => []),
-        apiGet("/admin/security/audit-logs").catch(() => []),
+        apiGet("/admin/platform/overview").catch(() => undefined),
+        apiGet("/admin/platform/admins").catch(() => undefined),
+        apiGet(`/admin/outbox${outboxQs}`).catch(() => undefined),
+        apiGet("/admin/analytics/live").catch(() => undefined),
+        apiGet("/admin/devices").catch(() => undefined),
+        apiGet("/admin/security/audit-logs").catch(() => undefined),
       ]);
-      setOverview(ovRes || {});
-      setAdminUsers(extractArray(admRes));
-      setOutbox(extractArray(oRes));
-      setLiveStreams(Array.isArray(liveRes?.activeStreams) ? liveRes.activeStreams : []);
-      setDevices(extractArray(devRes));
-      setAuditLogs(extractArray(aRes));
+      if (version !== requestVersion.current) return;
+      if (ovRes !== undefined) setOverview(ovRes || {});
+      if (admRes !== undefined) setAdminUsers(extractArray(admRes));
+      if (oRes !== undefined) setOutbox(extractArray(oRes));
+      if (liveRes !== undefined) setLiveStreams(Array.isArray(liveRes?.activeStreams) ? liveRes.activeStreams : []);
+      if (devRes !== undefined) setDevices(extractArray(devRes));
+      if (aRes !== undefined) setAuditLogs(extractArray(aRes));
       setLastUpdated(new Date().toLocaleTimeString());
     } catch (e: any) {
       if (!silent) message.error(e.message || "Failed to load platform monitor");
     } finally {
-      if (!silent) setLoading(false);
+      if (version === requestVersion.current) { inFlight.current = false; setLoading(false); }
     }
   };
 
   useEffect(() => {
     loadAll();
+    return () => { requestVersion.current++; inFlight.current = false; };
   }, [outboxStatus]);
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const timer = setInterval(() => loadAll(true), 10000);
+    const timer = setInterval(() => loadAll(true), 30000);
     return () => clearInterval(timer);
   }, [autoRefresh, outboxStatus]);
 

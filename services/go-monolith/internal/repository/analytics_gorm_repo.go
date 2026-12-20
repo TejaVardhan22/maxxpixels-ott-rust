@@ -82,21 +82,52 @@ func (r *analyticsGormRepo) SumMonthlyContentViewCounts(ctx context.Context, sta
 	return sum
 }
 
-func (r *analyticsGormRepo) GetTrendPoint(ctx context.Context, paidStatuses []string, start, end time.Time, label string) repositories.TrendPoint {
+// GetDailyTrends scans each source once for the entire reporting period.
+// All metrics remain unrounded until the requested chart bucket is assembled.
+func (r *analyticsGormRepo) GetDailyTrends(ctx context.Context, paidStatuses []string, start, end time.Time) (map[string]repositories.TrendPoint, error) {
 	whTime := r.schema.WatchHistoryTimeExpr("")
-	var rev, watchHrs float64
-	var newUsers, streams int64
-	r.db.WithContext(ctx).Table("payments").Where("UPPER(COALESCE(status,'')) IN ? AND "+paymentEventTime+" >= ? AND "+paymentEventTime+" < ?", paidStatuses, start, end).Select("COALESCE(SUM(" + netPaidINR + "),0)").Scan(&rev)
-	r.db.WithContext(ctx).Table("users").Where("created_at >= ? AND created_at < ?", start, end).Count(&newUsers)
-	r.db.WithContext(ctx).Table("playback_sessions").Where("started_at >= ? AND started_at < ?", start, end).Count(&streams)
-	r.db.WithContext(ctx).Table("watch_history").Where(whTime+" >= ? AND "+whTime+" < ?", start, end).Select("COALESCE(SUM(GREATEST(COALESCE(watched_seconds,0), COALESCE(watched_duration_seconds,0), COALESCE(position_seconds,0))),0)/3600.0").Scan(&watchHrs)
-	return repositories.TrendPoint{
-		Label:      label,
-		Revenue:    math.Round(rev*100) / 100,
-		Users:      newUsers,
-		WatchHours: math.Round(watchHrs*100) / 100,
-		Streams:    streams,
+	watchCols := r.schema.TableColumns("watch_history")
+	seconds := []string{"0"}
+	for _, col := range []string{"watched_seconds", "watched_duration_seconds", "position_seconds"} {
+		if watchCols[col] {
+			seconds = append(seconds, "COALESCE("+col+",0)")
+		}
 	}
+	watchSeconds := "GREATEST(" + strings.Join(seconds, ",") + ")"
+	// Timestamp columns are interpreted consistently in UTC, including
+	// historical timestamp-without-time-zone columns (DB session timezone UTC).
+	day := func(expr string) string {
+		return "TO_CHAR(CAST(" + expr + " AS timestamptz) AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
+	}
+	type dailyRow struct {
+		Day        string
+		Revenue    float64
+		Users      int64
+		Streams    int64
+		WatchHours float64
+	}
+	rows := make([]dailyRow, 0)
+	query := `SELECT day, SUM(revenue) AS revenue, SUM(users)::bigint AS users,
+		SUM(streams)::bigint AS streams, SUM(watch_hours) AS watch_hours FROM (
+		SELECT ` + day(paymentEventTime) + ` AS day, COALESCE(SUM(` + netPaidINR + `),0) AS revenue,
+			0::bigint AS users, 0::bigint AS streams, 0::numeric AS watch_hours
+		FROM payments WHERE UPPER(COALESCE(status,'')) IN ? AND ` + paymentEventTime + ` >= ? AND ` + paymentEventTime + ` < ? GROUP BY 1
+		UNION ALL SELECT ` + day("created_at") + `, 0, COUNT(*), 0, 0
+		FROM users WHERE created_at >= ? AND created_at < ? GROUP BY 1
+		UNION ALL SELECT ` + day("started_at") + `, 0, 0, COUNT(*), 0
+		FROM playback_sessions WHERE started_at >= ? AND started_at < ? GROUP BY 1
+		UNION ALL SELECT ` + day(whTime) + `, 0, 0, 0,
+		COALESCE(SUM(` + watchSeconds + `),0)/3600.0
+		FROM watch_history WHERE ` + whTime + ` >= ? AND ` + whTime + ` < ? GROUP BY 1
+	) daily GROUP BY day ORDER BY day`
+	if err := r.db.WithContext(ctx).Raw(query, paidStatuses, start, end, start, end, start, end, start, end).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[string]repositories.TrendPoint, len(rows))
+	for _, row := range rows {
+		out[row.Day] = repositories.TrendPoint{Revenue: row.Revenue, Users: row.Users, Streams: row.Streams, WatchHours: row.WatchHours}
+	}
+	return out, nil
 }
 
 func (r *analyticsGormRepo) GetDeviceBreakdown(ctx context.Context) []repositories.DeviceBreakdownItem {

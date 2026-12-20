@@ -2,6 +2,7 @@
 
 import React, { Suspense, useEffect, useState, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
+import RecaptchaBox from '@/components/auth/RecaptchaBox';
 import {
   CheckCircle2,
   Copy,
@@ -193,6 +194,8 @@ function CollectContentInner() {
   const [phone, setPhone] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
+  const [otpCaptcha, setOtpCaptcha] = useState<string | null>(null);
+  const [otpCaptchaReset, setOtpCaptchaReset] = useState(0);
   const [otpLoading, setOtpLoading] = useState(false);
   const [otpVerifying, setOtpVerifying] = useState(false);
   const [otpToken, setOtpToken] = useState('');
@@ -212,6 +215,8 @@ function CollectContentInner() {
   const [trailerUrl, setTrailerUrl] = useState('');
   const [googleDriveLink, setGoogleDriveLink] = useState('');
 
+  const [submitCaptcha, setSubmitCaptcha] = useState<string | null>(null);
+  const [submitCaptchaReset, setSubmitCaptchaReset] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const [submittedResult, setSubmittedResult] = useState<{
@@ -237,6 +242,8 @@ function CollectContentInner() {
   const [bankIfscCode, setBankIfscCode] = useState('');
   const [bankName, setBankName] = useState('');
   const [bankChequeLink, setBankChequeLink] = useState('');
+  const [kycCaptcha, setKycCaptcha] = useState<string | null>(null);
+  const [kycCaptchaReset, setKycCaptchaReset] = useState(0);
   const [kycSubmitting, setKycSubmitting] = useState(false);
   const [kycError, setKycError] = useState('');
   const [kycSuccess, setKycSuccess] = useState('');
@@ -329,12 +336,16 @@ function CollectContentInner() {
       setOtpMessage({ type: 'err', text: 'Please enter a valid 10-digit mobile number.' });
       return;
     }
+    if (!otpCaptcha) {
+      setOtpMessage({ type: 'err', text: 'Complete the Google verification challenge first.' });
+      return;
+    }
     setOtpLoading(true);
     try {
       const res = await fetch(`${getApiBase()}/producer/collect/send-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: phone.trim() }),
+        body: JSON.stringify({ phone: phone.trim(), recaptchaToken: otpCaptcha }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json?.success) {
@@ -347,6 +358,8 @@ function CollectContentInner() {
     } catch {
       setOtpMessage({ type: 'err', text: 'Network error while sending OTP.' });
     } finally {
+      setOtpCaptcha(null);
+      setOtpCaptchaReset(v => v + 1);
       setOtpLoading(false);
     }
   };
@@ -404,6 +417,10 @@ function CollectContentInner() {
       return;
     }
 
+    if (!submitCaptcha) {
+      setFormError('Complete the Google verification challenge first.');
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await fetch(`${getApiBase()}/producer/submit`, {
@@ -411,6 +428,7 @@ function CollectContentInner() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           otpToken,
+          recaptchaToken: submitCaptcha,
           contentType,
           title: title.trim(),
           language,
@@ -440,6 +458,8 @@ function CollectContentInner() {
     } catch {
       setFormError('Network error while submitting content. Please try again.');
     } finally {
+      setSubmitCaptcha(null);
+      setSubmitCaptchaReset(v => v + 1);
       setSubmitting(false);
     }
   };
@@ -479,6 +499,10 @@ function CollectContentInner() {
       return;
     }
 
+    if (!kycCaptcha) {
+      setKycError('Complete the Google verification challenge first.');
+      return;
+    }
     setKycSubmitting(true);
     try {
       const res = await fetch(
@@ -487,6 +511,7 @@ function CollectContentInner() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            recaptchaToken: kycCaptcha,
             agreementAccepted: true,
             agreementSignedName: agreementSignedName.trim(),
             aadhaarNumber: aadhaarNumber.trim(),
@@ -511,6 +536,8 @@ function CollectContentInner() {
     } catch {
       setKycError('Network error while submitting Agreement & KYC.');
     } finally {
+      setKycCaptcha(null);
+      setKycCaptchaReset(v => v + 1);
       setKycSubmitting(false);
     }
   };
@@ -848,6 +875,8 @@ function CollectContentInner() {
                       </div>
                     </section>
 
+                    <RecaptchaBox onVerify={setKycCaptcha} resetSignal={kycCaptchaReset} />
+
                     {kycError && (
                       <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3.5 text-sm text-red-200 flex items-center gap-2">
                         <AlertCircle className="w-4 h-4 shrink-0" />
@@ -863,7 +892,7 @@ function CollectContentInner() {
 
                     <button
                       type="submit"
-                      disabled={kycSubmitting}
+                      disabled={kycSubmitting || !kycCaptcha}
                       className="w-full py-3.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-bold text-sm transition flex items-center justify-center gap-2 cursor-pointer"
                     >
                       {kycSubmitting ? (
@@ -962,7 +991,7 @@ function CollectContentInner() {
                   <button
                     type="button"
                     onClick={handleSendOtp}
-                    disabled={otpLoading || resendCooldown > 0}
+                    disabled={otpLoading || resendCooldown > 0 || !otpCaptcha}
                     className="px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-sm font-semibold transition flex items-center justify-center gap-2 cursor-pointer shrink-0"
                   >
                     {otpLoading && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -974,6 +1003,8 @@ function CollectContentInner() {
                   </button>
                 )}
               </div>
+
+              {!otpToken && <RecaptchaBox onVerify={setOtpCaptcha} resetSignal={otpCaptchaReset} />}
 
               {otpSent && !otpToken && (
                 <div className="flex flex-col sm:flex-row gap-3 pt-1">
@@ -1191,6 +1222,8 @@ function CollectContentInner() {
               </div>
             </section>
 
+            {otpToken && <RecaptchaBox onVerify={setSubmitCaptcha} resetSignal={submitCaptchaReset} />}
+
             {formError && (
               <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3.5 text-sm text-red-200 flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0" />
@@ -1201,7 +1234,7 @@ function CollectContentInner() {
             <div className="space-y-2">
               <button
                 type="submit"
-                disabled={submitting || !otpToken}
+                disabled={submitting || !otpToken || !submitCaptcha}
                 className="w-full py-3.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-sm transition flex items-center justify-center gap-2 cursor-pointer"
               >
                 {submitting ? (

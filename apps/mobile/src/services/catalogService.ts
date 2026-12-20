@@ -22,37 +22,26 @@ export interface HomeCatalogResult {
 }
 
 export class CatalogService {
-  public static async getHomeCatalog(lang?: string): Promise<HomeCatalogResult> {
-    const errors: string[] = [];
-    const queryParams: Record<string, any> = {};
-    if (lang) {
-      queryParams.language = lang;
-    }
-    const read = async (path: string, extraParams?: Record<string, any>): Promise<any[]> => {
-      try {
-        const result = await ApiClient.getApi(path, {
-          anonymous: true,
-          queryParams: { ...queryParams, ...(extraParams || {}) },
-        });
-        if (Array.isArray(result)) return result;
-        if (result && typeof result === 'object') {
-          for (const k of ['result','data','items','banners','sections','categories','genres','languages','contentTypes','content_types']) {
-            if (Array.isArray((result as any)[k])) return (result as any)[k];
-          }
-        }
-        throw new Error('Invalid catalog response');
-      } catch (error: any) {
-        errors.push(error.message || 'Failed to load catalog');
-        return [];
+  private static async readHomeRows(path: string, lang?: string, extraParams?: Record<string, any>): Promise<any[]> {
+    const result = await ApiClient.getApi(path, {
+      anonymous: true,
+      queryParams: {
+        ...(lang ? { language: lang } : {}),
+        ...(path !== 'contents' ? { compact: '1' } : {}),
+        ...extraParams,
+      },
+    });
+    if (Array.isArray(result)) return result;
+    if (result && typeof result === 'object') {
+      for (const key of ['result', 'data', 'content', 'items', 'banners', 'sections', 'categories', 'genres', 'languages', 'contentTypes', 'content_types']) {
+        if (Array.isArray(result[key])) return result[key];
       }
-    };
+    }
+    throw new Error('Invalid catalog response');
+  }
 
-    const [bannerRows, sectionRows, categoryRows, typeRows] = await Promise.all([
-      read('cms/banners', { platform: 'MOBILE' }),
-      read('cms/sections'),
-      read('categories'),
-      read('content-types'),
-    ]);
+  public static async getHomeBanners(lang?: string): Promise<HomeBanner[]> {
+    const bannerRows = await this.readHomeRows('cms/banners', lang, { platform: 'MOBILE' });
     const now = Date.now();
     const banners: HomeBanner[] = bannerRows
       .filter((row) => {
@@ -83,6 +72,19 @@ export class CatalogService {
       })
       .filter((banner) => Boolean(banner.id && getBackgroundUrl(banner)));
 
+    return banners;
+  }
+
+  public static async getHomeTypes(lang?: string): Promise<CatalogContentType[]> {
+    return this.parseContentTypes(await this.readHomeRows('content-types', lang));
+  }
+
+  public static async getHomeSections(lang?: string): Promise<Pick<HomeCatalogResult, 'sections' | 'latest' | 'errors'>> {
+    const errors: string[] = [];
+    const sectionRows = await this.readHomeRows('cms/sections', lang).catch((error) => {
+      errors.push(error.message || 'Failed to load CMS sections');
+      return [];
+    });
     const isContinueWatchingSection = (s: any) => {
       const title = String(s.title || s.name || '').toLowerCase();
       const type = String(s.sectionType || s.section_type || s.type || '').toUpperCase();
@@ -95,9 +97,10 @@ export class CatalogService {
     };
 
     const sections: HomeSection[] = sectionRows
-      .filter((s: any) => s && s.isActive !== false && s.is_active !== false && !isContinueWatchingSection(s))
+      .filter((s: any) => s && s.isActive !== false && s.is_active !== false)
       .map((section: any, index: number) => {
-        const rawItems = Array.isArray(section.items)
+        const resume = isContinueWatchingSection(section);
+        const rawItems = resume ? [] : Array.isArray(section.items)
           ? section.items
           : Array.isArray(section.data)
           ? section.data
@@ -105,26 +108,38 @@ export class CatalogService {
         const layout = String(section.layout ?? section.screenLayout ?? section.screen_layout ?? '').trim().toUpperCase();
         return {
           id: Number(section.id || index + 1),
+          slug: String(section.slug ?? ''),
+          portalScope: String(section.portalScope ?? section.portal_scope ?? '').toUpperCase(),
           videoType: Number(section.videoType || 1),
           title: String(section.title || section.name || '').trim(),
           landscape: ['HORIZONTAL', 'LANDSCAPE', 'BANNER'].includes(layout),
           square: layout === 'SQUARE',
-          sectionType: String(section.sectionType ?? section.section_type ?? section.type ?? '').trim().toUpperCase(),
+          sectionType: resume ? 'CONTINUE_WATCHING' : String(section.sectionType ?? section.section_type ?? section.type ?? '').trim().toUpperCase(),
           targetAudience: String(section.targetAudience ?? section.target_audience ?? '').trim().toUpperCase(),
           data: rawItems
             .map((item: any) => this.mapContentToCatalogItem(item))
             .filter((item: CatalogItem) => Boolean(item.id && item.name)),
         };
       })
-      .filter((section) => section.title && section.data.length > 0);
+      .filter((section) => section.title && (section.sectionType === 'CONTINUE_WATCHING' || section.data.length > 0));
 
-    const categories = categoryRows.map((category: any) => ({
-      id: Number(category.id),
-      typeId: Number(category.typeId || 0),
-      name: category.name || '',
-      image: AppConfig.normalizeMediaUrl(category.imageUrl || category.image),
-    }));
-    const types = this.parseContentTypes(typeRows);
+    if (!sections.some((section) => section.data.length > 0)) {
+      const latest = (await this.readHomeRows('contents', lang, { size: 100, order_by: 'latest' }))
+        .map((item) => this.mapContentToCatalogItem(item))
+        .filter((item) => item.id && item.name && item.name !== 'Untitled');
+      if (latest.length > 0) {
+        sections.push({
+          id: -1,
+          videoType: 1,
+          title: 'Latest Releases',
+          landscape: false,
+          square: false,
+          sectionType: 'LATEST',
+          targetAudience: '',
+          data: latest,
+        });
+      }
+    }
 
     // Latest content: prefer sections with "recent" or "new" in title,
     // fallback to first section with data, then try "latest" or "trending"
@@ -141,14 +156,28 @@ export class CatalogService {
       return [];
     })();
 
-    return {
-      banners,
-      sections,
-      categories,
-      errors,
-      latest: latestItems,
-      types,
-    };
+    return { sections, latest: latestItems, errors };
+  }
+
+  public static async getHomeCatalog(lang?: string): Promise<HomeCatalogResult> {
+    const errors: string[] = [];
+    const optional = <T>(request: Promise<T[]>): Promise<T[]> => request.catch((error) => {
+      errors.push(error.message || 'Failed to load catalog');
+      return [];
+    });
+    const [core, banners, categoryRows, types] = await Promise.all([
+      this.getHomeSections(lang),
+      optional(this.getHomeBanners(lang)),
+      optional(this.readHomeRows('categories', lang)),
+      optional(this.getHomeTypes(lang)),
+    ]);
+    const categories = categoryRows.map((category: any) => ({
+      id: Number(category.id),
+      typeId: Number(category.typeId || 0),
+      name: category.name || '',
+      image: AppConfig.normalizeMediaUrl(category.imageUrl || category.image),
+    }));
+    return { ...core, banners, categories, types, errors: [...core.errors, ...errors] };
   }
 
   public static async getTypeList(): Promise<CatalogContentType[]> {
@@ -311,31 +340,33 @@ export class CatalogService {
     return [];
   }
 
-  public static async getContentByLanguage(language: string | number): Promise<CatalogItem[]> {
+  public static async getContentByLanguage(language: string | number, strict = false): Promise<CatalogItem[]> {
     const raw = String(language ?? '').toLowerCase().trim();
     if (raw === 'all' || raw === 'all_indian' || raw === 'non-kannada' || raw === 'except-kannada') {
-      return this.getContentNonKannada();
+      return this.getContentNonKannada(strict);
     }
     try {
-      const modernRes = await ApiClient.getApi(`content/by-language/${encodeURIComponent(String(language))}`);
+      const modernRes = await ApiClient.getApi(`content/by-language/${encodeURIComponent(String(language))}`, { anonymous: true, queryParams: { compact: '1' } });
       return this.unwrapContentList(modernRes).map((item: any) => this.mapContentToCatalogItem(item));
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       return [];
     }
   }
 
-  public static async getContentNonKannada(): Promise<CatalogItem[]> {
+  public static async getContentNonKannada(strict = false): Promise<CatalogItem[]> {
     try {
-      const res = await ApiClient.getApi('content/non-kannada');
+      const res = await ApiClient.getApi('content/non-kannada', { anonymous: true, queryParams: { compact: '1' } });
       return this.unwrapContentList(res).map((item: any) => this.mapContentToCatalogItem(item));
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       return [];
     }
   }
 
   public static async getLanguages(): Promise<CatalogLanguage[]> {
     try {
-      const result = await ApiClient.getApi('languages', { anonymous: true });
+      const result = await ApiClient.getApi('languages', { anonymous: true, queryParams: { compact: '1' } });
       const rows: any[] = Array.isArray(result?.languages) ? result.languages : this.unwrapContentList(result);
       return rows.filter((row) => row?.name || row?.code).map((row) => ({
         id: Number(row.id) || 0,

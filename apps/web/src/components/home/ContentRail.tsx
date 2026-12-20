@@ -17,20 +17,21 @@ interface Props {
   items: ContentItem[];
   seeAllHref?: string;
   landscape?: boolean;
+  square?: boolean;
   tabs?: TabOption[];
   activeTab?: string;
   onTabChange?: (value: string) => void;
   resume?: boolean;
 }
 
-export default function ContentRail({ items, resume, ...props }: Props) {
+export default function ContentRail({ items, resume, square, ...props }: Props) {
   return (
     <RailLayout
       {...props}
-      cardWidth={resume ? 300 : 196}
+      cardWidth={resume || props.landscape ? 300 : 196}
       cards={items.map((item, index) => (
         <div className="snap-start" key={item.id ?? `item-${index}`}>
-          {resume ? <LandscapeCard item={item} variant="resume" /> : <ContentCard item={item} />}
+          {resume || props.landscape ? <LandscapeCard item={item} variant={resume ? "resume" : "default"} /> : <ContentCard item={item} square={square} />}
         </div>
       ))}
     />

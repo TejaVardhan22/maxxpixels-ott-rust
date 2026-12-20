@@ -112,3 +112,48 @@ func TestAdminSectionTypeWrites(t *testing.T) {
 		})
 	}
 }
+
+func TestAdminSectionPortalScopeWrites(t *testing.T) {
+	for _, tc := range []struct {
+		scope, prefix string
+		status        int
+	}{
+		{"KANNADA", "cms-kannada-", 201},
+		{"ALL_INDIAN", "cms-all-indian-", 201},
+		{"SHARED", "cms-shared-", 201},
+		{"UNKNOWN", "", 400},
+	} {
+		repo := &sectionWriteRepo{}
+		c := NewCatalogController(service.NewCatalogDomainService(repo, nil, nil))
+		w := httptest.NewRecorder()
+		c.AdminSections(w, httptest.NewRequest("POST", "/api/v1/admin/cms/sections", strings.NewReader(`{"title":"Trending","portalScope":"`+tc.scope+`"}`)))
+		if w.Code != tc.status {
+			t.Fatalf("%s: %d %s", tc.scope, w.Code, w.Body)
+		}
+		if tc.status == 201 && !strings.HasPrefix(repo.body["slug"].(string), tc.prefix) {
+			t.Fatalf("wrong slug: %v", repo.body)
+		}
+	}
+}
+
+func (r *sectionWriteRepo) ListPublicSectionsWithItems(_ context.Context) ([]map[string]interface{}, error) {
+	return []map[string]interface{}{
+		{"id": 1, "title": "Kannada picks", "portalScope": "KANNADA"},
+		{"id": 2, "title": "Indian picks", "portalScope": "ALL_INDIAN"},
+		{"id": 3, "title": "Shared picks", "portalScope": "SHARED"},
+	}, nil
+}
+
+func TestPublicSectionsPortalFiltering(t *testing.T) {
+	for _, tc := range []struct{ language, want, excluded string }{
+		{"kannada", "Kannada picks", "Indian picks"},
+		{"all-indian", "Indian picks", "Kannada picks"},
+	} {
+		c := NewCatalogController(service.NewCatalogDomainService(&sectionWriteRepo{}, nil, nil))
+		w := httptest.NewRecorder()
+		c.PublicSections(w, httptest.NewRequest("GET", "/api/v1/cms/sections?compact=1&language="+tc.language, nil))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), tc.want) || strings.Contains(w.Body.String(), tc.excluded) || !strings.Contains(w.Body.String(), "Shared picks") {
+			t.Fatalf("%s: %d %s", tc.language, w.Code, w.Body)
+		}
+	}
+}

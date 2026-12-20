@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import { useAuth } from '../context/AuthContext';
 import { useAppDispatch, useAppSelector } from '../store';
 import {
@@ -20,6 +21,7 @@ import {
   selectCatalogError,
   selectCatalogLoading,
   selectCatalogRefreshing,
+  selectContinueWatchingSection,
   selectFilteredAllItems,
   selectFilteredContinueWatching,
   selectFilteredSections,
@@ -66,6 +68,7 @@ import {
 } from '../store/selectors/catalogSelectors';
 import { CatalogItem, HomeTypeId } from '../types';
 import { MAIN_TYPE_IDS, PortalPill } from '../constants/catalogConstants';
+import { resolveCatalogLanguage } from '../utils/contentUtils';
 
 export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initialLang?: string) {
   const dispatch = useAppDispatch();
@@ -84,6 +87,7 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
   const filteredSections = useAppSelector((state) => selectFilteredSections(state, isSubscriber));
   const filteredAllItems = useAppSelector(selectFilteredAllItems);
   const filteredContinueWatching = useAppSelector(selectFilteredContinueWatching);
+  const continueWatchingSection = useAppSelector(selectContinueWatchingSection);
   const availableMainTypes = useAppSelector(selectAvailableMainTypes);
   const indianLanguagePills = useAppSelector(selectIndianLanguagePills);
   const portalPills = useAppSelector(selectPortalPills);
@@ -128,17 +132,19 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
   const malayalamPodcasts = useAppSelector(selectMalayalamPodcasts);
 
   const loading = useAppSelector(selectCatalogLoading);
+  const typesReady = useAppSelector((state) => state.catalog.homeTypesReady);
   const refreshing = useAppSelector(selectCatalogRefreshing);
   const loadingLanguage = useAppSelector(selectLoadingLanguage);
   const error = useAppSelector(selectCatalogError);
   const watchlistMap = useAppSelector(selectWatchlistMap);
 
-  // Initial & Portal Data Fetch
-  useEffect(() => {
+  // Revalidate when returning to Home; the thunks skip fresh and in-flight requests.
+  useFocusEffect(useCallback(() => {
     dispatch(fetchHomeCatalog({}));
+    dispatch(fetchLanguageContentThunk(portalMode));
     dispatch(fetchWatchlist());
     dispatch(fetchContinueWatching());
-  }, [dispatch, portalMode]);
+  }, [dispatch, portalMode]));
 
   useEffect(() => {
     dispatch(setSelectedTypeIdAction(initialTypeId));
@@ -163,23 +169,16 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
     }
   }, [initialLang, dispatch]);
 
-  // Initial fetch for Kannada or All-Indian
-  useEffect(() => {
-    if (portalMode === 'kannada') {
-      dispatch(fetchLanguageContentThunk('kannada'));
-    }
-  }, [portalMode, dispatch]);
-
   // Recover when the server removes a content type the viewer had selected.
   useEffect(() => {
     if (
-      !loading &&
+      !loading && typesReady &&
       selectedTypeId !== MAIN_TYPE_IDS.ALL &&
       !homeContentTypes.some((t) => t.id === selectedTypeId)
     ) {
       dispatch(setSelectedTypeIdAction(MAIN_TYPE_IDS.ALL));
     }
-  }, [homeContentTypes, loading, selectedTypeId, dispatch]);
+  }, [homeContentTypes, loading, typesReady, selectedTypeId, dispatch]);
 
   // Actions
   const setSelectedTypeId = useCallback(
@@ -198,10 +197,11 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
 
   useEffect(() => {
     if (portalMode !== 'all_indian' || selectedIndianLanguage === 'all' || languages.length === 0) return;
-    const active = indianLanguagePills.find((item) => item.langKey === selectedIndianLanguage || item.label.toLowerCase() === selectedIndianLanguage);
+    const selectedKey = resolveCatalogLanguage(selectedIndianLanguage, languages);
+    const active = indianLanguagePills.find((item) => item.langKey && resolveCatalogLanguage(item.langKey, languages) === selectedKey);
     const key = active?.langKey ?? 'all';
     if (key !== selectedIndianLanguage) dispatch(setSelectedIndianLanguageAction(key));
-  }, [dispatch, indianLanguagePills, languages.length, portalMode, selectedIndianLanguage]);
+  }, [dispatch, indianLanguagePills, languages, portalMode, selectedIndianLanguage]);
 
   const handlePillSelect = useCallback(
     (pill: PortalPill) => {
@@ -221,8 +221,9 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
     dispatch(fetchContinueWatching());
     if (portalMode === 'kannada') {
       dispatch(fetchLanguageContentThunk({ language: 'kannada', force: true }));
-    } else if (selectedIndianLanguage !== 'all') {
-      dispatch(fetchLanguageContentThunk({ language: selectedIndianLanguage, force: true }));
+    } else {
+      dispatch(fetchLanguageContentThunk({ language: 'all_indian', force: true }));
+      if (selectedIndianLanguage !== 'all') dispatch(fetchLanguageContentThunk({ language: selectedIndianLanguage, force: true }));
     }
   }, [portalMode, selectedIndianLanguage, dispatch]);
 
@@ -243,6 +244,7 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
     selectedTypeId !== MAIN_TYPE_IDS.ALL ? `type_${selectedTypeId}` : 'all';
 
   return {
+    continueWatchingSection,
     portalMode,
     setPortalMode,
     selectedTypeId,

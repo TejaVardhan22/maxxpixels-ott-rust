@@ -173,3 +173,21 @@ export async function registerCurrentDevice(authToken?: string, fcmToken?: strin
     console.warn('[DeviceService] Device registration error (non-fatal):', err);
   }
 }
+
+export interface ActiveDevice {
+  deviceId: string;
+  deviceName?: string;
+  deviceModel?: string;
+  platform?: string;
+  lastActiveAt?: string;
+}
+
+export async function listActiveDevices(): Promise<ActiveDevice[]> {
+  const devices = await ApiClient.getApi('devices');
+  if (!Array.isArray(devices)) throw new Error('Could not load signed-in devices.');
+  return devices.filter(device => device?.isActive === true && typeof device.deviceId === 'string' && device.deviceId.trim());
+}
+
+export async function revokeDevice(deviceId: string): Promise<void> {
+  await ApiClient.deleteApi(`devices/${encodeURIComponent(deviceId)}`);
+}

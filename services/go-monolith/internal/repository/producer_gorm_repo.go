@@ -200,6 +200,12 @@ func (r *producerGormRepo) ListContentSubmissions(ctx context.Context, status st
 	return rows, nil
 }
 
+func (r *producerGormRepo) CountPendingSubmissions(ctx context.Context) (int64, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Table("producer_submissions").Where("UPPER(COALESCE(status,'')) IN ?", []string{"SUBMITTED", "KYC_SUBMITTED"}).Count(&count).Error
+	return count, err
+}
+
 func (r *producerGormRepo) ReviewContentSubmission(ctx context.Context, id int64, approve bool, reason string, now time.Time) error {
 	status := "APPROVED"
 	if !approve {

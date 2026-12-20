@@ -43,6 +43,19 @@ func TestBuildLaunchURLAndHMAC(t *testing.T) {
 		t.Fatalf("expected game=ludo, got %v", res["game"])
 	}
 
+	if res["userId"] != player.UserID {
+		t.Fatalf("expected the internal account ID in the launch response, got %v", res["userId"])
+	}
+	signed, err := url.Parse(launchURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := signed.Query()
+	payload := strings.Join([]string{cfg.PFFTenant, uid, "Alice Wonder", query.Get("exp"), query.Get("nonce")}, ":")
+	if query.Get("user") != uid || query.Get("sig") != ComputeHMACSHA256(cfg.PFFSecret, payload) {
+		t.Fatal("PlayforFun launch must be signed with the gamer UID")
+	}
+
 	newRelease, err := svc.BuildLaunchURL(player, " Space-Race_2 ")
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +73,11 @@ func TestBuildLaunchURLAndHMAC(t *testing.T) {
 			t.Fatalf("expected /arena fallback for %q", slug)
 		}
 	}
+	player.GamerUID = nil
+	if result, err := svc.BuildLaunchURL(player, "ludo"); err == nil || result != nil {
+		t.Fatal("an internal account ID cannot substitute for a missing gamer UID")
+	}
+
 }
 
 func TestExtractParticipants(t *testing.T) {

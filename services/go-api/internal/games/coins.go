@@ -209,19 +209,8 @@ func (s *Service) Packs() map[string]any {
 }
 
 func (s *Service) resolvePlayerRow(ctx context.Context, player *Player) (map[string]any, error) {
-	gamerUID := ""
-	if player.GamerUID != nil {
-		gamerUID = *player.GamerUID
-	}
-	const q = `
-		SELECT row_to_json(p) AS row FROM players p
-		WHERE p.user_id = ?
-		   OR (? <> '' AND p.gamer_uid = ?)
-		   OR p.external_id = ?
-		ORDER BY (p.user_id = ?) DESC, p.last_synced_at DESC NULLS LAST
-		LIMIT 1
-	`
-	row, err := queryRowJSON(ctx, s.DB, q, player.UserID, gamerUID, gamerUID, player.ExternalID, player.UserID)
+	const q = `SELECT row_to_json(p) AS row FROM players p WHERE p.user_id = ?`
+	row, err := queryRowJSON(ctx, s.DB, q, player.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -605,6 +594,7 @@ func (s *Service) retryPendingPFFGrants(ctx context.Context, client *http.Client
 			  AND r.source IN ('RAZORPAY', 'SUBSCRIPTION')
 			  AND r.reference <> '' AND r.coins > 0
 			  AND NULLIF(BTRIM(p.gamer_uid), '') IS NOT NULL
+			  AND COALESCE(NULLIF(BTRIM(r.payload->>'pffGrantUserId'), ''), BTRIM(p.gamer_uid)) = BTRIM(p.gamer_uid)
 			  AND COALESCE((r.payload->>'pffRetryCount')::int, 0) < 5
 			  AND COALESCE(NULLIF(r.payload->>'pffLastRetryAt', '')::timestamptz, '-infinity') < now() - interval '5 minutes'
 			ORDER BY r.id
@@ -648,7 +638,7 @@ func (s *Service) retryPendingPFFGrants(ctx context.Context, client *http.Client
 		}
 		attempt, _ := probeInt64(row, "attempt")
 		retry := attempt > 1 || probeStr(row, "previous_error") != ""
-		slog.Info("PFF coin grant attempt", "ref", ref, "attempt", attempt, "retry", retry, "url", PlayForFunBaseURL+pffGrantPath)
+		slog.Info("PFF coin grant attempt", "ref", ref, "attempt", attempt, "retry", retry, "amount", grant.Amount, "reason", grant.Reason, "url", PlayForFunBaseURL+pffGrantPath)
 		result, err := s.grantPFFCoins(ctx, client, grant, ref)
 		s.recordPFFGrantOutcome(ctx, ref, result, err, retry)
 	}
@@ -724,6 +714,7 @@ func (s *Service) settleOrder(ctx context.Context, orderRow map[string]any, paym
 		}
 		grantPayload := map[string]any{
 			"pffGrantUserId": gamerID,
+			"pffGrantReason": "recharge",
 		}
 		for k, v := range orderRow {
 			grantPayload[k] = v
@@ -803,12 +794,9 @@ func (s *Service) GrantSubscription(ctx context.Context, bearer string, req Subs
 	if err != nil {
 		return nil, err
 	}
-	prow, err := findPlayerAny(ctx, s.DB, player.UserID)
+	prow, err := s.resolvePlayerRow(ctx, player)
 	if err != nil {
 		return nil, err
-	}
-	if prow == nil {
-		return nil, errInternal("Player row missing after resolution")
 	}
 	playerID := playerIDFrom(prow)
 	if playerID == "" {

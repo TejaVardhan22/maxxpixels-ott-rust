@@ -28,6 +28,7 @@ interface Props {
   item: ContentItem;
   bookmarkAction?: 'add' | 'remove' | 'toggle';
   fluid?: boolean;
+  square?: boolean;
 }
 
 function extractNumericId(...candidates: unknown[]): number {
@@ -52,7 +53,7 @@ function firstText(value: unknown): string {
   return '';
 }
 
-export default function ContentCard({ item, bookmarkAction = 'toggle', fluid = false }: Props) {
+export default function ContentCard({ item, bookmarkAction = 'toggle', fluid = false, square = false }: Props) {
   const router = useRouter();
   const { user, session } = useStoredUser();
   const bookmarkMut = useToggleBookmark();
@@ -403,7 +404,7 @@ export default function ContentCard({ item, bookmarkAction = 'toggle', fluid = f
           aria-label={`View ${item.name ?? 'title'}`}
           className="block rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6D2E]"
         >
-          <div className="relative aspect-[2/3] overflow-hidden rounded-lg bg-[#141414]">
+          <div className={`relative ${square ? "aspect-square" : "aspect-[2/3]"} overflow-hidden rounded-lg bg-[#141414]`}>
             {imgSrc ? (
               <Image
                 src={imgSrc}

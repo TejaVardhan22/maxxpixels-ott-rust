@@ -919,15 +919,24 @@ func (r *adminOpsGormRepo) RevokeDeviceByID(ctx context.Context, id int64) error
 func (r *adminOpsGormRepo) ListUserNotifications(ctx context.Context, userID int64) ([]map[string]interface{}, int64, error) {
 	rows := make([]map[string]interface{}, 0)
 	err := r.db.WithContext(ctx).Table("user_notifications u").
-		Select("u.*, n.title, n.body, n.message, n.type, n.action_url, n.created_at AS created_at").
+		Select(`u.*, n.title,
+			COALESCE(to_jsonb(n)->>'body', to_jsonb(n)->>'message') AS body,
+			COALESCE(to_jsonb(n)->>'message', to_jsonb(n)->>'body') AS message,
+			to_jsonb(n)->>'type' AS type, n.action_url, n.created_at AS created_at`).
 		Joins("LEFT JOIN notifications n ON n.id=u.notification_id").Where("u.user_id = ?", userID).
 		Order("u.id DESC").Limit(100).Find(&rows).Error
+	if err != nil {
+		return nil, 0, err
+	}
 	var unread int64
-	r.db.WithContext(ctx).Table("user_notifications").Where("user_id = ? AND COALESCE(is_read,false) = false", userID).Count(&unread)
+	if err := r.db.WithContext(ctx).Table("user_notifications").
+		Where("user_id = ? AND COALESCE(is_read,false) = false", userID).Count(&unread).Error; err != nil {
+		return nil, 0, err
+	}
 	for i := range rows {
 		rows[i] = NormalizeRow(rows[i])
 	}
-	return rows, unread, err
+	return rows, unread, nil
 }
 
 func (r *adminOpsGormRepo) MarkUserNotificationRead(ctx context.Context, userID, notifID int64) error {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -10,11 +10,11 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { ArrowLeft, CheckCircle2, Crown, RefreshCw, ShieldCheck, Tag, X } from 'lucide-react-native';
 import { AppTheme } from '../../core/theme';
 import { PaymentService } from '../../services/paymentService';
-import { SubscriptionPlan, formatBillingCycle } from '../../types';
+import { SubscriptionPlan, User, formatBillingCycle } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { AuthService } from '../../services/authService';
 import { Toast } from '../../components/Toast';
@@ -53,7 +53,7 @@ export const SubscriptionScreen: React.FC = () => {
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [currentPlanId, setCurrentPlanId] = useState<string | null>(null);
+  const [activePlan, setActivePlan] = useState<{ userId: User['id']; id: string; name: string; expiresAt: string } | null>(null);
   const [purchasingPlanId, setPurchasingPlanId] = useState<string | null>(null);
   const [couponCode, setCouponCode] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState('');
@@ -75,7 +75,12 @@ export const SubscriptionScreen: React.FC = () => {
         ]);
         if (requestId !== planRequestId.current) return;
         const active = Number(subscription?.is_buy) === 1;
-        setCurrentPlanId(active ? String(subscription.package_id) : null);
+        setActivePlan(active ? {
+          userId: user.id,
+          id: String(subscription.package_id),
+          name: subscription.package_name,
+          expiresAt: subscription.expire_date,
+        } : null);
         if (active) {
           void setSubscribedPlan(
             subscription.package_name || (subscription as any).plan_name || 'VIP',
@@ -93,7 +98,7 @@ export const SubscriptionScreen: React.FC = () => {
         const fetched = await PaymentService.getPlans();
         if (requestId !== planRequestId.current) return;
         setPlans(fetched);
-        setCurrentPlanId(null);
+        setActivePlan(null);
       }
     } catch (e) {
       if (requestId !== planRequestId.current) return;
@@ -105,10 +110,10 @@ export const SubscriptionScreen: React.FC = () => {
     }
   }, [isLoggedIn, setSubscribedPlan, user?.id]);
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     void fetchPackages();
     return () => { planRequestId.current++; };
-  }, [fetchPackages]);
+  }, [fetchPackages]));
 
   const handleApplyCoupon = async () => {
     const code = couponCode.trim().toUpperCase();
@@ -322,6 +327,9 @@ export const SubscriptionScreen: React.FC = () => {
     }
   }, [appliedCoupon, isLoggedIn, navigation, purchasingPlanId, setSubscribedPlan, user]);
 
+  const currentPlan = isLoggedIn && activePlan?.userId === user?.id ? activePlan : null;
+  const currentPlanId = currentPlan?.id;
+  const planExpiry = currentPlan?.expiresAt ? new Date(currentPlan.expiresAt) : null;
   const renderPlan = useCallback(({ item }: { item: SubscriptionPlan }) => (
     <PlanCard
       plan={item}
@@ -338,7 +346,7 @@ export const SubscriptionScreen: React.FC = () => {
       <View style={styles.header}>
         <TouchableOpacity
           activeOpacity={0.7}
-          onPress={() => navigation.goBack()}
+          onPress={() => navigation.canGoBack() ? navigation.goBack() : navigation.replace('Main')}
           style={styles.backBtn}
         >
           <ArrowLeft size={22} color="#FFFFFF" />
@@ -363,6 +371,14 @@ export const SubscriptionScreen: React.FC = () => {
             <Text style={styles.heroSub}>
               Upgrade your plan to enjoy movies and shows in high definition without limits.
             </Text>
+            {currentPlan && (
+              <View style={styles.couponCard}>
+                <Text style={styles.couponTitle}>Active plan · {currentPlan.name}</Text>
+                {planExpiry && Number.isFinite(planExpiry.getTime()) && (
+                  <Text style={styles.couponMessage}>Valid until {planExpiry.toLocaleDateString('en-IN')}</Text>
+                )}
+              </View>
+            )}
 
             <View style={styles.couponCard}>
               <View style={styles.couponTitleRow}>
@@ -404,7 +420,22 @@ export const SubscriptionScreen: React.FC = () => {
         ListEmptyComponent={loading ? (
           <View style={styles.centerLoading}><ActivityIndicator size="large" color={AppTheme.primary} /></View>
         ) : !loadError ? (
-          <Text style={styles.emptyPlans}>Subscription plans are currently unavailable.</Text>
+          <View>
+            <Text style={styles.emptyPlans}>
+              {currentPlan
+                ? 'No other plans are available for this account right now.'
+                : isLoggedIn
+                ? 'No eligible subscription plans are available for this account. You can browse movies and your existing purchases; subscription-only playback requires an active plan.'
+                : 'No subscription plans are available right now.'}
+            </Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              onPress={() => navigation.navigate('Main')}
+              style={{ alignSelf: 'center', backgroundColor: AppTheme.primary, borderRadius: 10, paddingHorizontal: 24, paddingVertical: 12, marginBottom: 20 }}
+            >
+              <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>Browse movies</Text>
+            </TouchableOpacity>
+          </View>
         ) : undefined}
         ListFooterComponent={
           <View style={styles.securityRow}>

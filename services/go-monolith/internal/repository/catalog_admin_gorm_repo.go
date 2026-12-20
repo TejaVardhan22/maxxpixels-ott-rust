@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"gorm.io/gorm/clause"
 	"strconv"
 	"strings"
 	"time"
@@ -97,11 +98,57 @@ func (r *catalogAdminGormRepo) ListPublicSectionsWithItems(ctx context.Context) 
 	}
 	for i, section := range secs {
 		items := itemsBySection[ids[i]]
-		section = NormalizeRow(section)
+		section = normalizeSectionRow(section)
+		scope, _ := section["portalScope"].(string)
+		if scope != PortalShared {
+			filtered := make([]map[string]interface{}, 0, len(items))
+			for _, item := range items {
+				code, _ := item["original_language_code"].(string)
+				if PortalMatchesLanguage(scope, code) {
+					filtered = append(filtered, item)
+				}
+			}
+			items = filtered
+		}
 		section["items"], section["data"] = items, items
 		secs[i] = section
 	}
 	return secs, nil
+}
+
+func (r *catalogAdminGormRepo) ListPublicSectionItems(ctx context.Context, sectionID int64, language string) ([]map[string]interface{}, error) {
+	var section map[string]interface{}
+	if err := r.db.WithContext(ctx).Table("sections").Where("id = ? AND COALESCE(is_active,true)=true", sectionID).Take(&section).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return []map[string]interface{}{}, nil
+		}
+		return nil, err
+	}
+	section = normalizeSectionRow(section)
+	scope, _ := section["portalScope"].(string)
+	rows := make([]map[string]interface{}, 0)
+	q := r.db.WithContext(ctx).Table("contents").Select("contents.*").
+		Joins("JOIN section_items si ON si.content_id = contents.id").
+		Where("si.section_id = ? AND UPPER(contents.status) = 'PUBLISHED'", sectionID)
+	if scope == PortalKannada {
+		where, args := LanguageWhere("kannada")
+		q = q.Where(where, args...)
+	}
+	if scope == PortalAllIndian {
+		where, args := LanguageWhere("non-kannada")
+		q = q.Where(where, args...)
+	}
+	if language != "" {
+		where, args := LanguageWhere(language)
+		q = q.Where(where, args...)
+	}
+	if err := q.Order("si.display_order ASC, si.id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i] = publicContentRow(rows[i])
+	}
+	return rows, nil
 }
 
 func (r *catalogAdminGormRepo) ListPublishedByLanguage(ctx context.Context, where string, args []interface{}) ([]map[string]interface{}, error) {
@@ -308,7 +355,7 @@ func (r *catalogAdminGormRepo) ListPublicCategoryContent(ctx context.Context, ca
 
 func (r *catalogAdminGormRepo) ListMovies(ctx context.Context, filter repositories.MovieListFilter, size, offset int, publishedOnly bool) ([]map[string]interface{}, int64, error) {
 	q := r.db.WithContext(ctx).Table("contents")
-	if publishedOnly {
+	if publishedOnly || strings.EqualFold(filter.Status, "PUBLISHED") {
 		q = q.Where("UPPER(status) = 'PUBLISHED'")
 	}
 	if filter.Type != "" && filter.Type != "ALL" {
@@ -321,9 +368,8 @@ func (r *catalogAdminGormRepo) ListMovies(ctx context.Context, filter repositori
 		) = ?`, filter.ContentType)
 	}
 	if filter.Language != "" {
-		// Older catalog entries may store a language name in the code column.
-		languageNames := r.db.Table("languages").Select("LOWER(TRIM(name))").Where("LOWER(TRIM(code)) = ?", filter.Language)
-		q = q.Where("LOWER(TRIM(original_language_code)) = ? OR LOWER(TRIM(original_language_code)) IN (?)", filter.Language, languageNames)
+		where, args := LanguageWhere(filter.Language)
+		q = q.Where(where, args...)
 	}
 	if filter.Title != "" {
 		q = q.Where("STRPOS(LOWER(title), LOWER(?)) > 0", filter.Title)
@@ -1087,6 +1133,9 @@ func (r *catalogAdminGormRepo) CreateTableRow(ctx context.Context, table string,
 
 func normalizeSectionRow(row map[string]interface{}) map[string]interface{} {
 	normalized := NormalizeRow(row)
+	slug, _ := normalized["slug"].(string)
+	normalized["portalScope"] = SectionPortal(slug)
+	normalized["portal_scope"] = normalized["portalScope"]
 	if value, _ := normalized["sectionType"].(string); strings.TrimSpace(value) == "" {
 		if legacyType, _ := normalized["type"].(string); strings.TrimSpace(legacyType) != "" {
 			normalized["sectionType"] = legacyType
@@ -1111,6 +1160,36 @@ func (r *catalogAdminGormRepo) UpdateTableRow(ctx context.Context, table string,
 			}
 		}
 	}
+	// Serialize portal changes with title attachments to avoid a cross-portal
+	// title being inserted between validation and the scope update.
+	if table == "sections" {
+		if slug, ok := clean["slug"].(string); ok {
+			return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				var section map[string]interface{}
+				if err := tx.Table("sections").Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Take(&section).Error; err != nil {
+					return err
+				}
+				scope := SectionPortal(slug)
+				if scope != PortalShared {
+					var incompatible int64
+					q := tx.Table("section_items si").Joins("JOIN contents c ON c.id = si.content_id").Where("si.section_id = ?", id)
+					const code = "LOWER(TRIM(COALESCE(c.original_language_code,'')))"
+					if scope == PortalKannada {
+						q = q.Where(code+" NOT IN ?", []string{"kn", "kan", "kannada"})
+					} else {
+						q = q.Where(code+" IN ?", []string{"", "kn", "kan", "kannada"})
+					}
+					if err := q.Count(&incompatible).Error; err != nil {
+						return err
+					}
+					if incompatible > 0 {
+						return ErrSectionLanguage
+					}
+				}
+				return tx.Table("sections").Where("id = ?", id).Updates(clean).Error
+			})
+		}
+	}
 	if len(clean) == 0 {
 		return nil
 	}
@@ -1119,6 +1198,33 @@ func (r *catalogAdminGormRepo) UpdateTableRow(ctx context.Context, table string,
 		return gorm.ErrRecordNotFound
 	}
 	return result.Error
+}
+
+func (r *catalogAdminGormRepo) ReorderSections(ctx context.Context, ids []int64) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var rows []map[string]interface{}
+		if err := tx.Table("sections").Select("id, slug").Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids).Order("id ASC").Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) != len(ids) {
+			return gorm.ErrRecordNotFound
+		}
+		scope := ""
+		for _, row := range rows {
+			slug, _ := row["slug"].(string)
+			current := SectionPortal(slug)
+			if scope != "" && scope != current {
+				return ErrSectionLanguage
+			}
+			scope = current
+		}
+		for i, id := range ids {
+			if err := tx.Table("sections").Where("id = ?", id).Update("display_order", i+1).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (r *catalogAdminGormRepo) DeleteTableRow(ctx context.Context, table string, id int64) error {
@@ -1142,9 +1248,19 @@ func (r *catalogAdminGormRepo) DeleteTableRow(ctx context.Context, table string,
 	return r.db.WithContext(ctx).Table(table).Where("id = ?", id).Delete(nil).Error
 }
 
+var (
+	ErrSectionLanguage    = errors.New("title does not match rail portal")
+	ErrSectionUnpublished = errors.New("title is not published")
+	ErrSectionDuplicate   = errors.New("title already attached")
+	ErrSectionResume      = errors.New("continue watching is automatic")
+)
+
 func (r *catalogAdminGormRepo) ListSectionItems(ctx context.Context, sectionID int64) ([]map[string]interface{}, error) {
 	rows := make([]map[string]interface{}, 0)
-	err := r.db.WithContext(ctx).Table("section_items").Where("section_id = ?", sectionID).Order("display_order ASC, id ASC").Find(&rows).Error
+	err := r.db.WithContext(ctx).Table("section_items si").
+		Select("si.*, c.title, c.original_language_code, c.status").
+		Joins("LEFT JOIN contents c ON c.id = si.content_id").
+		Where("si.section_id = ?", sectionID).Order("si.display_order ASC, si.id ASC").Find(&rows).Error
 	for i := range rows {
 		rows[i] = NormalizeRow(rows[i])
 	}
@@ -1152,20 +1268,60 @@ func (r *catalogAdminGormRepo) ListSectionItems(ctx context.Context, sectionID i
 }
 
 func (r *catalogAdminGormRepo) AddSectionItem(ctx context.Context, sectionID int64, body map[string]interface{}) (map[string]interface{}, error) {
-	body["section_id"] = sectionID
-	if !r.schema.TableColumns("section_items")["created_at"] {
-		delete(body, "created_at")
-	} else if _, ok := body["created_at"]; !ok {
-		body["created_at"] = time.Now().UTC()
-	}
-	if err := r.db.WithContext(ctx).Table("section_items").Create(&body).Error; err != nil {
-		return nil, err
-	}
-	return NormalizeRow(body), nil
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var section map[string]interface{}
+		if err := tx.Table("sections").Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", sectionID).Take(&section).Error; err != nil {
+			return err
+		}
+		section = normalizeSectionRow(section)
+		if section["sectionType"] == "CONTINUE_WATCHING" {
+			return ErrSectionResume
+		}
+		contentID := ToInt64(body["content_id"])
+		var content map[string]interface{}
+		if err := tx.Table("contents").Select("id, status, original_language_code").Where("id = ?", contentID).Take(&content).Error; err != nil {
+			return err
+		}
+		status, _ := content["status"].(string)
+		if !strings.EqualFold(status, "PUBLISHED") {
+			return ErrSectionUnpublished
+		}
+		scope, _ := section["portalScope"].(string)
+		code, _ := content["original_language_code"].(string)
+		if !PortalMatchesLanguage(scope, code) {
+			return ErrSectionLanguage
+		}
+		var count int64
+		if err := tx.Table("section_items").Where("section_id = ? AND content_id = ?", sectionID, contentID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return ErrSectionDuplicate
+		}
+		body["section_id"], body["content_id"] = sectionID, contentID
+		if _, exists := body["display_order"]; !exists {
+			var order int64
+			if err := tx.Table("section_items").Where("section_id = ?", sectionID).Select("COALESCE(MAX(display_order), 0) + 1").Scan(&order).Error; err != nil {
+				return err
+			}
+			body["display_order"] = order
+		}
+		if !r.schema.TableColumns("section_items")["created_at"] {
+			delete(body, "created_at")
+		} else if _, ok := body["created_at"]; !ok {
+			body["created_at"] = time.Now().UTC()
+		}
+		return tx.Table("section_items").Create(&body).Error
+	})
+	return NormalizeRow(body), err
 }
 
 func (r *catalogAdminGormRepo) RemoveSectionItem(ctx context.Context, sectionID, itemID int64) error {
-	return r.db.WithContext(ctx).Table("section_items").Where("id = ? AND section_id = ?", itemID, sectionID).Delete(nil).Error
+	result := r.db.WithContext(ctx).Table("section_items").Where("id = ? AND section_id = ?", itemID, sectionID).Delete(nil)
+	if result.Error == nil && result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }
 
 func (r *catalogAdminGormRepo) ActivateIntroVideo(ctx context.Context, id int64) error {

@@ -2,7 +2,9 @@ package controller
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/maxxpixels/go-monolith/internal/repository"
 	"github.com/maxxpixels/go-monolith/internal/service"
@@ -18,8 +20,24 @@ func NewAnalyticsController(svc *service.AnalyticsDomainService) *AnalyticsContr
 	return &AnalyticsController{svc: svc}
 }
 
+func recordAnalyticsTiming(w http.ResponseWriter, operation string, started time.Time) {
+	elapsed := time.Since(started)
+	w.Header().Set("Server-Timing", fmt.Sprintf("app;dur=%.1f", float64(elapsed)/float64(time.Millisecond)))
+	if elapsed >= time.Second {
+		slog.Warn("slow admin analytics request", "operation", operation, "duration_ms", elapsed.Milliseconds())
+	}
+}
+
 func (c *AnalyticsController) AdminDashboard(w http.ResponseWriter, r *http.Request) {
-	WriteJSON(w, c.svc.GetDashboard(r.Context()))
+	started := time.Now()
+	result, err := c.svc.GetDashboard(r.Context())
+	recordAnalyticsTiming(w, "dashboard", started)
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, result)
 }
 
 func (c *AnalyticsController) AdminAnalyticsLive(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +59,15 @@ func (c *AnalyticsController) AdminDashboardLive(w http.ResponseWriter, r *http.
 }
 
 func (c *AnalyticsController) AdminAnalytics(w http.ResponseWriter, r *http.Request) {
-	WriteJSON(w, c.svc.GetAnalytics(r.Context(), r.URL.Query().Get("timeframe")))
+	started := time.Now()
+	result, err := c.svc.GetAnalytics(r.Context(), r.URL.Query().Get("timeframe"))
+	recordAnalyticsTiming(w, "analytics", started)
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, result)
 }
 
 func (c *AnalyticsController) RecordAnalyticsEvent(w http.ResponseWriter, r *http.Request) {

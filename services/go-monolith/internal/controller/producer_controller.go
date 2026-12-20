@@ -172,6 +172,16 @@ func (c *ProducerController) ProducerContent(w http.ResponseWriter, r *http.Requ
 func (c *ProducerController) AdminContentSubmissions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	_, parts := StripPrefixes(r.URL.Path, "api/v1/admin/content/submissions", "api/admin/content/submissions", "admin/content/submissions")
+	if len(parts) == 1 && parts[0] == "pending-count" && r.Method == http.MethodGet {
+		count, err := c.svc.CountPendingSubmissions(ctx)
+		if err != nil {
+			WriteServiceError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		WriteJSON(w, map[string]interface{}{"count": count})
+		return
+	}
 	if len(parts) == 2 && parts[1] == "review" && r.Method == http.MethodPost {
 		id, _ := strconv.ParseInt(parts[0], 10, 64)
 		body, _ := DecodeJSONMap(r, true)
@@ -206,6 +216,10 @@ func (c *ProducerController) ProducerSubmit(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	body, _ := DecodeJSONMap(r, true)
+	if err := validateProducerCaptcha(r, body); err != nil {
+		WriteServiceError(w, err)
+		return
+	}
 	resp, err := c.svc.CollectSubmit(r.Context(), body)
 	if err != nil {
 		WriteServiceError(w, err)
@@ -225,6 +239,10 @@ func (c *ProducerController) ProducerCollect(w http.ResponseWriter, r *http.Requ
 	switch {
 	case parts[0] == "send-otp" && r.Method == http.MethodPost:
 		body, _ := DecodeJSONMap(r, true)
+		if err := validateProducerCaptcha(r, body); err != nil {
+			WriteServiceError(w, err)
+			return
+		}
 		phone, _ := body["phone"].(string)
 		resp, err := c.svc.CollectSendOTP(ctx, phone)
 		if err != nil {
@@ -251,6 +269,10 @@ func (c *ProducerController) ProducerCollect(w http.ResponseWriter, r *http.Requ
 		WriteJSON(w, resp)
 	case parts[0] == "kyc" && len(parts) >= 2 && r.Method == http.MethodPost:
 		body, _ := DecodeJSONMap(r, true)
+		if err := validateProducerCaptcha(r, body); err != nil {
+			WriteServiceError(w, err)
+			return
+		}
 		resp, err := c.svc.CollectKYC(ctx, parts[1], body)
 		if err != nil {
 			WriteServiceError(w, err)
@@ -260,4 +282,9 @@ func (c *ProducerController) ProducerCollect(w http.ResponseWriter, r *http.Requ
 	default:
 		WriteErrorJSON(w, http.StatusNotFound, "not found")
 	}
+}
+
+func validateProducerCaptcha(r *http.Request, body map[string]interface{}) error {
+	token, _ := body["recaptchaToken"].(string)
+	return service.VerifyPublicFormCaptcha(r.Context(), token)
 }

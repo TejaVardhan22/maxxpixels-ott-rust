@@ -6,6 +6,7 @@ import (
 	"math"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -13,13 +14,19 @@ import (
 	"github.com/maxxpixels/go-monolith/pkg/async"
 	"github.com/maxxpixels/go-monolith/pkg/cache"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 )
 
 // AnalyticsDomainService aggregates dashboard KPIs, live telemetry, trends, and platform analytics using errgroup.
 type AnalyticsDomainService struct {
-	repo  repositories.AnalyticsAdminRepository
-	async *async.Dispatcher
-	redis *cache.Store
+	repo            repositories.AnalyticsAdminRepository
+	async           *async.Dispatcher
+	redis           *cache.Store
+	trendMu         sync.Mutex
+	trendFlight     singleflight.Group
+	trendCache      map[string][]repositories.TrendPoint
+	trendCacheDay   string
+	trendCacheUntil time.Time
 }
 
 // NewAnalyticsDomainService creates an AnalyticsDomainService.
@@ -42,47 +49,101 @@ func probeRedis(ctx context.Context, store *cache.Store) (status string, latency
 	return "UP", latencyMs, "PING succeeded"
 }
 
-func (s *AnalyticsDomainService) buildTrendsParallel(ctx context.Context, paidStatuses []string, days, stepDays int, labelFmt string) []repositories.TrendPoint {
+// All chart variants share one daily aggregate. UTC day boundaries match
+// the previous reporting windows while preventing inconsistent day cutoffs.
+func sumTrendWindow(daily map[string]repositories.TrendPoint, start, end time.Time, label string) repositories.TrendPoint {
+	point := repositories.TrendPoint{Label: label}
+	for day := start; day.Before(end); day = day.AddDate(0, 0, 1) {
+		row := daily[day.Format("2006-01-02")]
+		point.Revenue += row.Revenue
+		point.Users += row.Users
+		point.Streams += row.Streams
+		point.WatchHours += row.WatchHours
+	}
+	point.Revenue = math.Round(point.Revenue*100) / 100
+	point.WatchHours = math.Round(point.WatchHours*100) / 100
+	return point
+}
+
+func buildDayTrends(daily map[string]repositories.TrendPoint, now time.Time, days, stepDays int, labelFmt string) []repositories.TrendPoint {
 	points := (days + stepDays - 1) / stepDays
 	out := make([]repositories.TrendPoint, points)
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(2)
+	tomorrow := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1)
 	for i := points - 1; i >= 0; i-- {
-		slot := (points - 1) - i
-		stepBack := i * stepDays
-		g.Go(func() error {
-			end := time.Now().AddDate(0, 0, -stepBack)
-			endDay := time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, time.UTC).Add(24 * time.Hour)
-			startDay := endDay.AddDate(0, 0, -stepDays)
-			out[slot] = s.repo.GetTrendPoint(gctx, paidStatuses, startDay, endDay, startDay.Format(labelFmt))
-			return nil
-		})
+		end := tomorrow.AddDate(0, 0, -i*stepDays)
+		start := end.AddDate(0, 0, -stepDays)
+		out[points-1-i] = sumTrendWindow(daily, start, end, start.Format(labelFmt))
 	}
-	_ = g.Wait()
 	return out
 }
 
-func (s *AnalyticsDomainService) buildMonthlyTrendsParallel(ctx context.Context, paidStatuses []string) []repositories.TrendPoint {
+func buildMonthTrends(daily map[string]repositories.TrendPoint, now time.Time) []repositories.TrendPoint {
 	out := make([]repositories.TrendPoint, 12)
-	now := time.Now()
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(2)
+	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	for i := 11; i >= 0; i-- {
-		slot := 11 - i
-		monthsBack := i
-		g.Go(func() error {
-			m := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, -monthsBack, 0)
-			next := m.AddDate(0, 1, 0)
-			out[slot] = s.repo.GetTrendPoint(gctx, paidStatuses, m, next, m.Format("Jan"))
-			return nil
-		})
+		start := month.AddDate(0, -i, 0)
+		out[11-i] = sumTrendWindow(daily, start, start.AddDate(0, 1, 0), start.Format("Jan"))
 	}
-	_ = g.Wait()
 	return out
+}
+
+// Dashboard and Analytics share a short-lived, successful chart snapshot.
+// Concurrent requests coalesce; live metrics continue to use their own endpoints.
+func (s *AnalyticsDomainService) loadTrends(ctx context.Context, paidStatuses []string, now time.Time) (map[string][]repositories.TrendPoint, error) {
+	day := now.Format("2006-01-02")
+	readCache := func() map[string][]repositories.TrendPoint {
+		s.trendMu.Lock()
+		defer s.trendMu.Unlock()
+		if s.trendCacheDay == day && time.Now().Before(s.trendCacheUntil) {
+			return s.trendCache
+		}
+		return nil
+	}
+	if cached := readCache(); cached != nil {
+		return cached, nil
+	}
+	ch := s.trendFlight.DoChan(day, func() (interface{}, error) {
+		if cached := readCache(); cached != nil {
+			return cached, nil
+		}
+		workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		data, err := s.computeTrends(workCtx, paidStatuses, now)
+		if err != nil {
+			return nil, err
+		}
+		s.trendMu.Lock()
+		s.trendCache, s.trendCacheDay, s.trendCacheUntil = data, day, time.Now().Add(30*time.Second)
+		s.trendMu.Unlock()
+		return data, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case result := <-ch:
+		if result.Err != nil {
+			return nil, result.Err
+		}
+		return result.Val.(map[string][]repositories.TrendPoint), nil
+	}
+}
+
+func (s *AnalyticsDomainService) computeTrends(ctx context.Context, paidStatuses []string, now time.Time) (map[string][]repositories.TrendPoint, error) {
+	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	start := month.AddDate(0, -11, 0)
+	end := month.AddDate(0, 1, 0)
+	daily, err := s.repo.GetDailyTrends(ctx, paidStatuses, start, end)
+	if err != nil {
+		return nil, fmt.Errorf("load analytics trends: %w", err)
+	}
+	return map[string][]repositories.TrendPoint{
+		"7d": buildDayTrends(daily, now, 7, 1, "Mon"), "30d": buildDayTrends(daily, now, 30, 1, "02 Jan"),
+		"90d": buildDayTrends(daily, now, 90, 7, "02 Jan"), "12m": buildMonthTrends(daily, now),
+	}, nil
 }
 
 // GetDashboard returns the complete Admin Dashboard payload with parallel DB aggregations.
-func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]interface{} {
+func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) (map[string]interface{}, error) {
 	paidStatuses := []string{"SUCCESS", "CAPTURED", "PAID", "COMPLETED"}
 
 	var (
@@ -129,10 +190,14 @@ func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]in
 		return nil
 	})
 
-	g.Go(func() error { trends7d = s.buildTrendsParallel(gctx, paidStatuses, 7, 1, "Mon"); return nil })
-	g.Go(func() error { trends30d = s.buildTrendsParallel(gctx, paidStatuses, 30, 1, "02 Jan"); return nil })
-	g.Go(func() error { trends90d = s.buildTrendsParallel(gctx, paidStatuses, 90, 7, "02 Jan"); return nil })
-	g.Go(func() error { trends12m = s.buildMonthlyTrendsParallel(gctx, paidStatuses); return nil })
+	g.Go(func() error {
+		trends, err := s.loadTrends(gctx, paidStatuses, now)
+		if err != nil {
+			return err
+		}
+		trends7d, trends30d, trends90d, trends12m = trends["7d"], trends["30d"], trends["90d"], trends["12m"]
+		return nil
+	})
 
 	g.Go(func() error { devRows = s.repo.GetDeviceBreakdown(gctx); return nil })
 	g.Go(func() error { topContent = s.repo.GetDashboardTopContent(gctx); return nil })
@@ -164,30 +229,13 @@ func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]in
 		redisStatus, redisLatency, redisMeta = probeRedis(gctx, s.redis)
 		return nil
 	})
-	g.Go(func() error {
-		wh := make([]map[string]interface{}, 7)
-		wg, wctx := errgroup.WithContext(gctx)
-		wg.SetLimit(2)
-		for i := 6; i >= 0; i-- {
-			slot := 6 - i
-			daysBack := i
-			wg.Go(func() error {
-				day := time.Now().AddDate(0, 0, -daysBack)
-				dayStart := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
-				dayEnd := dayStart.Add(24 * time.Hour)
-				hrs, streams := s.repo.GetWeeklyWatchDay(wctx, dayStart, dayEnd)
-				wh[slot] = map[string]interface{}{
-					"day": dayStart.Format("Mon"), "label": dayStart.Format("Mon"),
-					"hours": hrs, "watchHours": hrs, "streams": streams,
-				}
-				return nil
-			})
-		}
-		_ = wg.Wait()
-		weeklyWatchHours = wh
-		return nil
-	})
-	_ = g.Wait()
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	weeklyWatchHours = make([]map[string]interface{}, 0, len(trends7d))
+	for _, point := range trends7d {
+		weeklyWatchHours = append(weeklyWatchHours, map[string]interface{}{"day": point.Label, "label": point.Label, "hours": point.WatchHours, "watchHours": point.WatchHours, "streams": point.Streams})
+	}
 
 	var arpu, arppu float64
 	if totalUsers > 0 {
@@ -285,7 +333,7 @@ func (s *AnalyticsDomainService) GetDashboard(ctx context.Context) map[string]in
 		"deviceBreakdown":         devRows,
 		"topContent":              topContent,
 		"infrastructureTelemetry": infraTelemetry,
-	}
+	}, nil
 }
 
 // GetLiveAnalytics returns concurrent active streams, 24h unique viewers, and per-client views.
@@ -326,7 +374,7 @@ func (s *AnalyticsDomainService) GetDashboardLive(ctx context.Context) (map[stri
 }
 
 // GetAnalytics returns comprehensive timeframe analytics using parallel goroutines.
-func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) map[string]interface{} {
+func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) (map[string]interface{}, error) {
 	if strings.TrimSpace(tf) == "" {
 		tf = "30d"
 	}
@@ -353,7 +401,7 @@ func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) ma
 	)
 
 	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(12)
+	g.SetLimit(6)
 
 	g.Go(func() error { totalUsers = s.repo.CountTable(gctx, "users"); return nil })
 	g.Go(func() error { totalContent = s.repo.CountTable(gctx, "contents"); return nil })
@@ -373,10 +421,14 @@ func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) ma
 	g.Go(func() error { totalWatchHoursToday = s.repo.SumWatchHours24h(gctx); return nil })
 	g.Go(func() error { avgCompletion = s.repo.AvgWatchCompletion(gctx); return nil })
 	g.Go(func() error { concurrentStreams = s.repo.CountConcurrentStreams(gctx); return nil })
-	g.Go(func() error { trends7d = s.buildTrendsParallel(gctx, paidStatuses, 7, 1, "Mon"); return nil })
-	g.Go(func() error { trends30d = s.buildTrendsParallel(gctx, paidStatuses, 30, 1, "02 Jan"); return nil })
-	g.Go(func() error { trends90d = s.buildTrendsParallel(gctx, paidStatuses, 90, 7, "02 Jan"); return nil })
-	g.Go(func() error { trends12m = s.buildMonthlyTrendsParallel(gctx, paidStatuses); return nil })
+	g.Go(func() error {
+		trends, err := s.loadTrends(gctx, paidStatuses, now)
+		if err != nil {
+			return err
+		}
+		trends7d, trends30d, trends90d, trends12m = trends["7d"], trends["30d"], trends["90d"], trends["12m"]
+		return nil
+	})
 	g.Go(func() error { devRows = s.repo.GetDeviceBreakdown(gctx); return nil })
 	g.Go(func() error { topContent = s.repo.GetAnalyticsTopContent(gctx); return nil })
 	g.Go(func() error {
@@ -394,7 +446,9 @@ func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) ma
 		refundedPayments, refundAmount, pendingPayments, failureReasons, avgSessionMinutes, byContentType = s.repo.GetExtraAnalyticsStats(gctx)
 		return nil
 	})
-	_ = g.Wait()
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
 
 	arpu, arppu := 0.0, 0.0
 	if totalUsers > 0 {
@@ -447,7 +501,7 @@ func (s *AnalyticsDomainService) GetAnalytics(ctx context.Context, tf string) ma
 		"geoMetrics":          map[string]interface{}{"topCountries": geoRows, "topMarkets": topMarkets},
 		"engagementMetrics":   map[string]interface{}{"retentionRate30d": retention30d, "returningUsers30d": returningUsers30d, "avgSessionDurationMinutes": avgSessionMinutes, "bufferRatioPercentage": 0.0},
 		"contentEngagement":   map[string]interface{}{"totalViews": totalViews, "uniqueViews24h": uniqueViews24h, "avgCompletionRate": avgCompletion, "byContentType": byContentType},
-	}
+	}, nil
 }
 
 // RecordAnalyticsEvent persists an analytics event asynchronously via the bounded dispatcher.

@@ -65,6 +65,7 @@ type stubCommerceRepo struct {
 	usedSingleUsePlans map[string]bool
 	createdOrder       map[string]interface{}
 	producerOnly       bool
+	subscriptionErr    error
 	err                error
 }
 
@@ -72,6 +73,10 @@ func (s *stubCommerceRepo) EnsureWebhookEventsTable() {}
 
 func (s *stubCommerceRepo) HasActiveSubscription(_ context.Context, _ int64) (bool, map[string]interface{}) {
 	return false, nil
+}
+
+func (s *stubCommerceRepo) LookupActiveSubscription(context.Context, int64) (map[string]interface{}, error) {
+	return nil, s.subscriptionErr
 }
 
 func (s *stubCommerceRepo) ListActivePlans(_ context.Context) ([]map[string]interface{}, error) {
@@ -909,11 +914,13 @@ func TestAuthDeviceLimitEnforcement(t *testing.T) {
 
 type stubPlaybackRepo struct {
 	repositories.PlaybackAdminRepository
-	contentErr  error
-	revoked     bool
-	otherActive int64
-	maxStreams  int
-	deactivated string
+	contentErr      error
+	subscriptionErr error
+	noSubscription  bool
+	revoked         bool
+	otherActive     int64
+	maxStreams      int
+	deactivated     string
 }
 
 func (s *stubPlaybackRepo) GetContentForPlayback(_ context.Context, contentID int64) (map[string]interface{}, error) {
@@ -995,8 +1002,35 @@ func TestPlayVideoResolvesStaleAndroidIDBeforeCheckingRental(t *testing.T) {
 }
 
 func (s *stubPlaybackRepo) IsAdminUser(_ context.Context, _ int64) bool { return false }
-func (s *stubPlaybackRepo) HasActiveSubscription(_ context.Context, _ int64) (bool, map[string]interface{}) {
-	return true, nil
+func (s *stubPlaybackRepo) LookupActiveSubscription(_ context.Context, _ int64) (map[string]interface{}, error) {
+	if s.subscriptionErr != nil || s.noSubscription {
+		return nil, s.subscriptionErr
+	}
+	return map[string]interface{}{"id": 1}, nil
+}
+
+func TestSubscriptionLookupFailureDoesNotRequirePurchase(t *testing.T) {
+	ctx := context.Background()
+	lookupErr := errors.New("subscription database unavailable")
+	playback := NewPlaybackDomainService(&stubPlaybackRepo{subscriptionErr: lookupErr}, nil, nil)
+	if _, err := playback.PlayVideo(ctx, 42, 128, 0, "ANDROID", "", nil); !errors.Is(err, lookupErr) {
+		t.Fatalf("expected playback lookup failure, got %v", err)
+	}
+
+	playback = NewPlaybackDomainService(&stubPlaybackRepo{noSubscription: true}, nil, nil)
+	_, err := playback.PlayVideo(ctx, 42, 128, 0, "ANDROID", "", nil)
+	if err == nil {
+		t.Fatal("expected subscription requirement")
+	}
+	status, _, payload := ExtractServiceError(err)
+	if status != http.StatusForbidden || payload["code"] != "SUBSCRIPTION_REQUIRED" {
+		t.Fatalf("expected subscription requirement, got status %d, payload %v", status, payload)
+	}
+
+	commerce := NewCommerceDomainService(&stubCommerceRepo{subscriptionErr: lookupErr}, nil, nil, nil)
+	if _, err = commerce.GetPublicSubscriptionStatus(ctx, 42); !errors.Is(err, lookupErr) {
+		t.Fatalf("expected subscription status lookup failure, got %v", err)
+	}
 }
 func (s *stubPlaybackRepo) IsUserDeviceRevoked(_ context.Context, _ int64, _ string) bool {
 	return s.revoked

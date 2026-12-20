@@ -30,7 +30,7 @@ export const AD_CONFIG_DEFAULTS = {
 
 export function isVideoAdsEnabled(): boolean {
   if (typeof window === 'undefined') return false;
-  return process.env.NEXT_PUBLIC_VIDEO_ADS_ENABLED === 'true';
+  return process.env.NEXT_PUBLIC_VIDEO_ADS_ENABLED === 'true' && Boolean(getDefaultAdTagUrl());
 }
 
 export function isGoogleAdManagerEnabled(): boolean {
@@ -43,10 +43,16 @@ export function isAdDebugEnabled(): boolean {
   return process.env.NEXT_PUBLIC_VIDEO_ADS_DEBUG === 'true';
 }
 
-export function getDefaultAdTagUrl(): string {
-  if (typeof window === 'undefined') return SAMPLE_AD_TAGS.VMAP_STANDARD;
-  return (
-    process.env.NEXT_PUBLIC_GOOGLE_VIDEO_AD_TAG ||
-    SAMPLE_AD_TAGS.VMAP_STANDARD
+export function resolveDefaultVideoAdTag(configured: string | undefined, development: boolean): string | undefined {
+  const tag = configured?.trim();
+  if (tag && /^https:\/\//i.test(tag)) return tag;
+  // Google's sample inventory is for local development, not production monetization.
+  return development ? SAMPLE_AD_TAGS.VMAP_STANDARD : undefined;
+}
+
+export function getDefaultAdTagUrl(): string | undefined {
+  return resolveDefaultVideoAdTag(
+    process.env.NEXT_PUBLIC_GOOGLE_VIDEO_AD_TAG,
+    process.env.NODE_ENV === 'development',
   );
 }

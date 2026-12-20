@@ -35,8 +35,10 @@ export interface GameLaunchResult {
   launchUrl: string;
   expiresAt?: string;
   tenant?: string;
+  /** MaxxPixels account ID. The signed URL carries the PlayforFun identity. */
   userId?: string;
   externalId?: string;
+  /** Games DB identifier used by PlayforFun. */
   gamerUid?: string;
   displayName?: string;
   game?: string;

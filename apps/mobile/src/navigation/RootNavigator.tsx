@@ -18,6 +18,7 @@ import LoginScreen from '../screens/LoginScreen/LoginScreen';
 import SubscriptionScreen from '../screens/SubscriptionScreen/SubscriptionScreen';
 import CategoryContentScreen from '../screens/CategoryContentScreen/CategoryContentScreen';
 import AccountScreen from '../screens/AccountScreen/AccountScreen';
+import DevicesScreen from '../screens/DevicesScreen/DevicesScreen';
 import RentalsScreen from '../screens/RentalsScreen/RentalsScreen';
 import LiveTVScreen from '../screens/LiveTVScreen/LiveTVScreen';
 import ShortsScreen from '../screens/ShortsScreen/ShortsScreen';
@@ -67,6 +68,7 @@ export const RootNavigator: React.FC = () => {
       <Stack.Screen name="Subscription" component={SubscriptionScreen} />
       <Stack.Screen name="CategoryContent" component={CategoryContentScreen} />
       <Stack.Screen name="Account" component={AccountScreen} />
+      <Stack.Screen name="Devices" component={DevicesScreen} />
       <Stack.Screen name="Rentals" component={RentalsScreen} />
       <Stack.Screen name="LiveTV" component={LiveTVScreen} />
       <Stack.Screen name="Shorts" component={ShortsScreen} />

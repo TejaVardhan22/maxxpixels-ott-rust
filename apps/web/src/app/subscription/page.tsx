@@ -83,6 +83,12 @@ function SubscriptionContent() {
   const validateCouponV1 = useValidateCouponV1();
   const packagesQ        = usePackages(userId);
   const packages         = (packagesQ.data?.result ?? []) as SubscriptionPackage[];
+  // An expired viewer can have no eligible plans (for example, after using a
+  // single-use offer). Never trap that viewer on the plan picker. Browsing the
+  // catalog does not grant any subscription or playback entitlement.
+  const canBrowseCatalog = isVip || Boolean(userId && (
+    packagesQ.isError || (packagesQ.isSuccess && packages.length === 0)
+  ));
 
   // State for V1 discount (backend Express)
   const [discountAmountV1, setDiscountAmountV1] = useState<number | null>(null);
@@ -431,7 +437,7 @@ function loadRazorpay(): Promise<boolean> {
         {/* Minimal Netflix-Style Subscription Header (No Full Navbar or Footer) */}
         <header className="border-b border-white/[0.08] bg-[#0A0A0A]/95 backdrop-blur-xl">
           <div className="mx-auto flex h-[72px] max-w-[1200px] items-center justify-between gap-4 px-4 sm:px-6">
-            {isVip ? (
+            {canBrowseCatalog ? (
               <Link href="/" className="inline-flex items-center focus:outline-none">
                 {brand.logoUrl && !logoError ? (
                   <img
@@ -464,7 +470,7 @@ function loadRazorpay(): Promise<boolean> {
             )}
 
             <div className="flex items-center gap-3">
-              {isVip && (
+              {canBrowseCatalog && (
                 <Link
                   href="/"
                   className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-4 text-xs font-semibold text-white transition hover:bg-white/15"
@@ -693,7 +699,16 @@ function loadRazorpay(): Promise<boolean> {
             <div className="mx-auto max-w-md rounded-xl border border-white/[0.1] bg-[#141414] py-14 text-center">
               <Crown size={32} className="mx-auto mb-3 text-[#FF8A54]" />
               <p className="text-lg font-bold text-white">No plans available</p>
-              <p className="mt-1 text-xs text-zinc-400">Please check back later.</p>
+              <p className="mt-1 px-6 text-sm text-zinc-400">
+                {userId
+                  ? 'No eligible subscription plans are available for your account. You can still browse movies and your existing purchases; subscription-only playback requires an active plan.'
+                  : 'Please check back later.'}
+              </p>
+              {userId && (
+                <Link href="/" className="mt-5 inline-flex rounded-md bg-gradient-to-r from-[#FF6D2E] to-[#FF5500] px-6 py-2.5 text-sm font-bold text-white">
+                  Browse movies
+                </Link>
+              )}
             </div>
           )}
         </div>

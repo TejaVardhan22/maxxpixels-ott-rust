@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { lazy, Suspense, useEffect, useState } from "react";
 import { Refine } from "@refinedev/core";
 import { RefineKbar, RefineKbarProvider } from "@refinedev/kbar";
 import "@refinedev/antd/dist/reset.css";
@@ -15,38 +15,38 @@ import { getPublicSettings, hasPortalSession, clearPortalSession, USER_KEY } fro
 import Sidebar from "./components/sidebar";
 
 import LoginPage from "./pages/login";
-import DashboardPage from "./pages/dashboard";
-import AnalyticsPage from "./pages/analytics";
-import { MoviesPage } from "./pages/movies";
-import MovieFormPage from "./pages/movies/MovieFormPage";
-import { SeriesPage } from "./pages/series";
-import { LiveTVPage } from "./pages/live";
-import { CategoriesPage } from "./pages/catalog/CategoriesPage";
-import { BannersCmsPage } from "./pages/cms/BannersCmsPage";
-import HomeCmsPage from "./pages/cms/HomeCmsPage";
-import IntroVideoPage from "./pages/cms/IntroVideoPage";
-import LegalPagesPage from "./pages/cms/LegalPagesPage";
-import { UsersPage } from "./pages/users";
+const DashboardPage = lazy(() => import("./pages/dashboard"));
+const AnalyticsPage = lazy(() => import("./pages/analytics"));
+const MoviesPage = lazy(() => import("./pages/movies").then(module => ({ default: module.MoviesPage })));
+const MovieFormPage = lazy(() => import("./pages/movies/MovieFormPage"));
+const SeriesPage = lazy(() => import("./pages/series").then(module => ({ default: module.SeriesPage })));
+const LiveTVPage = lazy(() => import("./pages/live").then(module => ({ default: module.LiveTVPage })));
+const CategoriesPage = lazy(() => import("./pages/catalog/CategoriesPage").then(module => ({ default: module.CategoriesPage })));
+const BannersCmsPage = lazy(() => import("./pages/cms/BannersCmsPage").then(module => ({ default: module.BannersCmsPage })));
+const HomeCmsPage = lazy(() => import("./pages/cms/HomeCmsPage"));
+const IntroVideoPage = lazy(() => import("./pages/cms/IntroVideoPage"));
+const LegalPagesPage = lazy(() => import("./pages/cms/LegalPagesPage"));
+const UsersPage = lazy(() => import("./pages/users").then(module => ({ default: module.UsersPage })));
 
-import { ProducerLoginPage } from "./pages/producer/login";
-import ProducerDashboardPage from "./pages/producer/dashboard";
+const ProducerLoginPage = lazy(() => import("./pages/producer/login").then(module => ({ default: module.ProducerLoginPage })));
+const ProducerDashboardPage = lazy(() => import("./pages/producer/dashboard"));
 
-import { PlansPage } from "./pages/commerce/PlansPage";
-import { PaymentsPage } from "./pages/commerce/PaymentsPage";
-import { TVODPurchasesPage } from "./pages/commerce/TVODPurchasesPage";
-import { CouponsPage } from "./pages/commerce/CouponsPage";
-import { AdsProducersPage } from "./pages/monetization/AdsProducersPage";
-import ProducerDetailPage from "./pages/monetization/ProducerDetailPage";
-import MarketingAgentsPage from "./pages/monetization/MarketingAgentsPage";
-import ProducerOnboardingPage from "./pages/monetization/ProducerOnboardingPage";
-import ProducerReviewsPage from "./pages/monetization/ProducerReviewsPage";
-import NotificationsPage from "./pages/ops/NotificationsPage";
-import SystemHealthPage from "./pages/ops/SystemHealthPage";
-import SettingsSecurityPage from "./pages/ops/SettingsSecurityPage";
-import SystemSettingsPage from "./pages/ops/SystemSettingsPage";
-import RolesSecurityPage from "./pages/ops/RolesSecurityPage";
-import PlatformAdminPage from "./pages/ops/PlatformAdminPage";
-import AdminAuditLogPage from "./pages/ops/AdminAuditLogPage";
+const PlansPage = lazy(() => import("./pages/commerce/PlansPage").then(module => ({ default: module.PlansPage })));
+const PaymentsPage = lazy(() => import("./pages/commerce/PaymentsPage").then(module => ({ default: module.PaymentsPage })));
+const TVODPurchasesPage = lazy(() => import("./pages/commerce/TVODPurchasesPage").then(module => ({ default: module.TVODPurchasesPage })));
+const CouponsPage = lazy(() => import("./pages/commerce/CouponsPage").then(module => ({ default: module.CouponsPage })));
+const AdsProducersPage = lazy(() => import("./pages/monetization/AdsProducersPage").then(module => ({ default: module.AdsProducersPage })));
+const ProducerDetailPage = lazy(() => import("./pages/monetization/ProducerDetailPage"));
+const MarketingAgentsPage = lazy(() => import("./pages/monetization/MarketingAgentsPage"));
+const ProducerOnboardingPage = lazy(() => import("./pages/monetization/ProducerOnboardingPage"));
+const ProducerReviewsPage = lazy(() => import("./pages/monetization/ProducerReviewsPage"));
+const NotificationsPage = lazy(() => import("./pages/ops/NotificationsPage"));
+const SystemHealthPage = lazy(() => import("./pages/ops/SystemHealthPage"));
+const SettingsSecurityPage = lazy(() => import("./pages/ops/SettingsSecurityPage"));
+const SystemSettingsPage = lazy(() => import("./pages/ops/SystemSettingsPage"));
+const RolesSecurityPage = lazy(() => import("./pages/ops/RolesSecurityPage"));
+const PlatformAdminPage = lazy(() => import("./pages/ops/PlatformAdminPage"));
+const AdminAuditLogPage = lazy(() => import("./pages/ops/AdminAuditLogPage"));
 
 const { Sider, Header, Content } = Layout;
 const { Title } = Typography;
@@ -177,9 +177,9 @@ const MainLayout: React.FC = () => {
   const [logoFailed, setLogoFailed] = useState(false);
 
   useEffect(() => {
-    const loadBrand = async () => {
+    const loadBrand = async (event?: Event) => {
       try {
-        const res = await getPublicSettings<any>();
+        const res = await getPublicSettings<any>(Boolean(event));
         const { logo, name, favicon } = extractBranding(res);
         if (logo) {
           setBrandLogo(logo);
@@ -304,7 +304,7 @@ const MainLayout: React.FC = () => {
           </Dropdown>
         </Header>
         <Content style={{ padding: 24, overflow: "auto" }}>
-          <Outlet />
+          <Suspense fallback={<div style={{ display: "grid", placeItems: "center", minHeight: 180 }}><Spin /></div>}><Outlet /></Suspense>
         </Content>
       </Layout>
     </Layout>
@@ -313,9 +313,9 @@ const MainLayout: React.FC = () => {
 
 function App() {
   useEffect(() => {
-    const syncGlobalFavicon = async () => {
+    const syncGlobalFavicon = async (event?: Event) => {
       try {
-        const res = await getPublicSettings<any>();
+        const res = await getPublicSettings<any>(Boolean(event));
         const { favicon } = extractBranding(res);
         if (favicon) applyFavicon(favicon);
       } catch {
@@ -341,7 +341,7 @@ function App() {
                 warnWhenUnsavedChanges: true,
               }}
             >
-              <Routes>
+              <Suspense fallback={<Spin fullscreen />}><Routes>
                 {typeof window !== "undefined" && window.location.hostname.toLowerCase().startsWith("producer.") ? (
                   <>
                     <Route index element={<Navigate to="/login" replace />} />
@@ -418,7 +418,7 @@ function App() {
                 <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
                   </>
                 )}
-              </Routes>
+              </Routes></Suspense>
               <RefineKbar />
               <UnsavedChangesNotifier />
               <DocumentTitleHandler

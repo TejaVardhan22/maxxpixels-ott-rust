@@ -7,7 +7,6 @@ export interface MainTypeRailsProps {
   portalMode: 'kannada' | 'all_indian';
   selectedTypeId: number;
   selectedIndianLanguage: string;
-  continueWatching: CatalogItem[];
   moviesPool: CatalogItem[];
   podcastsPool: CatalogItem[];
   songsPool: CatalogItem[];
@@ -49,7 +48,6 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
   portalMode,
   selectedTypeId,
   selectedIndianLanguage,
-  continueWatching,
   moviesPool,
   podcastsPool,
   songsPool,
@@ -101,22 +99,6 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
   if (selectedTypeId === MAIN_TYPE_IDS.MOVIES) {
     return (
       <>
-        {continueWatching.length > 0 && (
-          <ContentRail
-            title={`Continue Watching ${isKannada ? 'Kannada ' : ''}Movies`}
-            items={continueWatching}
-            variant={RailVariant.standard}
-            showProgress={true}
-            onItemPress={onItemPress}
-            onSeeAllPress={() =>
-              onSeeAllPress({
-                title: 'Continue Watching',
-                initialItems: continueWatching,
-              })
-            }
-          />
-        )}
-
         <ContentRail
           title={`Top 10 ${langTitlePrefix} Blockbuster Movies Today`}
           items={moviesPool.length > 0 ? moviesPool : filteredAllItems}
@@ -226,22 +208,6 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
   if (selectedTypeId === MAIN_TYPE_IDS.PODCASTS) {
     return (
       <>
-        {continueWatching.length > 0 && (
-          <ContentRail
-            title="Continue Listening"
-            items={continueWatching}
-            variant={RailVariant.standard}
-            showProgress={true}
-            onItemPress={onItemPress}
-            onSeeAllPress={() =>
-              onSeeAllPress({
-                title: 'Continue Listening',
-                initialItems: continueWatching,
-              })
-            }
-          />
-        )}
-
         <ContentRail
           title={`Top 10 ${langTitlePrefix} Podcasts Today`}
           items={podcastsPool.length > 0 ? podcastsPool : filteredAllItems}
@@ -444,22 +410,6 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
   if (selectedTypeId === MAIN_TYPE_IDS.SERIES) {
     return (
       <>
-        {continueWatching.length > 0 && (
-          <ContentRail
-            title={`Continue Watching ${isKannada ? 'Kannada ' : ''}Series`}
-            items={continueWatching}
-            variant={RailVariant.standard}
-            showProgress={true}
-            onItemPress={onItemPress}
-            onSeeAllPress={() =>
-              onSeeAllPress({
-                title: 'Continue Watching',
-                initialItems: continueWatching,
-              })
-            }
-          />
-        )}
-
         <ContentRail
           title={`Top 10 ${langTitlePrefix} Web Series & Shows`}
           items={seriesPool.length > 0 ? seriesPool : filteredAllItems}
@@ -712,22 +662,6 @@ export const MainTypeRails: React.FC<MainTypeRailsProps> = ({
   // ==========================================
   return (
     <>
-      {continueWatching.length > 0 && (
-        <ContentRail
-          title="Continue Watching"
-          items={continueWatching}
-          variant={RailVariant.standard}
-          showProgress={true}
-          onItemPress={onItemPress}
-          onSeeAllPress={() =>
-            onSeeAllPress({
-              title: 'Continue Watching',
-              initialItems: continueWatching,
-            })
-          }
-        />
-      )}
-
       {/* Hero Ranked Rail */}
       {moviesPool.length > 0 && (
         <ContentRail

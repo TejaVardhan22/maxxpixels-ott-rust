@@ -121,6 +121,10 @@ func (s *ProducerDomainService) ListContentSubmissions(ctx context.Context, stat
 	return map[string]interface{}{"submissions": rows, "data": rows, "items": rows, "total": len(rows)}, nil
 }
 
+func (s *ProducerDomainService) CountPendingSubmissions(ctx context.Context) (int64, error) {
+	return s.repo.CountPendingSubmissions(ctx)
+}
+
 func (s *ProducerDomainService) ReviewContentSubmission(ctx context.Context, id int64, approve bool, reason string) (map[string]interface{}, error) {
 	if id <= 0 {
 		return nil, BadRequestErr("invalid submission id")

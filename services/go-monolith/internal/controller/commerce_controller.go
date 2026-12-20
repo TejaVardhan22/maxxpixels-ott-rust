@@ -23,11 +23,22 @@ func NewCommerceController(svc *service.CommerceDomainService, jwtSecret string)
 }
 
 func (c *CommerceController) PublicSubscriptionStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	uid := ExtractUserID(r, c.jwtSecret)
-	WriteJSON(w, c.svc.GetPublicSubscriptionStatus(r.Context(), uid))
+	if uid <= 0 && (r.Header.Get("Authorization") != "" || r.Header.Get("User-Token") != "") {
+		WriteServiceError(w, service.UnauthorizedErr("Sign in to check your subscription."))
+		return
+	}
+	resp, err := c.svc.GetPublicSubscriptionStatus(r.Context(), uid)
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
+	WriteJSON(w, resp)
 }
 
 func (c *CommerceController) PublicSubscriptionPlans(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	uid := ExtractUserID(r, c.jwtSecret)
 	resp, err := c.svc.ListPublicSubscriptionPlans(r.Context(), uid)
 	if err != nil {

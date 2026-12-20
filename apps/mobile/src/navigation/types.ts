@@ -28,6 +28,7 @@ export type RootStackParamList = {
     initialItems?: CatalogItem[];
   };
   Account: undefined;
+  Devices: undefined;
   Rentals: undefined;
   LiveTV: LiveTVParams | undefined;
   Shorts: undefined;

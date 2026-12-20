@@ -158,16 +158,14 @@ const DashboardPage: React.FC = () => {
   const [chatInput, setChatInput] = useState("");
   const [sendingChat, setSendingChat] = useState(false);
 
-  const loadDashboard = async () => {
+  const loadDashboard = async (silent = false) => {
     if (loadingOverview.current) return;
     loadingOverview.current = true;
     overviewRequestedAt.current = Date.now();
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
-      const [data, chatRes] = await Promise.all([
-        apiGet<any>("/admin/analytics/dashboard"),
-        apiGet<any>("/admin/dashboard/ops-chat").catch(() => []),
-      ]);
+      void apiGet<any>("/admin/dashboard/ops-chat").then(res => setChatMessages(extractArray(res))).catch(() => {});
+      const data = await apiGet<any>("/admin/analytics/dashboard");
 
       setMetrics({
         totalUsers: data.totalUsers ?? data.total_users ?? 0,
@@ -224,7 +222,6 @@ const DashboardPage: React.FC = () => {
       setGeoMetrics(data.geoMetrics || data.geo_metrics || {});
 
       setLiveStreams(Array.isArray(data.liveStreams) ? data.liveStreams : []);
-      setChatMessages(extractArray(chatRes));
       setOverviewError(false);
     } catch {
       setOverviewError(true);
@@ -237,7 +234,7 @@ const DashboardPage: React.FC = () => {
   useEffect(() => {
     loadDashboard();
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible") loadDashboard();
+      if (document.visibilityState === "visible") loadDashboard(true);
     }, 60000);
     return () => clearInterval(timer);
   }, []);
@@ -245,7 +242,7 @@ const DashboardPage: React.FC = () => {
   const lastPaymentChange = live?.metrics.lastPaymentChange;
   useEffect(() => {
     if (lastPaymentChange && Date.now() - overviewRequestedAt.current >= 15000) {
-      loadDashboard();
+      loadDashboard(true);
     }
   }, [lastPaymentChange]);
 
@@ -373,7 +370,7 @@ const DashboardPage: React.FC = () => {
           <Button icon={<BarChartOutlined />} onClick={() => navigate("/admin/analytics")}>
             Full BI Reports
           </Button>
-          <Button icon={<ReloadOutlined />} loading={loading} onClick={loadDashboard}>
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={() => loadDashboard()}>
             Refresh
           </Button>
         </Space>

@@ -7,10 +7,11 @@ import { GamesWebViewScreen } from './GamesWebViewScreen';
 const mockNavigate = jest.fn();
 let mockIsFocused = true;
 let mockRechargeReference: string | undefined;
+let mockInitialUrl: string | undefined;
 
 jest.mock('@react-navigation/native', () => ({
   useNavigation: () => ({ goBack: jest.fn(), navigate: mockNavigate }),
-  useRoute: () => ({ key: 'arena-test', params: { rechargeReference: mockRechargeReference } }),
+  useRoute: () => ({ key: 'arena-test', params: { rechargeReference: mockRechargeReference, launchUrl: mockInitialUrl } }),
   useIsFocused: () => mockIsFocused,
 }));
 
@@ -77,6 +78,27 @@ it('opens the signed tenant arena, refreshes its launch, and links to the native
     expect(webView().source.uri).toContain(rechargedUrl);
   } finally {
     await act(async () => { screen?.unmount(); });
+    jest.restoreAllMocks();
+  }
+});
+
+it('gets a new signed launch for a game link using only its game slug', async () => {
+  mockIsFocused = true;
+  mockRechargeReference = undefined;
+  mockInitialUrl = 'https://playforfun.in/play/pool?user=42&sig=old';
+  const launchUrl = 'https://playforfun.in/play/pool?user=MPXGTEST&sig=fresh';
+  const launchGame = jest.spyOn(GamesService, 'launchGame').mockResolvedValue({
+    launchUrl, userId: '42', gamerUid: 'MPXGTEST',
+  });
+  jest.spyOn(GamesService, 'claimSubscriptionCoins').mockResolvedValue({});
+  let screen!: ReactTestRenderer;
+  try {
+    await act(async () => { screen = create(<GamesWebViewScreen />); });
+    expect(launchGame).toHaveBeenCalledWith('pool');
+    expect(screen.root.findByType(WebView).props.source.uri).toContain(launchUrl);
+  } finally {
+    await act(async () => { screen?.unmount(); });
+    mockInitialUrl = undefined;
     jest.restoreAllMocks();
   }
 });

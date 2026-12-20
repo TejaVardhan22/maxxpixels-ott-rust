@@ -55,16 +55,10 @@ export const GamesWebViewScreen: React.FC = () => {
     }
   }, []);
 
-  const fetchLaunchUrl = useCallback(async (fresh = false, allGames = false) => {
+  const fetchLaunchUrl = useCallback(async (allGames = false) => {
     const initialLaunch = initialUrl ? parsePlayForFunLaunch(initialUrl) : null;
-    if (initialUrl && !fresh) {
-      if (!initialLaunch) {
-        setError('Invalid game launch URL.');
-        setLoading(false);
-        return;
-      }
-      setLaunchUrl(withPublicKey(initialUrl));
-      setError(null);
+    if (initialUrl && !initialLaunch && !allGames) {
+      setError('Invalid game launch URL.');
       setLoading(false);
       return;
     }
@@ -108,7 +102,7 @@ export const GamesWebViewScreen: React.FC = () => {
   useEffect(() => {
     if (!isFocused || !rechargeReference || lastRefreshedRecharge.current === rechargeReference) return;
     lastRefreshedRecharge.current = rechargeReference;
-    void fetchLaunchUrl(true);
+    void fetchLaunchUrl();
   }, [fetchLaunchUrl, isFocused, rechargeReference]);
 
   // When the arena opens, the Games service is asked for any pending
@@ -230,7 +224,7 @@ export const GamesWebViewScreen: React.FC = () => {
           <Text style={styles.errorTitle}>Couldn’t open games</Text>
           <Text style={styles.errorText}>{error}</Text>
           <View style={styles.actionsRow}>
-            <TouchableOpacity style={styles.retryBtn} onPress={() => fetchLaunchUrl(true)}>
+            <TouchableOpacity style={styles.retryBtn} onPress={() => fetchLaunchUrl()}>
               <RefreshCw size={16} color="#050A15" />
               <Text style={styles.retryText}>Try Again</Text>
             </TouchableOpacity>
@@ -277,7 +271,7 @@ export const GamesWebViewScreen: React.FC = () => {
         <Text style={styles.headerTitle} numberOfLines={1}>{title}</Text>
         <View style={styles.headerRight}>
           {arenaVisible && !loading && (
-            <TouchableOpacity accessibilityLabel="Refresh games" style={styles.iconBtn} onPress={() => fetchLaunchUrl(true, true)}>
+            <TouchableOpacity accessibilityLabel="Refresh games" style={styles.iconBtn} onPress={() => fetchLaunchUrl(true)}>
               <RefreshCw size={19} color="#FFFFFF" />
             </TouchableOpacity>
           )}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -44,63 +45,69 @@ func main() {
 		log.Fatalf("database connect failed: %v", err)
 	}
 
-	// Auto-migrate all domain models via GORM ORM (1:1 with go-api pkg/models)
-	if err := db.AutoMigrate(
-		&models.User{},
-		&models.Banner{},
-		&models.Content{},
-		&models.Category{},
-		&models.Genre{},
-		&models.ContentCategory{},
-		&models.ContentGenre{},
-		&models.ContentLanguage{},
-		&models.Series{},
-		&models.Season{},
-		&models.Episode{},
-		&models.Device{},
-		&models.Profile{},
-		&models.RefreshToken{},
-		&models.Payment{},
-		&models.PaymentOrder{},
-		&models.Coupon{},
-		&models.Subscription{},
-		&models.TVODProduct{},
-		&models.ContentPurchase{},
-		&models.PlaybackSession{},
-		&models.UserInteraction{},
-		&models.UserRole{},
-		&models.UserReferral{},
-		&models.UserNotification{},
-		&models.Watchlist{},
-		&models.WatchHistory{},
-		&models.LiveChannel{},
-		&models.LiveEvent{},
-		&models.AdCampaign{},
-		&models.AdPlacement{},
-		&models.AdEvent{},
-		&models.AdProvider{},
-		&models.ProducerProfile{},
-		&models.ProducerSubmission{},
-		&models.MarketingAgent{},
-		&models.IntroVideo{},
-		&models.PortalBanner{},
-		&models.LegalPage{},
-		&models.Page{},
-		&models.Section{},
-		&models.SectionItem{},
-		&models.CastMember{},
-		&models.DRMRule{},
-		&models.SystemSetting{},
-		&models.SettingAuditLog{},
-		&models.ContentViewEvent{},
-		&models.AnalyticsEvent{},
-		&models.Role{},
-	); err != nil {
-		log.Printf("autoMigrate warning (non-fatal): %v", err)
-		log.Println("Tables may already exist - continuing...")
-	}
-	if err := db.AutoMigrate(&models.PortalAuthenticator{}); err != nil {
-		log.Printf("portal authenticator migration failed: %v", err)
+	// Production runs with a restricted database role; its schema is maintained
+	// by explicit, owner-run migrations. GORM AutoMigrate can alter existing
+	// column types, so it is only appropriate for a development database.
+	if strings.EqualFold(strings.TrimSpace(cfg.Env), "development") {
+		if err := db.AutoMigrate(
+			&models.User{},
+			&models.Banner{},
+			&models.Content{},
+			&models.Category{},
+			&models.Genre{},
+			&models.ContentCategory{},
+			&models.ContentGenre{},
+			&models.ContentLanguage{},
+			&models.Series{},
+			&models.Season{},
+			&models.Episode{},
+			&models.Device{},
+			&models.Profile{},
+			&models.RefreshToken{},
+			&models.Payment{},
+			&models.PaymentOrder{},
+			&models.Coupon{},
+			&models.Subscription{},
+			&models.TVODProduct{},
+			&models.ContentPurchase{},
+			&models.PlaybackSession{},
+			&models.UserInteraction{},
+			&models.UserRole{},
+			&models.UserReferral{},
+			&models.UserNotification{},
+			&models.Watchlist{},
+			&models.WatchHistory{},
+			&models.LiveChannel{},
+			&models.LiveEvent{},
+			&models.AdCampaign{},
+			&models.AdPlacement{},
+			&models.AdEvent{},
+			&models.AdProvider{},
+			&models.ProducerProfile{},
+			&models.ProducerSubmission{},
+			&models.MarketingAgent{},
+			&models.IntroVideo{},
+			&models.PortalBanner{},
+			&models.LegalPage{},
+			&models.Page{},
+			&models.Section{},
+			&models.SectionItem{},
+			&models.CastMember{},
+			&models.DRMRule{},
+			&models.SystemSetting{},
+			&models.SettingAuditLog{},
+			&models.ContentViewEvent{},
+			&models.AnalyticsEvent{},
+			&models.Role{},
+		); err != nil {
+			log.Printf("autoMigrate warning (non-fatal): %v", err)
+			log.Println("Tables may already exist - continuing...")
+		}
+		if err := db.AutoMigrate(&models.PortalAuthenticator{}); err != nil {
+			log.Printf("portal authenticator migration failed: %v", err)
+		}
+	} else {
+		log.Println("database schema managed by external migrations")
 	}
 	if os.Getenv("PORTAL_AUTH_RLS_ENABLED") == "true" {
 		if err := repository.EnsurePortalAuthenticatorRLS(db); err != nil {

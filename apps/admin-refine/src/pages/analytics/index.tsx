@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Card,
   Row,
@@ -87,31 +87,49 @@ export const AnalyticsPage: React.FC = () => {
   const [analytics, setAnalytics] = useState<any>({});
   const [realtime, setRealtime] = useState<any>({});
 
+  const overviewVersion = useRef(0);
+  const overviewInFlight = useRef(false);
+  const liveInFlight = useRef(false);
+
+  const loadRealtime = async () => {
+    if (liveInFlight.current || document.visibilityState !== "visible") return;
+    liveInFlight.current = true;
+    try { setRealtime(await apiGet("/admin/analytics/realtime") || {}); }
+    catch { /* Retain the previous successful live snapshot. */ }
+    finally { liveInFlight.current = false; }
+  };
+
   const loadData = async (tf: TimeframeKey = timeframe, silent = false) => {
+    if (silent && (overviewInFlight.current || document.visibilityState !== "visible")) return;
+    const version = ++overviewVersion.current;
+    overviewInFlight.current = true;
     if (!silent) setLoading(true);
     try {
-      const [ov, rt] = await Promise.all([
-        apiGet(`/admin/analytics?timeframe=${tf}`).catch(() => ({})),
-        apiGet("/admin/analytics/realtime").catch(() => ({})),
-      ]);
+      const ov = await apiGet(`/admin/analytics?timeframe=${tf}`);
+      if (version !== overviewVersion.current) return;
       setAnalytics(ov || {});
-      setRealtime(rt || {});
       setLastUpdated(new Date().toLocaleTimeString());
     } catch (e: any) {
-      if (!silent) message.error(e.message || "Failed to load analytics");
+      if (!silent && version === overviewVersion.current) message.error(e.message || "Failed to load analytics");
     } finally {
-      if (!silent) setLoading(false);
+      if (version === overviewVersion.current) {
+        overviewInFlight.current = false;
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadData(timeframe);
+    void loadData(timeframe);
+    return () => { overviewVersion.current++; overviewInFlight.current = false; };
   }, [timeframe]);
 
   useEffect(() => {
+    void loadRealtime();
     if (!autoRefresh) return;
-    const timer = setInterval(() => loadData(timeframe, true), 15000);
-    return () => clearInterval(timer);
+    const liveTimer = setInterval(loadRealtime, 15000);
+    const overviewTimer = setInterval(() => loadData(timeframe, true), 60000);
+    return () => { clearInterval(liveTimer); clearInterval(overviewTimer); };
   }, [autoRefresh, timeframe]);
 
   const trendKey = timeframe === "ytd" ? "12m" : timeframe;
@@ -288,7 +306,7 @@ export const AnalyticsPage: React.FC = () => {
           <Button icon={<FilePdfOutlined />} onClick={exportPrintablePdf}>
             Export PDF
           </Button>
-          <Button type="primary" icon={<ReloadOutlined />} loading={loading} onClick={() => loadData(timeframe)}>
+          <Button type="primary" icon={<ReloadOutlined />} loading={loading} onClick={() => { void loadData(timeframe); void loadRealtime(); }}>
             Refresh
           </Button>
         </Space>

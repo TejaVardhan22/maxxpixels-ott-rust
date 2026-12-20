@@ -23,10 +23,12 @@ def nrNetworkEnabled = (System.getenv("NEWRELIC_ANDROID_NETWORK_ENABLED") ?: "fa
 
 newrelic {
     // Avoid indiscriminate collection of Logcat and WebView URLs containing customer data.
-    logInstrumentationEnabled false
-    webviewInstrumentationEnabled false
+    logInstrumentationEnabled.set(false)
+    webviewInstrumentationEnabled.set(false)
     // Local properties allow the plugin to upload the matching R8 map for release crashes.
-    uploadMapsForVariant(nrLocalToken ? "Release" : "")
+    if (nrLocalToken) {
+        uploadMapsForVariant("Release")
+    }
 }
 
 /**
@@ -107,7 +109,7 @@ android {
         applicationId "com.maxxpixels"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 59
+        versionCode 71
         versionName "1.2.1"
         buildConfigField "String", "NEW_RELIC_ANDROID_APP_TOKEN", '"' + nrToken + '"'
         buildConfigField "boolean", "NEW_RELIC_ANDROID_NETWORK_ENABLED", nrNetworkEnabled.toString()

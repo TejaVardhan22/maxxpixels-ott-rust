@@ -76,12 +76,13 @@ export function useSections(
   });
 }
 
-export function useSectionDetail(sectionId: number, ctx?: SessionContext) {
+export function useSectionDetail(sectionId: number, ctx?: SessionContext, language?: string) {
   return useInfiniteQuery({
-    queryKey: [...queryKeys.sectionDetail(sectionId), ctx?.userId ?? 0, ctx?.deviceId ?? 'web'],
+    queryKey: [...queryKeys.sectionDetail(sectionId), ctx?.userId ?? 0, ctx?.deviceId ?? 'web', language ?? ''],
     queryFn: ({ pageParam = 1 }) =>
       catalogApi.sectionDetail({
         section_id: sectionId,
+        ...(language ? { language } : {}),
         user_id: ctx?.userId ?? 0,
         device_id: ctx?.deviceId ?? 'web',
         page_no: pageParam,

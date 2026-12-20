@@ -101,7 +101,7 @@ func TestCoinRechargeRetriesAgainstMockProvider(t *testing.T) {
 			}
 			grantCalls++
 			if key != paymentID || body["userId"] != launchUser || body["amount"] != float64(100) ||
-				body["reason"] != "purchase_"+paymentID || body["displayName"] != launchDisplayName {
+				body["reason"] != "recharge" || len(body) != 3 {
 				t.Fatalf("incorrect grant payload %v", body)
 			}
 			switch grantCalls {
@@ -230,7 +230,8 @@ func TestCoinRechargeRetriesAgainstMockProvider(t *testing.T) {
 		SELECT p.id, 100, 'RAZORPAY', 'PENDING_PFF_SYNC', fixture.reference, fixture.payload
 		FROM players p CROSS JOIN (VALUES
 			('pay_legacy_purchase', jsonb_build_object('pffRetryCount', 1)),
-			('pay_legacy_recharge', jsonb_build_object('pffRetryCount', 1, 'pffGrantUserId', ?::text))
+			('pay_legacy_recharge', jsonb_build_object('pffRetryCount', 1, 'pffGrantUserId', ?::text)),
+			('pay_legacy_internal_id', jsonb_build_object('pffRetryCount', 1, 'pffGrantUserId', '42'))
 		) AS fixture(reference, payload) WHERE p.gamer_uid = ?`, gamerID, gamerID).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -253,4 +254,12 @@ func TestCoinRechargeRetriesAgainstMockProvider(t *testing.T) {
 	if len(legacyGranted) != len(legacyGrants) {
 		t.Fatalf("not all legacy grants retried: %v", legacyGranted)
 	}
+	var mismatchedStatus string
+	if err := db.Raw("SELECT status FROM recharges WHERE reference = 'pay_legacy_internal_id'").Row().Scan(&mismatchedStatus); err != nil {
+		t.Fatal(err)
+	}
+	if mismatchedStatus != grantPending {
+		t.Fatalf("legacy grant using the internal account ID should stay pending, got %s", mismatchedStatus)
+	}
+
 }

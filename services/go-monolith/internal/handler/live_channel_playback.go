@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -84,7 +85,12 @@ func (h *LiveChannelHandler) Playback(w http.ResponseWriter, r *http.Request) {
 			writeHandlerError(w, http.StatusUnauthorized, errors.New("Sign in to watch this live channel."))
 			return
 		}
-		if active, _ := h.subscriptions.HasActiveSubscription(r.Context(), userID); !active {
+		activeSubscription, err := h.subscriptions.LookupActiveSubscription(r.Context(), userID)
+		if err != nil {
+			writeHandlerError(w, http.StatusInternalServerError, fmt.Errorf("check live channel subscription: %w", err))
+			return
+		}
+		if activeSubscription == nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{

@@ -3,7 +3,14 @@ import type { AuthProvider } from "@refinedev/core";
 import { API_BASE, apiGet, clearPortalSession, hasPortalSession, PortalHttpError, USER_KEY } from "./api";
 import { captureAdminException, isProducerPortalContext } from "./monitoring";
 
+let adminSessionCheck: Promise<boolean> | undefined;
 export async function hasAdminSession(): Promise<boolean> {
+  if (isProducerPortalContext() || !hasPortalSession()) return false;
+  // Share only concurrent checks, never cache authorization across requests.
+  return adminSessionCheck ??= checkAdminSession().finally(() => { adminSessionCheck = undefined; });
+}
+
+async function checkAdminSession(): Promise<boolean> {
   if (isProducerPortalContext() || !hasPortalSession()) return false;
   try {
     const session = await apiGet<{ allowed: boolean }>("/admin/session");

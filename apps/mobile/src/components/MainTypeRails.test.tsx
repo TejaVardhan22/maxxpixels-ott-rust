@@ -21,7 +21,6 @@ test('opens a language rail as its own list without changing the home filters', 
           portalMode="all_indian"
           selectedTypeId={MAIN_TYPE_IDS.MOVIES}
           selectedIndianLanguage="all"
-          continueWatching={[]}
           moviesPool={[...teluguMovies, ...hindiMovies]}
           podcastsPool={[]}
           songsPool={[]}

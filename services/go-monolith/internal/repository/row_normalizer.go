@@ -3,6 +3,7 @@ package repository
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -437,46 +438,46 @@ func SanitizeCastBody(body map[string]interface{}) map[string]interface{} {
 
 // LanguageWhere builds the SQL WHERE fragment for language-filtered catalog queries.
 func LanguageWhere(lang string) (string, []interface{}) {
-	l := strings.ToLower(strings.TrimSpace(lang))
-	kannada := []string{"kannada", "kn"}
-	alias := map[string][]string{
-		"hindi": {"hindi", "hi"}, "tamil": {"tamil", "ta"}, "telugu": {"telugu", "te"}, "malayalam": {"malayalam", "ml"},
-		"marathi": {"marathi", "mr"}, "bengali": {"bengali", "bn"}, "gujarati": {"gujarati", "gu"}, "punjabi": {"punjabi", "pa"},
-		"odia": {"odia", "or"}, "assamese": {"assamese", "as"}, "urdu": {"urdu", "ur"}, "bhojpuri": {"bhojpuri", "bho"},
-		"kannada": {"kannada", "kn"}, "english": {"english", "en"},
+	requested := strings.ToLower(strings.TrimSpace(lang))
+	kannada := []string{"kannada", "kn", "kan"}
+	aliases := [][]string{
+		kannada, {"hindi", "hi"}, {"tamil", "ta"}, {"telugu", "te"}, {"malayalam", "ml"},
+		{"marathi", "mr"}, {"bengali", "bn"}, {"gujarati", "gu"}, {"punjabi", "pa"},
+		{"odia", "or", "od", "oriya", "ori"}, {"assamese", "as"}, {"urdu", "ur"}, {"bhojpuri", "bho"},
+		{"english", "en"},
 	}
-	matchAny := func(vals []string) (string, []interface{}) {
-		ph := make([]string, 0, len(vals))
-		args := make([]interface{}, 0, len(vals))
-		for _, v := range vals {
-			ph = append(ph, "?")
-			args = append(args, v)
-		}
-		return "LOWER(COALESCE(original_language_code,'')) IN (" + strings.Join(ph, ",") + ")", args
-	}
-	switch l {
-	case "kannada", "kn":
-		return matchAny(kannada)
-	case "non-kannada", "non_kannada", "all_indian", "all-indian", "allindian", "except-kannada":
-		ph := make([]string, 0, len(kannada))
-		args := make([]interface{}, 0, len(kannada))
-		for _, v := range kannada {
-			ph = append(ph, "?")
-			args = append(args, v)
-		}
-		return "LOWER(COALESCE(original_language_code,'')) NOT IN (" + strings.Join(ph, ",") + ") AND COALESCE(original_language_code,'')<>''", args
-	case "all", "":
-		return "1=1", nil
-	default:
-		if vals, ok := alias[l]; ok {
-			return matchAny(vals)
-		}
-		for _, vals := range alias {
-			if l == vals[1] {
-				return matchAny(vals)
+	const contentLanguage = "LOWER(TRIM(COALESCE(contents.original_language_code,'')))"
+	matchAny := func(values []string) (string, []interface{}) {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(values)), ",")
+		args := make([]interface{}, 0, len(values)*3)
+		for range 3 {
+			for _, value := range values {
+				args = append(args, value)
 			}
 		}
-		return "LOWER(COALESCE(original_language_code,'')) = ?", []interface{}{l}
+		// The Admin language catalog can introduce codes absent from historical content rows.
+		return contentLanguage + " IN (" + placeholders + ") OR EXISTS (" +
+			"SELECT 1 FROM languages lang WHERE " +
+			"(LOWER(TRIM(lang.code)) IN (" + placeholders + ") OR LOWER(TRIM(lang.name)) IN (" + placeholders + ")) " +
+			"AND " + contentLanguage + " IN (LOWER(TRIM(lang.code)), LOWER(TRIM(lang.name))))", args
+	}
+
+	switch requested {
+	case "all", "":
+		return "1=1", nil
+	case "non-kannada", "non_kannada", "all_indian", "all-indian", "allindian", "except-kannada":
+		where, args := matchAny(kannada)
+		return "NOT (" + where + ") AND " + contentLanguage + " <> ''", args
+	default:
+		values := []string{requested}
+		for _, group := range aliases {
+			if slices.Contains(group, requested) {
+				values = group
+				break
+			}
+		}
+		where, args := matchAny(values)
+		return "(" + where + ")", args
 	}
 }
 

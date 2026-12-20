@@ -129,10 +129,12 @@ export type HomeInitialData = {
  */
 export async function fetchHomeInitialData(): Promise<HomeInitialData> {
   try {
-    const gql = await executeWebGraphQL<{
+    const [gql, cmsSections] = await Promise.all([executeWebGraphQL<{
       home?: { banners?: Banner[]; sections?: Section[]; categories?: Category[] };
       browse?: { items?: ContentItem[] };
-    }>(WEB_HOME_GRAPHQL_QUERY, { platform: 'WEB', language: '' });
+    }>(WEB_HOME_GRAPHQL_QUERY, { platform: 'WEB', language: '' }),
+      serverPostJson<ApiListResponse<Section[]>>('cms/sections'),
+    ]);
 
     if (gql?.home || gql?.browse) {
       const wrap = <T,>(arr: T[]): ApiListResponse<T[]> => ({
@@ -142,7 +144,7 @@ export async function fetchHomeInitialData(): Promise<HomeInitialData> {
       });
       return {
         banners: wrap(gql.home?.banners ?? []),
-        sections: wrap(gql.home?.sections ?? []),
+        sections: cmsSections,
         categories: wrap(gql.home?.categories ?? []),
         latest: wrap(gql.browse?.items ?? []),
       };

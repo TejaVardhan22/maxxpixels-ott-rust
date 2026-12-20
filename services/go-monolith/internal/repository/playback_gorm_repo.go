@@ -85,8 +85,8 @@ func (r *playbackGormRepo) HasActiveTVODPurchase(ctx context.Context, userID, co
 	return active, err
 }
 
-func (r *playbackGormRepo) HasActiveSubscription(ctx context.Context, userID int64) (bool, map[string]interface{}) {
-	return hasActiveSubscriptionQuery(ctx, r.db, r.schema, userID)
+func (r *playbackGormRepo) LookupActiveSubscription(ctx context.Context, userID int64) (map[string]interface{}, error) {
+	return lookupActiveSubscription(ctx, r.db, r.schema, userID)
 }
 
 func (r *playbackGormRepo) ResolveDefaultProfileID(ctx context.Context, userID int64) int64 {
@@ -389,6 +389,7 @@ func (r *playbackGormRepo) ListContinueWatching(ctx context.Context, userID int6
 		       COALESCE(c.landscape_image_url, '') AS landscape_image_url,
 		       COALESCE(c.content_type, c.type, 'MOVIE') AS content_type,
 		       COALESCE(c.type, c.content_type, 'MOVIE') AS type,
+		       COALESCE(c.original_language_code, '') AS original_language_code,
 		       COALESCE(c.slug, '') AS slug
 		FROM watch_history wh
 		LEFT JOIN contents c ON c.id = wh.content_id

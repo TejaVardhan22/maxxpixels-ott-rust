@@ -35,7 +35,7 @@ import {
   SoundOutlined,
   CrownOutlined,
 } from "@ant-design/icons";
-import { apiGet, extractArray, clearPortalSession, USER_KEY } from "../providers/api";
+import { apiGet, clearPortalSession, USER_KEY } from "../providers/api";
 
 const getUser = () => {
   try {
@@ -53,19 +53,16 @@ export const Sidebar: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    let inFlight = false;
     const loadPending = async () => {
+      if (inFlight || document.visibilityState !== "visible") return;
+      inFlight = true;
       try {
-        const subRes = await apiGet("/admin/content/submissions?status=ALL");
-        if (!active) return;
-        const list = extractArray(subRes);
-        const count = list.filter((item: any) => {
-          const st = String(item?.status || "").toUpperCase();
-          return st === "SUBMITTED" || st === "KYC_SUBMITTED";
-        }).length;
-        setPendingReviews(count);
+        const res = await apiGet<{ count: number }>("/admin/content/submissions/pending-count");
+        if (active) setPendingReviews(Number(res.count ?? 0));
       } catch {
-        // ignore background badge error
-      }
+        // Keep the last known count if the service is unavailable.
+      } finally { inFlight = false; }
     };
     loadPending();
     const timer = setInterval(loadPending, 60000);
