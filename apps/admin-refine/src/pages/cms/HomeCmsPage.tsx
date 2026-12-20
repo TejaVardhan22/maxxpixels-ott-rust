@@ -36,6 +36,7 @@ type CatalogOption = { value: string; label: string };
 export const HomeCmsPage: React.FC = () => {
   const [sections, setSections] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [mutatingId, setMutatingId] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<any>(null);
   const [form] = Form.useForm();
@@ -168,11 +169,17 @@ export const HomeCmsPage: React.FC = () => {
   };
 
   const toggleActive = async (rec: any, active: boolean) => {
+    if (mutatingId !== null) return;
+    setMutatingId(String(rec.id));
     try {
-      await apiPut(`/admin/cms/sections/${rec.id}`, { ...rec, active, isActive: active });
-      loadSections();
+      await apiPut(`/admin/cms/sections/${rec.id}`, { active });
+      setSections(rows => rows.map(row => row.id === rec.id ? { ...row, active, isActive: active, is_active: active } : row));
+      message.success(active ? "Home row activated" : "Home row hidden");
+      await loadSections();
     } catch (e: any) {
       message.error(e.message || "Failed to toggle row");
+    } finally {
+      setMutatingId(null);
     }
   };
 
@@ -186,23 +193,29 @@ export const HomeCmsPage: React.FC = () => {
     try {
       await Promise.all(
         copy.map((s, idx) =>
-          apiPut(`/admin/cms/sections/${s.id}`, { ...s, displayOrder: idx + 1 }).catch(() => null)
+          apiPut(`/admin/cms/sections/${s.id}`, { displayOrder: idx + 1 })
         )
       );
       message.success("Row order saved");
       loadSections();
     } catch (e: any) {
       message.error(e.message || "Failed to reorder");
+      loadSections();
     }
   };
 
   const deleteSection = async (id: string | number) => {
+    if (mutatingId !== null) return;
+    setMutatingId(String(id));
     try {
       await apiDelete(`/admin/cms/sections/${id}`);
+      setSections(rows => rows.filter(row => String(row.id) !== String(id)));
       message.success("Home row deleted");
-      loadSections();
+      await loadSections();
     } catch (e: any) {
       message.error(e.message || "Failed to delete row");
+    } finally {
+      setMutatingId(null);
     }
   };
 
@@ -291,6 +304,8 @@ export const HomeCmsPage: React.FC = () => {
               render: (_: any, r: any) => (
                 <Switch
                   checked={r.active !== false && r.isActive !== false}
+                  loading={mutatingId === String(r.id)}
+                  disabled={mutatingId !== null}
                   onChange={(val) => toggleActive(r, val)}
                 />
               ),
@@ -302,8 +317,8 @@ export const HomeCmsPage: React.FC = () => {
                 <Space>
                   <Button size="small" icon={<AppstoreAddOutlined />} title="Attach Title" onClick={() => openAttachModal(r)} />
                   <Button size="small" icon={<EditOutlined />} onClick={() => openModal(r)} />
-                  <Popconfirm title="Delete home row?" onConfirm={() => deleteSection(r.id)}>
-                    <Button size="small" danger icon={<DeleteOutlined />} />
+                  <Popconfirm title="Delete home row?" description="Attached titles will remain in the catalog." onConfirm={() => deleteSection(r.id)} disabled={mutatingId !== null}>
+                    <Button size="small" danger icon={<DeleteOutlined />} disabled={mutatingId !== null} />
                   </Popconfirm>
                 </Space>
               ),

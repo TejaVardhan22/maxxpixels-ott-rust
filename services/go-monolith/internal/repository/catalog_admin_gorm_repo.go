@@ -1093,6 +1093,10 @@ func normalizeSectionRow(row map[string]interface{}) map[string]interface{} {
 			normalized["section_type"] = legacyType
 		}
 	}
+	if active, ok := normalized["is_active"].(bool); ok {
+		normalized["active"] = active
+		normalized["isActive"] = active
+	}
 	return normalized
 }
 
@@ -1100,13 +1104,41 @@ func (r *catalogAdminGormRepo) UpdateTableRow(ctx context.Context, table string,
 	delete(body, "id")
 	body["updated_at"] = time.Now().UTC()
 	clean := r.schema.FilterColumns(table, body)
+	if table == "sections" {
+		if _, requested := body["is_active"]; requested {
+			if _, writable := clean["is_active"]; !writable {
+				return errors.New("sections.is_active is not available in the database schema")
+			}
+		}
+	}
 	if len(clean) == 0 {
 		return nil
 	}
-	return r.db.WithContext(ctx).Table(table).Where("id = ?", id).Updates(clean).Error
+	result := r.db.WithContext(ctx).Table(table).Where("id = ?", id).Updates(clean)
+	if table == "sections" && result.Error == nil && result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }
 
 func (r *catalogAdminGormRepo) DeleteTableRow(ctx context.Context, table string, id int64) error {
+	if table == "sections" {
+		// Remove only CMS associations, never the underlying content. A failed
+		// parent delete rolls back the link deletion as well.
+		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec("DELETE FROM section_items WHERE section_id = ?", id).Error; err != nil {
+				return err
+			}
+			result := tx.Exec("DELETE FROM sections WHERE id = ?", id)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 {
+				return gorm.ErrRecordNotFound
+			}
+			return nil
+		})
+	}
 	return r.db.WithContext(ctx).Table(table).Where("id = ?", id).Delete(nil).Error
 }
 

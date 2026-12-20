@@ -421,6 +421,9 @@ func (s *CatalogDomainService) CreateTableRow(ctx context.Context, table string,
 		return s.createLiveChannel(ctx, clean)
 	}
 	if table == "sections" {
+		if err := setSectionVisibility(clean, body); err != nil {
+			return nil, err
+		}
 		setSectionTypeColumns(clean, body, "CURATED")
 		if slug, _ := clean["slug"].(string); strings.TrimSpace(slug) == "" {
 			if title, _ := clean["title"].(string); strings.TrimSpace(title) != "" {
@@ -491,9 +494,43 @@ func (s *CatalogDomainService) UpdateTableRow(ctx context.Context, table string,
 		return mapLiveChannelWriteError(s.repo.UpdateTableRow(ctx, table, id, clean))
 	}
 	if table == "sections" {
+		if err := setSectionVisibility(clean, body); err != nil {
+			return err
+		}
 		setSectionTypeColumns(clean, body, "")
+		return mapSectionWriteError(s.repo.UpdateTableRow(ctx, table, id, clean))
 	}
 	return s.repo.UpdateTableRow(ctx, table, id, clean)
+}
+
+// Admin clients may send a complete row with stale snake_case aliases. The
+// explicit visibility control must take precedence, including false.
+func setSectionVisibility(clean, body map[string]interface{}) error {
+	for _, key := range []string{"active", "isActive", "is_active"} {
+		value, present := body[key]
+		if !present || value == nil {
+			continue
+		}
+		active, ok := value.(bool)
+		if !ok {
+			return BadRequestErr("Home row visibility must be true or false")
+		}
+		clean["is_active"] = active
+		return nil
+	}
+	delete(clean, "is_active")
+	return nil
+}
+
+func mapSectionWriteError(err error) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return NotFoundErr("Home row not found")
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		return NewServiceErrorWithCause(409, "Home row is linked to other records and cannot be removed", err)
+	}
+	return err
 }
 
 // Keep both column names in sync. The repository filters out columns absent from the schema.
@@ -514,7 +551,11 @@ func setSectionTypeColumns(clean, body map[string]interface{}, fallback string) 
 }
 
 func (s *CatalogDomainService) DeleteTableRow(ctx context.Context, table string, id int64) error {
-	return s.repo.DeleteTableRow(ctx, table, id)
+	err := s.repo.DeleteTableRow(ctx, table, id)
+	if table == "sections" {
+		return mapSectionWriteError(err)
+	}
+	return err
 }
 
 func (s *CatalogDomainService) ListSectionItems(ctx context.Context, sectionID int64) ([]map[string]interface{}, error) {

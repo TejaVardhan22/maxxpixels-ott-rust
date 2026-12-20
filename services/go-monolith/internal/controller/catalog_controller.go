@@ -788,8 +788,8 @@ func (c *CatalogController) AdminSections(w http.ResponseWriter, r *http.Request
 		return
 	}
 	sectionID, err := strconv.ParseInt(parts[0], 10, 64)
-	if err != nil {
-		http.Error(w, "invalid id", http.StatusBadRequest)
+	if err != nil || sectionID <= 0 {
+		WriteErrorJSON(w, http.StatusBadRequest, "Invalid home row ID")
 		return
 	}
 	if len(parts) == 2 && parts[1] == "items" {
@@ -815,12 +815,23 @@ func (c *CatalogController) AdminSections(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if len(parts) == 3 && parts[1] == "items" && r.Method == http.MethodDelete {
-		itemID, _ := strconv.ParseInt(parts[2], 10, 64)
-		_ = c.svc.RemoveSectionItem(r.Context(), sectionID, itemID)
+		itemID, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil || itemID <= 0 {
+			WriteErrorJSON(w, http.StatusBadRequest, "Invalid home row item ID")
+			return
+		}
+		if err := c.svc.RemoveSectionItem(r.Context(), sectionID, itemID); err != nil {
+			WriteServiceError(w, err)
+			return
+		}
 		WriteJSON(w, map[string]interface{}{"id": itemID, "status": "deleted"})
 		return
 	}
-	c.AdminSimpleCRUD("sections", service.SectionCols)(w, r)
+	if len(parts) != 1 {
+		WriteErrorJSON(w, http.StatusNotFound, "Home row endpoint not found")
+		return
+	}
+	c.handleTableItemMutation(w, r, "sections", sectionID, service.SectionCols)
 }
 
 func (c *CatalogController) AdminIntroVideo(w http.ResponseWriter, r *http.Request) {
