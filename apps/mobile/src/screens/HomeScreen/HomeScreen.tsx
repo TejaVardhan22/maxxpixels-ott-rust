@@ -16,7 +16,6 @@ import { FeaturedHeadingRow } from '../../components/FeaturedHeadingRow';
 import { FeedUpgradeBanner } from '../../components/FeedUpgradeBanner';
 import { AdMobBanner } from '../../components/AdMobBanner';
 import { EmptyStateView } from '../../components/EmptyStateView';
-import { MainTypeRails } from '../../components/MainTypeRails';
 import { ContentRail, RailVariant } from '../../components/ContentRail';
 import { LiveChannelRail } from '../../components/LiveChannelRail';
 import { isKannadaLiveChannel, listLiveChannels, type LiveChannel } from '../../services/liveChannelService';
@@ -54,50 +53,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     selectedTypeId,
     activeHomeType,
     homeRails,
-    setSelectedTypeId,
     selectedIndianLanguage,
     portalPills,
     indianLanguagePills,
     activePillId,
     handlePillSelect,
     heroBanners,
-    filteredSections,
-    filteredAllItems,
     filteredContinueWatching,
     continueWatchingSection,
-    moviesPool,
-    podcastsPool,
-    songsPool,
-    seriesPool,
-    microDramaPool,
-    shortsPool,
-    aiCinemaPool,
-    teluguPool,
-    tamilPool,
-    hindiPool,
-    malayalamPool,
-    otherIndianPool,
-    teluguMovies,
-    tamilMovies,
-    hindiMovies,
-    malayalamMovies,
-    otherIndianMovies,
-    teluguSongs,
-    tamilSongs,
-    hindiSongs,
-    malayalamSongs,
-    otherIndianSongs,
-    teluguSeries,
-    tamilSeries,
-    hindiSeries,
-    malayalamSeries,
-    teluguPodcasts,
-    tamilPodcasts,
-    hindiPodcasts,
-    malayalamPodcasts,
     loading,
     refreshing,
-    loadingLanguage,
     error,
     watchlistMap,
     onRefresh,
@@ -215,16 +180,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         />
 
         {/* 4. RAILS CONTENT SECTION */}
-        {(loading || loadingLanguage) && filteredAllItems.length === 0 ? (
+        {loading && homeRails.length === 0 ? (
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="large" color="#E50914" />
           </View>
-        ) : filteredAllItems.length === 0 && filteredSections.length === 0 ? (
+        ) : homeRails.length === 0 ? (
           <EmptyStateView
-            title={error ? 'Unable to load the catalog' : `No ${featuredTitle} content available`}
-            subtitle={error ? 'Pull down to try again.' : 'Exciting new releases and titles are arriving soon!'}
+            title={error ? 'Unable to load the catalog' : `No ${featuredTitle} collections available`}
+            subtitle={error ? 'Pull down to try again.' : 'Check back for new collections.'}
           />
-        ) : homeRails.length > 0 ? (
+        ) : (
           <>
             {homeRails.map((rail) => (
               <ContentRail
@@ -239,47 +204,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               />
             ))}
           </>
-        ) : (
-          <MainTypeRails
-            portalMode={portalMode}
-            selectedTypeId={typeof selectedTypeId === 'number' ? selectedTypeId : MAIN_TYPE_IDS.ALL}
-            selectedIndianLanguage={selectedIndianLanguage}
-            moviesPool={moviesPool}
-            podcastsPool={podcastsPool}
-            songsPool={songsPool}
-            seriesPool={seriesPool}
-            microDramaPool={microDramaPool}
-            shortsPool={shortsPool}
-            aiCinemaPool={aiCinemaPool}
-            teluguPool={teluguPool}
-            tamilPool={tamilPool}
-            hindiPool={hindiPool}
-            malayalamPool={malayalamPool}
-            otherIndianPool={otherIndianPool}
-            teluguMovies={teluguMovies}
-            tamilMovies={tamilMovies}
-            hindiMovies={hindiMovies}
-            malayalamMovies={malayalamMovies}
-            otherIndianMovies={otherIndianMovies}
-            teluguSongs={teluguSongs}
-            tamilSongs={tamilSongs}
-            hindiSongs={hindiSongs}
-            malayalamSongs={malayalamSongs}
-            otherIndianSongs={otherIndianSongs}
-            teluguSeries={teluguSeries}
-            tamilSeries={tamilSeries}
-            hindiSeries={hindiSeries}
-            malayalamSeries={malayalamSeries}
-            teluguPodcasts={teluguPodcasts}
-            tamilPodcasts={tamilPodcasts}
-            hindiPodcasts={hindiPodcasts}
-            malayalamPodcasts={malayalamPodcasts}
-            filteredAllItems={filteredAllItems}
-            filteredSections={filteredSections}
-            onItemPress={(item) => navigation.navigate('Details', { movie: item })}
-            onSeeAllPress={(params) => navigation.navigate('CategoryContent', params)}
-            onTypeSelect={(typeId) => setSelectedTypeId(typeId)}
-          />
         )}
 
         {/* 5. GOOGLE ADMOB BANNER */}

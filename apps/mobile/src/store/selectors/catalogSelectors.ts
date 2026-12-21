@@ -339,7 +339,7 @@ const selectScopedSections = createSelector(
 
 export const selectFilteredSections = createSelector(
   [selectScopedSections],
-  (sections) => sections.filter((section) => section.sectionType !== 'HERO_BANNER')
+  (sections) => sections.filter((section) => section.sectionType !== 'HERO_BANNER' && section.sectionType !== 'CONTINUE_WATCHING')
 );
 
 export const selectHeroBanners = createSelector(
@@ -390,95 +390,15 @@ export const selectHeroBanners = createSelector(
   }
 );
 
+// Content rails are curated exclusively by CMS. Never turn raw catalog items into extra rails.
 export const selectHomeRails = createSelector(
-  [selectFilteredSections, selectFilteredAllItems, selectHomeContentTypes, selectActiveHomeType, selectPortalMode, selectSelectedIndianLanguage, selectIndianLanguagePills, selectLanguages],
-  (sections, items, types, activeType, portal, selectedLanguage, languagePills, languages) => {
-    const rails = sections.map((section) => ({
-      key: `section-${section.id}`,
-      title: section.title,
-      items: section.sectionType === 'TOP_10' ? section.data.slice(0, 10) : section.data,
-      landscape: section.landscape,
-      square: section.square,
-      ranked: section.sectionType === 'TOP_10',
-    }));
-    const allTypes = activeType.id === MAIN_TYPE_IDS.ALL;
-    const shown = new Set(sections.flatMap((section) => section.data.map((item) => String(item.id))));
-    if (portal === 'all_indian' && selectedLanguage === 'all') {
-      for (const language of languagePills) {
-        if (!language.langKey || language.langKey === 'all') continue;
-        const group = items.filter((item) =>
-          !shown.has(String(item.id)) && matchesIndianSubLanguage(item, language.langKey!, languages)
-        ).sort(sortByLatest);
-        if (!group.length) continue;
-        group.forEach((item) => shown.add(String(item.id)));
-        rails.push({
-          key: language.id.toString(),
-          title: allTypes ? language.label : `${language.label} ${activeType.label}`,
-          items: group,
-          landscape: undefined,
-          square: undefined,
-          ranked: false,
-        });
-      }
-      const otherTitles = items.filter((item) => !shown.has(String(item.id))).sort(sortByLatest);
-      if (otherTitles.length > 0) {
-        rails.push({
-          key: 'other-indian-titles',
-          title: allTypes ? 'More Titles' : `More ${activeType.label}`,
-          items: otherTitles,
-          landscape: undefined,
-          square: undefined,
-          ranked: false,
-        });
-      }
-      return rails;
-    }
-    if (!allTypes) {
-      const remaining = items.filter((item) => !shown.has(String(item.id))).sort(sortByLatest);
-      if ((activeType.backendId || rails.length > 0) && remaining.length > 0) {
-        rails.push({ key: `type-${activeType.id}`, title: rails.length ? `More ${activeType.label}` : activeType.label, items: remaining, landscape: undefined, square: undefined, ranked: false });
-      }
-      return rails;
-    }
-
-    const hasBackendTypes = types.some((type) => type.backendId);
-    if (!hasBackendTypes && rails.length === 0) return rails;
-    const curatedTypes = new Set(sections.flatMap((section) =>
-      section.data.map((item) => getHomeContentTypeId(item, types))
-    ));
-    const itemsByType = new Map<typeof activeType.id, CatalogItem[]>();
-    const remaining: CatalogItem[] = [];
-    for (const item of items) {
-      if (shown.has(String(item.id))) continue;
-      const typeId = getHomeContentTypeId(item, types);
-      if (!hasBackendTypes || curatedTypes.has(typeId)) {
-        remaining.push(item);
-        continue;
-      }
-      const group = itemsByType.get(typeId) ?? [];
-      group.push(item);
-      itemsByType.set(typeId, group);
-    }
-    for (const type of types) {
-      const group = itemsByType.get(type.id);
-      if (group?.length) {
-        rails.push({ key: `type-${type.id}`, title: type.label, items: group.sort(sortByLatest), landscape: undefined, square: undefined, ranked: false });
-      }
-    }
-    if (remaining.length > 0) {
-      rails.push({
-        key: 'more-portal-titles',
-        title: 'More Titles',
-        items: remaining.sort((a, b) => {
-          const dateA = Date.parse(a.createdAt ?? '') || 0;
-          const dateB = Date.parse(b.createdAt ?? '') || 0;
-          return dateB - dateA || sortByLatest(a, b);
-        }),
-        landscape: undefined,
-        square: undefined,
-        ranked: false,
-      });
-    }
-    return rails;
-  }
+  [selectFilteredSections],
+  (sections) => sections.map((section) => ({
+    key: `section-${section.id}`,
+    title: section.title,
+    items: section.sectionType === 'TOP_10' ? section.data.slice(0, 10) : section.data,
+    landscape: section.landscape,
+    square: section.square,
+    ranked: section.sectionType === 'TOP_10',
+  }))
 );

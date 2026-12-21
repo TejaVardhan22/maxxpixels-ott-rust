@@ -15,55 +15,22 @@ import {
   toggleWatchlistThunk,
 } from '../store/slices/engagementSlice';
 import {
-  selectAiCinemaPool,
   selectActiveHomeType,
   selectAvailableMainTypes,
   selectCatalogError,
   selectCatalogLoading,
   selectCatalogRefreshing,
   selectContinueWatchingSection,
-  selectFilteredAllItems,
   selectFilteredContinueWatching,
-  selectFilteredSections,
   selectHeroBanners,
   selectHomeContentTypes,
   selectHomeRails,
-  selectHindiMovies,
-  selectHindiPodcasts,
-  selectHindiPool,
-  selectHindiSeries,
-  selectHindiSongs,
   selectIndianLanguagePills,
   selectLanguages,
-  selectLoadingLanguage,
-  selectMalayalamMovies,
-  selectMalayalamPodcasts,
-  selectMalayalamPool,
-  selectMalayalamSeries,
-  selectMalayalamSongs,
-  selectMicroDramaPool,
-  selectMoviesPool,
-  selectOtherIndianMovies,
-  selectOtherIndianPool,
-  selectOtherIndianSongs,
-  selectPodcastsPool,
   selectPortalMode,
   selectPortalPills,
   selectSelectedIndianLanguage,
   selectSelectedTypeId,
-  selectSeriesPool,
-  selectShortsPool,
-  selectSongsPool,
-  selectTamilMovies,
-  selectTamilPodcasts,
-  selectTamilPool,
-  selectTamilSeries,
-  selectTamilSongs,
-  selectTeluguMovies,
-  selectTeluguPodcasts,
-  selectTeluguPool,
-  selectTeluguSeries,
-  selectTeluguSongs,
   selectWatchlistMap,
 } from '../store/selectors/catalogSelectors';
 import { CatalogItem, HomeTypeId } from '../types';
@@ -84,57 +51,15 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
   const selectedIndianLanguage = useAppSelector(selectSelectedIndianLanguage);
   const languages = useAppSelector(selectLanguages);
   const heroBanners = useAppSelector((state) => selectHeroBanners(state, isSubscriber));
-  const filteredSections = useAppSelector((state) => selectFilteredSections(state, isSubscriber));
-  const filteredAllItems = useAppSelector(selectFilteredAllItems);
   const filteredContinueWatching = useAppSelector(selectFilteredContinueWatching);
   const continueWatchingSection = useAppSelector(selectContinueWatchingSection);
   const availableMainTypes = useAppSelector(selectAvailableMainTypes);
   const indianLanguagePills = useAppSelector(selectIndianLanguagePills);
   const portalPills = useAppSelector(selectPortalPills);
 
-  // Main Type Pools
-  const moviesPool = useAppSelector(selectMoviesPool);
-  const podcastsPool = useAppSelector(selectPodcastsPool);
-  const songsPool = useAppSelector(selectSongsPool);
-  const seriesPool = useAppSelector(selectSeriesPool);
-  const microDramaPool = useAppSelector(selectMicroDramaPool);
-  const shortsPool = useAppSelector(selectShortsPool);
-  const aiCinemaPool = useAppSelector(selectAiCinemaPool);
-
-  // Language Pools (Strictly Non-Kannada)
-  const teluguPool = useAppSelector(selectTeluguPool);
-  const tamilPool = useAppSelector(selectTamilPool);
-  const hindiPool = useAppSelector(selectHindiPool);
-  const malayalamPool = useAppSelector(selectMalayalamPool);
-  const otherIndianPool = useAppSelector(selectOtherIndianPool);
-
-  // Type + Language breakdown pools
-  const teluguMovies = useAppSelector(selectTeluguMovies);
-  const tamilMovies = useAppSelector(selectTamilMovies);
-  const hindiMovies = useAppSelector(selectHindiMovies);
-  const malayalamMovies = useAppSelector(selectMalayalamMovies);
-  const otherIndianMovies = useAppSelector(selectOtherIndianMovies);
-
-  const teluguSongs = useAppSelector(selectTeluguSongs);
-  const tamilSongs = useAppSelector(selectTamilSongs);
-  const hindiSongs = useAppSelector(selectHindiSongs);
-  const malayalamSongs = useAppSelector(selectMalayalamSongs);
-  const otherIndianSongs = useAppSelector(selectOtherIndianSongs);
-
-  const teluguSeries = useAppSelector(selectTeluguSeries);
-  const tamilSeries = useAppSelector(selectTamilSeries);
-  const hindiSeries = useAppSelector(selectHindiSeries);
-  const malayalamSeries = useAppSelector(selectMalayalamSeries);
-
-  const teluguPodcasts = useAppSelector(selectTeluguPodcasts);
-  const tamilPodcasts = useAppSelector(selectTamilPodcasts);
-  const hindiPodcasts = useAppSelector(selectHindiPodcasts);
-  const malayalamPodcasts = useAppSelector(selectMalayalamPodcasts);
-
   const loading = useAppSelector(selectCatalogLoading);
   const typesReady = useAppSelector((state) => state.catalog.homeTypesReady);
   const refreshing = useAppSelector(selectCatalogRefreshing);
-  const loadingLanguage = useAppSelector(selectLoadingLanguage);
   const error = useAppSelector(selectCatalogError);
   const watchlistMap = useAppSelector(selectWatchlistMap);
 
@@ -259,42 +184,9 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
     handlePillSelect,
     languages,
     heroBanners,
-    filteredSections,
-    filteredAllItems,
     filteredContinueWatching,
-    moviesPool,
-    podcastsPool,
-    songsPool,
-    seriesPool,
-    microDramaPool,
-    shortsPool,
-    aiCinemaPool,
-    teluguPool,
-    tamilPool,
-    hindiPool,
-    malayalamPool,
-    otherIndianPool,
-    teluguMovies,
-    tamilMovies,
-    hindiMovies,
-    malayalamMovies,
-    otherIndianMovies,
-    teluguSongs,
-    tamilSongs,
-    hindiSongs,
-    malayalamSongs,
-    otherIndianSongs,
-    teluguSeries,
-    tamilSeries,
-    hindiSeries,
-    malayalamSeries,
-    teluguPodcasts,
-    tamilPodcasts,
-    hindiPodcasts,
-    malayalamPodcasts,
     loading,
     refreshing,
-    loadingLanguage,
     error,
     watchlistMap,
     onRefresh,

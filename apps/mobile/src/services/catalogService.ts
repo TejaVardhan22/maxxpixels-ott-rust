@@ -81,10 +81,8 @@ export class CatalogService {
 
   public static async getHomeSections(lang?: string): Promise<Pick<HomeCatalogResult, 'sections' | 'latest' | 'errors'>> {
     const errors: string[] = [];
-    const sectionRows = await this.readHomeRows('cms/sections', lang).catch((error) => {
-      errors.push(error.message || 'Failed to load CMS sections');
-      return [];
-    });
+    // A failed CMS request is not an empty catalog and must not fabricate a rail.
+    const sectionRows = await this.readHomeRows('cms/sections', lang);
     const isContinueWatchingSection = (s: any) => {
       const title = String(s.title || s.name || '').toLowerCase();
       const type = String(s.sectionType || s.section_type || s.type || '').toUpperCase();
@@ -122,24 +120,6 @@ export class CatalogService {
         };
       })
       .filter((section) => section.title && (section.sectionType === 'CONTINUE_WATCHING' || section.data.length > 0));
-
-    if (!sections.some((section) => section.data.length > 0)) {
-      const latest = (await this.readHomeRows('contents', lang, { size: 100, order_by: 'latest' }))
-        .map((item) => this.mapContentToCatalogItem(item))
-        .filter((item) => item.id && item.name && item.name !== 'Untitled');
-      if (latest.length > 0) {
-        sections.push({
-          id: -1,
-          videoType: 1,
-          title: 'Latest Releases',
-          landscape: false,
-          square: false,
-          sectionType: 'LATEST',
-          targetAudience: '',
-          data: latest,
-        });
-      }
-    }
 
     // Latest content: prefer sections with "recent" or "new" in title,
     // fallback to first section with data, then try "latest" or "trending"
