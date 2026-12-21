@@ -6,6 +6,7 @@ import Navbar from '@/components/layout/Navbar';
 import Footer from '@/components/layout/Footer';
 import { USER_SCOPED_PAGES } from '@/lib/userRoutes';
 import { useStoredUser } from '@/lib/auth';
+import { isPublicCatalogPath } from '@/lib/publicCatalogRoutes';
 
 const BARE_PATH_PREFIXES = ['/apple-design', '/stream', '/player', '/watch', '/login', '/register', '/subscription', '/paymentsuccess', '/paymentcancel', '/producer'];
 const PUBLIC_AUTH_PREFIXES = ['/login', '/register', '/auth', '/legal', '/producer'];
@@ -93,15 +94,16 @@ export function ConditionalChrome({ children }: { children: React.ReactNode }) {
     checkMaintenanceMode();
   }, []);
 
-  const isPublicAuthPage = PUBLIC_AUTH_PREFIXES.some((p) => pathname?.startsWith(p));
+  const isPublicAuthPage = PUBLIC_AUTH_PREFIXES.some((p) => pathname === p || pathname?.startsWith(p + '/'));
+  const isPublicPage = isPublicAuthPage || isPublicCatalogPath(pathname);
 
   useEffect(() => {
-    if (!authReady || isPublicAuthPage) return;
+    if (!authReady || isPublicPage) return;
     if (!isLoggedIn) {
       const next = pathname && pathname !== '/' ? `?redirect=${encodeURIComponent(pathname)}` : '';
       router.replace(`/login${next}`);
     }
-  }, [authReady, isLoggedIn, isPublicAuthPage, pathname, router]);
+  }, [authReady, isLoggedIn, isPublicPage, pathname, router]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -153,13 +155,13 @@ export function ConditionalChrome({ children }: { children: React.ReactNode }) {
     (BARE_PATH_PREFIXES.some((p) => pathname?.startsWith(p)) ?? false);
 
   if (bare) {
-    if (!isPublicAuthPage && (!authReady || !isLoggedIn)) {
+    if (!isPublicPage && (!authReady || !isLoggedIn)) {
       return <div className="min-h-screen bg-[#0A0A0A]" />;
     }
     return <>{children}</>;
   }
 
-  if (!isPublicAuthPage && (!authReady || !isLoggedIn)) {
+  if (!isPublicPage && (!authReady || !isLoggedIn)) {
     return <div className="min-h-screen bg-[#0A0A0A]" />;
   }
 

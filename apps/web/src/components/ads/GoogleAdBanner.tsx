@@ -77,7 +77,16 @@ function BannerUnit({
       requested.current = true;
       try {
         const adsWindow = window as Window & { adsbygoogle?: Record<string, unknown>[] };
+        // Queue the unit before loading the SDK; no global ad script on
+        // authentication, account, payment or empty catalogue screens.
         (adsWindow.adsbygoogle = adsWindow.adsbygoogle || []).push({});
+        if (!document.querySelector('script[src^="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"]')) {
+          const script = document.createElement('script');
+          script.async = true;
+          script.crossOrigin = 'anonymous';
+          script.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=' + encodeURIComponent(client);
+          document.head.appendChild(script);
+        }
       } catch {
         // Never retry a single ad unit automatically or interrupt playback.
       }
@@ -88,7 +97,7 @@ function BannerUnit({
       visibilityObserver.disconnect();
       document.removeEventListener('visibilitychange', reportIfVisible);
     };
-  }, [contentId, placement, slot]);
+  }, [client, contentId, placement, slot]);
 
   return (
     <div

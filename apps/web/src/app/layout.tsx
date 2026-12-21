@@ -64,6 +64,7 @@ export async function generateMetadata(): Promise<Metadata> {
       images: [brand.logoUrl || '/logo.png'],
     },
     other: {
+      'google-adsense-account': process.env.NEXT_PUBLIC_GOOGLE_ADSENSE_CLIENT_ID?.trim() || 'ca-pub-2191993313473081',
       ...(process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION ? { 'google-site-verification': process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION } : {}),
     },
   };
@@ -100,12 +101,6 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
         />
         {/* End Google Tag Manager */}
 
-        {/* Google AdSense Integration (Standard script tag avoids Next.js data-nscript attribute check error) */}
-        <script
-          async
-          src={`https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${process.env.NEXT_PUBLIC_GOOGLE_ADSENSE_CLIENT_ID || 'ca-pub-2191993313473081'}`}
-          crossOrigin="anonymous"
-        />
       </head>
       <body className="antialiased min-h-screen bg-app-bg text-white" suppressHydrationWarning>
         {/* Google Tag Manager (noscript) */}
