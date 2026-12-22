@@ -1106,7 +1106,7 @@ func (r *catalogAdminGormRepo) CreateSeries(ctx context.Context, body map[string
 
 func (r *catalogAdminGormRepo) GetSeries(ctx context.Context, id int64) (map[string]interface{}, error) {
 	var row map[string]interface{}
-	if err := r.db.WithContext(ctx).Table("contents").Select(seriesProjection("contents")).Where("id = ? AND "+seriesPredicate("contents"), id).First(&row).Error; err != nil {
+	if err := r.db.WithContext(ctx).Table("contents").Select(seriesProjection("contents")).Where("id = ? AND "+seriesPredicate("contents"), id).Take(&row).Error; err != nil {
 		return nil, err
 	}
 	return readSeriesMetadata(r.db.WithContext(ctx), id, row)
