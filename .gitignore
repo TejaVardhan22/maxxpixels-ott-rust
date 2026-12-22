@@ -39,3 +39,4 @@ services/go-monolith/data/
 
 # New Relic Android application token / mapping upload configuration
 apps/mobile/android/app/newrelic.properties
+services/go-api/games-service

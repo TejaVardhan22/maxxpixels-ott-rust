@@ -272,4 +272,38 @@ export class PaymentService {
     }
     return { orderId, keyId, amountPaise, currency, isFree: false, validityHours: order.validityHours };
   }
+
+  public static async createBuyOrder(item: CatalogItem): Promise<{
+    orderId: string;
+    keyId: string;
+    amountPaise: number;
+    currency: string;
+    isFree: boolean;
+    validityHours?: number;
+  }> {
+    const result = await ApiClient.postApi(
+      'payments/create-order',
+      { transaction_type: 'buy', content_id: item.id, ...(item.episodeId ? { episode_id: item.episodeId } : {}) },
+      { userToken: AuthService.authToken || undefined }
+    );
+    const payload = result?.data ?? result?.result ?? result;
+    const order = Array.isArray(payload) ? payload[0] : payload;
+    const currency = String(order?.currency || 'INR').toUpperCase();
+    if (order?.isFree === true && order.verified === true) {
+      return { orderId: '', keyId: '', amountPaise: 0, currency, isFree: true };
+    }
+
+    const amountPaise = order?.amount == null
+      ? Math.round(Number(order?.amountInRupees) * 100)
+      : Number(order.amount);
+    const orderId = [
+      order?.gatewayOrderId, order?.gateway_order_id, order?.providerOrderId,
+      order?.razorpayOrderId, order?.razorpay_order_id, order?.orderId, order?.order_id,
+    ].find((id) => typeof id === 'string' && id.startsWith('order_'));
+    const keyId = order?.keyId || order?.key_id || order?.key || order?.razorpay_key;
+    if (!orderId || !keyId || !Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
+      throw new Error('The purchase payment order is incomplete. Please try again.');
+    }
+    return { orderId, keyId, amountPaise, currency, isFree: false };
+  }
 }

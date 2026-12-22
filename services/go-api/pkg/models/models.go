@@ -734,6 +734,7 @@ type Season struct {
 	ReleaseYear  *int32     `gorm:"column:release_year" json:"releaseYear,omitempty"`
 	ReleaseDate  *time.Time `gorm:"column:release_date" json:"releaseDate,omitempty"`
 	IsActive     *bool      `gorm:"column:is_active" json:"isActive,omitempty"`
+	Episodes     []Episode  `gorm:"foreignKey:SeasonId" json:"episodes,omitempty"`
 	CreatedAt    *time.Time `gorm:"column:created_at" json:"createdAt,omitempty"`
 	UpdatedAt    *time.Time `gorm:"column:updated_at" json:"updatedAt,omitempty"`
 }

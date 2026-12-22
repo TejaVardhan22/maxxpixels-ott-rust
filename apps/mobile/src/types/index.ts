@@ -120,10 +120,12 @@ export interface CatalogEpisode {
   title: string;
   episodeNumber: number;
   rentPrice?: number;
+  purchasePrice?: number;
   validityHours?: number;
   thumbnailUrl?: string;
   description?: string;
   durationSeconds?: number;
+  accessType?: string;
 }
 export interface CatalogSeason {
   id: number;
@@ -167,6 +169,7 @@ export interface CatalogItem {
   isRented?: number;
   is_rented?: number;
   rentPrice?: number;
+  purchasePrice?: number;
   rentDay?: number;
   rentValidityHours?: number;
   rentCurrency?: string;
@@ -384,6 +387,7 @@ export function parseCatalogItem(json: any): CatalogItem {
     rentPrice: json.is_rent || json.isRent || String(json.monetization).toUpperCase() === 'TVOD'
       ? ((json.rentPrice ?? json.rent_price ?? json.price) == null ? undefined : Number(json.rentPrice ?? json.rent_price ?? json.price))
       : undefined,
+    purchasePrice: json.purchasePrice ?? json.purchase_price ?? (json.purchase_price !== undefined ? Number(json.purchase_price) : undefined),
     rentDay: Number(json.rentDay ?? json.rent_day) || undefined,
     rentValidityHours: Number(json.validityHours ?? json.validity_hours ?? json.rentalDurationHours ??
       json.rental_duration_hours ?? json.rentValidityHours) || undefined,
