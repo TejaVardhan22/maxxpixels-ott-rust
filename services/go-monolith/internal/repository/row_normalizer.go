@@ -8,6 +8,17 @@ import (
 	"strings"
 )
 
+// IsSeriesType recognizes the naming variants used by legacy catalogs and CMS.
+func IsSeriesType(value interface{}) bool {
+	v := strings.ToUpper(strings.TrimSpace(fmt.Sprint(value)))
+	v = strings.NewReplacer("_", "", "-", "", " ", "").Replace(v)
+	switch v {
+	case "SERIES", "WEBSERIES", "TVSERIES", "SHOW", "SHOWS", "TVSHOW", "TVSHOWS", "WEBSHOW", "WEBSHOWS":
+		return true
+	}
+	return false
+}
+
 // NormalizeRow adds camelCase aliases and frontend-expected field aliases without mutating the caller's map.
 func NormalizeRow(row map[string]interface{}) map[string]interface{} {
 	if row == nil {
@@ -34,6 +45,16 @@ func NormalizeRow(row map[string]interface{}) map[string]interface{} {
 	alias("landscapeImageUrl", "landscape_image_url")
 	alias("logoImageUrl", "logo_image_url")
 	alias("contentType", "content_type")
+	// Only canonicalize content rows; unrelated tables also have a generic "type".
+	if _, ok := out["content_type"]; ok || out["catalog_is_series"] == true {
+		if IsSeriesType(out["content_type"]) || IsSeriesType(out["type"]) || out["catalog_is_series"] == true {
+			out["contentType"], out["content_type"], out["type"] = "SERIES", "SERIES", "SERIES"
+			out["isSeries"], out["is_series"] = true, true
+		}
+	}
+	delete(out, "catalog_is_series")
+	delete(out, "catalogIsSeries")
+
 	alias("originalLanguageCode", "original_language_code")
 	if v, ok := out["original_language_code"].(string); ok && strings.TrimSpace(v) != "" {
 		code := strings.TrimSpace(v)
@@ -397,6 +418,9 @@ func NormalizeContentWriteBody(body map[string]interface{}) map[string]interface
 			}
 		}
 		final[sk] = v
+	}
+	if IsSeriesType(final["content_type"]) || IsSeriesType(final["type"]) {
+		final["content_type"], final["type"] = "SERIES", "SERIES"
 	}
 	return final
 }

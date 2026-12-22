@@ -174,3 +174,24 @@ func TestNormalizeContentWriteBody_CastAndWarningsMarshaled(t *testing.T) {
 		t.Fatalf("quality_badges = %v, want JSON array string", got["quality_badges"])
 	}
 }
+
+func TestSeriesTypeNormalization(t *testing.T) {
+	for _, alias := range []string{"SERIES", "Web Series", "web-series", "WEB_SERIES", "TV_SHOW", "TV Series", "shows"} {
+		normalized := NormalizeRow(map[string]interface{}{"content_type": alias, "type": "MOVIE"})
+		if normalized["contentType"] != "SERIES" || normalized["isSeries"] != true {
+			t.Fatalf("alias %q: %v", alias, normalized)
+		}
+		write := NormalizeContentWriteBody(map[string]interface{}{"contentType": alias})
+		if write["content_type"] != "SERIES" || write["type"] != "SERIES" {
+			t.Fatalf("write %q: %v", alias, write)
+		}
+	}
+	movie := NormalizeRow(map[string]interface{}{"content_type": "MOVIE", "catalog_is_series": false})
+	if movie["contentType"] != "MOVIE" {
+		t.Fatal("movie misclassified")
+	}
+	mapped := NormalizeRow(map[string]interface{}{"content_type": "MOVIE", "catalog_is_series": true})
+	if mapped["contentType"] != "SERIES" {
+		t.Fatal("mapped series not classified")
+	}
+}

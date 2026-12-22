@@ -125,7 +125,8 @@ data class HomeSection(
     val id: Long,
     val title: String,
     val isLandscape: Boolean = false,
-    val items: List<CatalogItem> = emptyList()
+    val items: List<CatalogItem> = emptyList(),
+    val isResume: Boolean = false
 )
 
 @Serializable
@@ -509,9 +510,13 @@ object JsonParsers {
             else -> 0f
         }
 
-        val ctRaw = str(contentObj, "contentType", "content_type", "type").ifBlank { "MOVIE" }.uppercase()
+        val rawKind = str(contentObj, "contentType", "content_type", "type").ifBlank { "MOVIE" }.uppercase()
+        val seriesKinds = setOf("SERIES", "WEBSERIES", "TVSERIES", "SHOW", "SHOWS", "TVSHOW", "TVSHOWS", "WEBSHOW", "WEBSHOWS")
+        val isSeries = seasonsList.isNotEmpty() || bool(contentObj, "isSeries", "is_series") ||
+            listOf(rawKind, str(contentObj, "type")).any { it.uppercase().replace(Regex("[\\s_-]+"), "") in seriesKinds }
+        val ctRaw = if (isSeries) "SERIES" else rawKind
         val inferredTypeId = int(contentObj, "type_id", "typeId").let { explicit ->
-            if (explicit > 0) explicit else when {
+            if (isSeries) 6 else if (explicit > 0) explicit else when {
                 ctRaw.contains("SERIES") || ctRaw.contains("SHOW") -> 6
                 ctRaw.contains("SHORT") -> 3
                 ctRaw.contains("MICRO") || ctRaw.contains("REEL") -> 4
@@ -547,7 +552,7 @@ object JsonParsers {
             posterUrl = MediaUrlNormalizer.normalize(rawPoster),
             landscapeUrl = MediaUrlNormalizer.normalize(rawLandscape),
             contentType = ctRaw,
-            videoType = int(contentObj, "video_type", "videoType").let { if (it > 0) it else inferredTypeId },
+            videoType = if (isSeries) 6 else int(contentObj, "video_type", "videoType").let { if (it > 0) it else inferredTypeId },
             typeId = inferredTypeId,
             language = str(contentObj, "originalLanguage", "original_language", "language", "language_name", "lang")
                 .ifBlank { str(obj, "originalLanguage", "language", "language_name") },

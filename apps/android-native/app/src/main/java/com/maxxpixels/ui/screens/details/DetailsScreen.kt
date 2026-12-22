@@ -167,6 +167,8 @@ fun DetailsScreen(
                 is ApiResult.Success -> {
                     val detail = res.data
                     item = detail
+                    if (detail.contentType == "SERIES") activeTab = 2
+                    activeSeasonIdx = 0
                     inWatchlist = detail.isBookmarked
                     rentUnlocked = detail.isPurchased
                     // Render main Details UI immediately — fetch watchlist, episodes & related in parallel!
@@ -247,7 +249,12 @@ fun DetailsScreen(
             return
         }
         if (session?.hasActiveSubscription == true || rentUnlocked || !content.isPremium) {
-            onPlay(content.id, episodeId, titleOverride)
+            val target = if (content.contentType == "SERIES" && episodeId == null) episodes.firstOrNull()?.id else episodeId
+            if (content.contentType == "SERIES" && target == null) {
+                activeTab = 2
+                return
+            }
+            onPlay(content.id, target, titleOverride)
         } else {
             onRequireSubscription()
         }
@@ -379,12 +386,12 @@ fun DetailsScreen(
                                         if (order.isFree) {
                                             rentUnlocked = true
                                             showTvodDialog = false
-                                            onPlay(content.id, null, content.title)
+                                            triggerPlay()
                                         } else {
                                             showTvodDialog = false
                                             onLaunchTvodRazorpay(order, content) {
                                                 rentUnlocked = true
-                                                onPlay(content.id, null, content.title)
+                                                triggerPlay()
                                             }
                                         }
                                     }
@@ -794,7 +801,7 @@ fun DetailsScreen(
                     val tabs = buildList {
                         add(0 to "More Like This")
                         add(1 to "Cast & Crew")
-                        if (content.seasons.isNotEmpty()) add(2 to "Episodes")
+                        if (content.contentType == "SERIES" || content.seasons.isNotEmpty()) add(2 to "Episodes")
                     }
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 18.dp),

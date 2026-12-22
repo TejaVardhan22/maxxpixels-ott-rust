@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import {
   Table,
   Button,
@@ -61,6 +62,11 @@ function secondsToHMS(secs?: number | null): string {
 }
 
 export const SeriesPage: React.FC = () => {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { id } = useParams<{ id?: string }>();
+  const [params] = useSearchParams();
+  const manageId = params.get("manage");
   const [rows, setRows] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
@@ -98,6 +104,7 @@ export const SeriesPage: React.FC = () => {
   const [activeSeasonId, setActiveSeasonId] = useState<string>("");
   const [episodesMap, setEpisodesMap] = useState<Record<number, any[]>>({});
   const [episodesLoading, setEpisodesLoading] = useState(false);
+  const [episodeLoadErrors, setEpisodeLoadErrors] = useState<Record<number, string>>({});
 
   // Add Season Modal
   const [seasonModalOpen, setSeasonModalOpen] = useState(false);
@@ -150,12 +157,14 @@ export const SeriesPage: React.FC = () => {
       monetization: "SVOD",
       ageRating: "UA_13+",
       isPremium: true,
+      validityHours: 48,
     });
     setDrawerOpen(true);
   };
 
   const openEditSeries = async (rec: any) => {
     setEditing(rec);
+    form.resetFields();
     setDrawerOpen(true);
     try {
       const detail = await apiGet<any>(`/admin/series/${rec.id}`);
@@ -170,11 +179,14 @@ export const SeriesPage: React.FC = () => {
         ageRating: d.ageRating || "UA_13+",
         releaseDate: d.releaseDate ? String(d.releaseDate).slice(0, 10) : d.releaseYear ? `${d.releaseYear}-01-01` : "",
         monetization: d.monetization || d.accessType || "SVOD",
-        rentPrice: d.rentPrice || 0,
+        rentPrice: d.rentPrice ?? 0,
+        validityHours: d.validityHours || 48,
+        scheduledPublishAt: d.scheduledPublishAt,
+        expiresAt: d.expiresAt,
         status: d.status || "PUBLISHED",
         isPremium: d.monetization !== "AVOD" && d.monetization !== "FREE",
         posterUrl: d.posterUrl || "",
-        bannerUrl: d.bannerUrl || d.landscapeUrl || d.backdropUrl || "",
+        bannerUrl: d.bannerUrl || d.landscapeImageUrl || d.landscapeUrl || d.backdropUrl || "",
         trailerUrl: d.trailerUrl || "",
       });
     } catch {
@@ -233,8 +245,9 @@ export const SeriesPage: React.FC = () => {
     try {
       const eps = extractArray(await apiGet(`/admin/series/${seriesId}/seasons/${seasonId}/episodes`));
       setEpisodesMap((prev) => ({ ...prev, [seasonId]: eps }));
-    } catch {
-      setEpisodesMap((prev) => ({ ...prev, [seasonId]: [] }));
+      setEpisodeLoadErrors(prev => ({ ...prev, [seasonId]: "" }));
+    } catch (e: any) {
+      setEpisodeLoadErrors(prev => ({ ...prev, [seasonId]: e.message || "Could not load episodes" }));
     } finally {
       setEpisodesLoading(false);
     }
@@ -264,9 +277,28 @@ export const SeriesPage: React.FC = () => {
     setActiveSeries(series);
     setSeasons([]);
     setEpisodesMap({});
+    setEpisodeLoadErrors({});
     setEpisodesDrawerOpen(true);
     loadSeasons(series);
   };
+
+  // Direct links from the all-content catalog work on desktop and the admin WebView.
+  useEffect(() => {
+    if (location.pathname.endsWith("/new")) {
+      openCreateSeries();
+      navigate("/admin/series", { replace: true });
+      return;
+    }
+    const targetId = id || manageId;
+    if (!targetId || !/^\d+$/.test(targetId)) return;
+    let cancelled = false;
+    apiGet<any>(`/admin/series/${targetId}`).then(rec => {
+      if (cancelled || !rec?.id) return;
+      if (id) void openEditSeries(rec); else openSeasonsManager(rec);
+      navigate("/admin/series", { replace: true });
+    }).catch((e: any) => { if (!cancelled) message.error(e?.message || "Unable to open this web series"); });
+    return () => { cancelled = true; };
+  }, [location.pathname, id, manageId]);
 
   const handleCreateSeason = async (vals: any) => {
     if (seasonUploading) { message.warning("Wait for the season poster upload to finish."); return; }
@@ -277,6 +309,7 @@ export const SeriesPage: React.FC = () => {
       message.success(`Season ${created?.seasonNumber || vals.seasonNumber} added`);
       setSeasonModalOpen(false);
       await loadSeasons(activeSeries);
+      void loadSeries();
       if (created?.id) {
         setActiveSeasonId(String(created.id));
         await loadSeasonEpisodes(activeSeries.id, created.id);
@@ -294,6 +327,7 @@ export const SeriesPage: React.FC = () => {
       await apiDelete(`/admin/series/${activeSeries.id}/seasons/${seasonId}`);
       message.success("Season deleted");
       loadSeasons(activeSeries);
+      void loadSeries();
     } catch (e: any) {
       message.error(e?.message || "Failed to delete season");
     }
@@ -308,14 +342,17 @@ export const SeriesPage: React.FC = () => {
       episodeNumber: nextNum,
       title: `Episode ${nextNum}`,
       status: "PUBLISHED",
-      accessType: activeSeries?.monetization || "SVOD",
-      isFreePreview: nextNum === 1,
+      accessType: activeSeries?.monetization || activeSeries?.accessType || "SVOD",
+      isFreePreview: false,
+      rentPrice: 0,
+      validityHours: activeSeries?.validityHours || 48,
     });
     setEpModalOpen(true);
   };
 
   const openEditEpisode = (ep: any) => {
     setEditingEp(ep);
+    epForm.resetFields();
     epForm.setFieldsValue({
       episodeNumber: ep.episodeNumber,
       title: ep.title,
@@ -324,7 +361,9 @@ export const SeriesPage: React.FC = () => {
       thumbnailUrl: ep.thumbnailUrl || ep.stillImageUrl || "",
       durationTime: secondsToHMS(ep.durationSeconds || (ep.durationMinutes ? ep.durationMinutes * 60 : 0)),
       releaseDate: ep.releaseDate ? String(ep.releaseDate).slice(0, 10) : "",
-      accessType: ep.accessType || "SVOD",
+      accessType: (activeSeries?.monetization || activeSeries?.accessType) === "TVOD" ? "TVOD" : ep.accessType || activeSeries?.monetization || "SVOD",
+      rentPrice: ep.rentPrice ?? 0,
+      validityHours: ep.validityHours || activeSeries?.validityHours || 48,
       isFreePreview: Boolean(ep.isFreePreview),
       status: ep.status || "PUBLISHED",
     });
@@ -349,8 +388,9 @@ export const SeriesPage: React.FC = () => {
         stillImageUrl: vals.thumbnailUrl || "",
         durationSeconds: durSecs || undefined,
         releaseDate: vals.releaseDate || undefined,
-        accessType: vals.accessType || "SVOD",
-        isFreePreview: Boolean(vals.isFreePreview),
+        accessType: (activeSeries?.monetization || activeSeries?.accessType) === "TVOD" ? "TVOD" : vals.accessType || "SVOD",
+        ...((activeSeries?.monetization || activeSeries?.accessType) === "TVOD" ? { rentPrice: vals.rentPrice || 0, validityHours: vals.validityHours || 48 } : {}),
+        isFreePreview: (activeSeries?.monetization || activeSeries?.accessType) !== "TVOD" && Boolean(vals.isFreePreview),
         status: vals.status || "PUBLISHED",
       };
       if (editingEp?.id) {
@@ -362,6 +402,7 @@ export const SeriesPage: React.FC = () => {
       }
       setEpModalOpen(false);
       loadSeasonEpisodes(activeSeries.id, sid);
+      void loadSeries();
     } catch (e: any) {
       message.error(e?.message || "Failed to save episode");
     } finally {
@@ -375,6 +416,7 @@ export const SeriesPage: React.FC = () => {
       await apiDelete(`/admin/series/${activeSeries.id}/seasons/${seasonId}/episodes/${epId}`);
       message.success("Episode deleted");
       loadSeasonEpisodes(activeSeries.id, seasonId);
+      void loadSeries();
     } catch (e: any) {
       message.error(e?.message || "Failed to delete episode");
     }
@@ -409,6 +451,7 @@ export const SeriesPage: React.FC = () => {
         loading={loading}
         dataSource={filteredRows}
         pagination={{ pageSize: 15 }}
+        scroll={{ x: 760 }}
         locale={{ emptyText: "No web series yet — click 'Add Web Series' to create one" }}
         columns={[
           {
@@ -428,6 +471,7 @@ export const SeriesPage: React.FC = () => {
                   {r.originalLanguageCode || r.language || "N/A"}
                   {r.releaseYear ? ` • ${r.releaseYear}` : ""}
                   {r.ageRating ? ` • ${r.ageRating}` : ""}
+                  {r.seasonCount != null ? ` • ${r.seasonCount} seasons · ${r.episodeCount || 0} episodes` : ""}
                 </div>
               </div>
             ),
@@ -437,7 +481,7 @@ export const SeriesPage: React.FC = () => {
             dataIndex: "monetization",
             width: 110,
             render: (v, r) => (
-              <Tag color={v === "TVOD" ? "gold" : v === "SVOD" ? "purple" : "green"}>{v || r.accessType || "SVOD"}</Tag>
+              <Space direction="vertical" size={2}><Tag color={v === "TVOD" ? "gold" : v === "SVOD" ? "purple" : "green"}>{v || r.accessType || "SVOD"}</Tag>{(v || r.accessType) === "TVOD" && <Text>Series: ₹{Number(r.rentPrice || 0)}</Text>}</Space>
             ),
           },
           {
@@ -494,7 +538,7 @@ export const SeriesPage: React.FC = () => {
         title={editing ? `Edit Web Series: ${editing.title}` : "Create New Web Series"}
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
-        width={680}
+        width="min(680px, 100vw)"
         extra={
           <Space>
             <Button onClick={() => setDrawerOpen(false)}>Cancel</Button>
@@ -565,8 +609,11 @@ export const SeriesPage: React.FC = () => {
             </Col>
             {watchedMonetization === "TVOD" && (
               <Col xs={24} md={8}>
-                <Form.Item name="rentPrice" label="Rent Price (₹)">
-                  <InputNumber min={0} style={{ width: "100%" }} />
+                <Form.Item name="rentPrice" label="Complete series price (₹)" rules={[{ required: true, type: "number", min: 1, message: "Enter at least ₹1" }]} extra="Unlocks every episode for the rental duration.">
+                  <InputNumber min={1} precision={2} style={{ width: "100%" }} />
+                </Form.Item>
+                <Form.Item name="validityHours" label="Series rental validity (hours)" rules={[{ required: true, type: "number", min: 1 }]}>
+                  <InputNumber min={1} precision={0} style={{ width: "100%" }} />
                 </Form.Item>
               </Col>
             )}
@@ -618,7 +665,7 @@ export const SeriesPage: React.FC = () => {
         }
         open={episodesDrawerOpen}
         onClose={() => setEpisodesDrawerOpen(false)}
-        width={900}
+        width="min(900px, 100vw)"
         extra={
           <Button
             type="primary"
@@ -649,7 +696,7 @@ export const SeriesPage: React.FC = () => {
                 const eps = episodesMap[season.id] || [];
                 return {
                   key: String(season.id),
-                  label: `S${season.seasonNumber}: ${season.title || `Season ${season.seasonNumber}`} (${eps.length})`,
+                  label: `S${season.seasonNumber}: ${season.title || `Season ${season.seasonNumber}`}${episodesMap[season.id] ? ` (${eps.length})` : ""}`,
                   children: (
                     <div>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
@@ -667,7 +714,9 @@ export const SeriesPage: React.FC = () => {
                         </Space>
                       </div>
 
+                      {episodeLoadErrors[season.id] && <Space wrap style={{ marginBottom: 12 }}><Text type="danger">{episodeLoadErrors[season.id]}</Text><Button onClick={() => loadSeasonEpisodes(activeSeries.id, season.id)}>Retry</Button></Space>}
                       <Table
+                        scroll={{ x: 680 }}
                         rowKey="id"
                         loading={episodesLoading}
                         dataSource={eps}
@@ -706,6 +755,7 @@ export const SeriesPage: React.FC = () => {
                                     <Tag color="orange">No Video</Tag>
                                   )}
                                   {ep.isFreePreview && <Tag color="cyan">Free Preview</Tag>}
+                                  {(activeSeries?.monetization || activeSeries?.accessType) === "TVOD" && <Tag color="gold">{Number(ep.rentPrice) > 0 ? `₹${ep.rentPrice} / ${ep.validityHours}h` : "Series rental"}</Tag>}
                                 </div>
                               </div>
                             ),
@@ -759,7 +809,7 @@ export const SeriesPage: React.FC = () => {
       >
         <Form form={seasonForm} layout="vertical" onFinish={handleCreateSeason}>
           <Row gutter={12}>
-            <Col span={8}>
+            <Col xs={24} sm={8}>
               <Form.Item name="seasonNumber" label="Season #" rules={[{ required: true }]}>
                 <InputNumber min={1} style={{ width: "100%" }} />
               </Form.Item>
@@ -790,7 +840,7 @@ export const SeriesPage: React.FC = () => {
         onOk={() => epForm.submit()}
         confirmLoading={epSaving}
         okButtonProps={{ disabled: episodeUploading }}
-        width={640}
+        width="min(640px, 100vw)"
       >
         <Form form={epForm} layout="vertical" onFinish={handleSaveEpisode}>
           <Row gutter={12}>
@@ -819,17 +869,17 @@ export const SeriesPage: React.FC = () => {
           </Form.Item>
 
           <Row gutter={12}>
-            <Col span={8}>
+            <Col xs={24} sm={8}>
               <Form.Item name="durationTime" label="Duration (HH:MM:SS)" rules={[{ required: true, message: "Duration is required" }]}>
                 <TimerPicker placeholder="00:42:00" />
               </Form.Item>
             </Col>
-            <Col span={8}>
+            <Col xs={24} sm={8}>
               <Form.Item name="releaseDate" label="Release Date" rules={[{ required: true, message: "Release date is required" }]}>
                 <CalendarDatePicker placeholder="Select date" />
               </Form.Item>
             </Col>
-            <Col span={8}>
+            <Col xs={24} sm={8}>
               <Form.Item name="status" label="Status">
                 <Select options={["PUBLISHED", "DRAFT"].map((v) => ({ value: v, label: v }))} />
               </Form.Item>
@@ -837,18 +887,32 @@ export const SeriesPage: React.FC = () => {
           </Row>
 
           <Row gutter={12}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="accessType" label="Access" rules={[{ required: true, message: "Access type is required" }]}>
-                <Select options={["SVOD", "AVOD", "FREE"].map((v) => ({ value: v, label: v }))} />
+                <Select disabled={(activeSeries?.monetization || activeSeries?.accessType) === "TVOD"} options={["SVOD", "AVOD", "FREE", "TVOD"].map((v) => ({ value: v, label: v }))} />
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="isFreePreview" label="Free Preview Episode (Watch without subscription)" valuePropName="checked">
-                <Switch />
+                <Switch disabled={(activeSeries?.monetization || activeSeries?.accessType) === "TVOD"} />
               </Form.Item>
             </Col>
           </Row>
 
+          {(activeSeries?.monetization || activeSeries?.accessType) === "TVOD" && (
+            <Row gutter={12}>
+              <Col xs={24} sm={12}>
+                <Form.Item name="rentPrice" label="Individual episode price (₹)" extra="0 = complete series rental only." rules={[{ type: "number", min: 0 }, { validator: (_, value) => value == null || value === 0 || value >= 1 ? Promise.resolve() : Promise.reject(new Error("Minimum episode price is ₹1")) }]}>
+                  <InputNumber min={0} precision={2} style={{ width: "100%" }} />
+                </Form.Item>
+              </Col>
+              <Col xs={24} sm={12}>
+                <Form.Item name="validityHours" label="Episode rental validity (hours)" rules={[{ required: true, type: "number", min: 1 }]}>
+                  <InputNumber min={1} precision={0} style={{ width: "100%" }} />
+                </Form.Item>
+              </Col>
+            </Row>
+          )}
           <Form.Item name="description" label="Episode Synopsis" rules={[{ required: true, message: "Episode synopsis is required" }]}>
             <Input.TextArea rows={2} placeholder="Short episode summary..." />
           </Form.Item>
@@ -860,7 +924,7 @@ export const SeriesPage: React.FC = () => {
         title={viewItem?.title || "Series Details"}
         open={viewOpen}
         onClose={() => setViewOpen(false)}
-        width={600}
+        width="min(600px, 100vw)"
         extra={
           viewItem?.id && (
             <Button
@@ -880,9 +944,9 @@ export const SeriesPage: React.FC = () => {
           <div>
             <Space align="start" size={14} style={{ marginBottom: 16 }}>
               {viewItem.posterUrl && <Image src={viewItem.posterUrl} width={100} height={140} style={{ objectFit: "cover", borderRadius: 6 }} />}
-              {(viewItem.bannerUrl || viewItem.landscapeUrl || viewItem.backdropUrl) && (
+              {(viewItem.bannerUrl || viewItem.landscapeImageUrl || viewItem.landscapeUrl || viewItem.backdropUrl) && (
                 <Image
-                  src={viewItem.bannerUrl || viewItem.landscapeUrl || viewItem.backdropUrl}
+                  src={viewItem.bannerUrl || viewItem.landscapeImageUrl || viewItem.landscapeUrl || viewItem.backdropUrl}
                   width={240}
                   height={140}
                   style={{ objectFit: "cover", borderRadius: 6 }}
@@ -894,6 +958,7 @@ export const SeriesPage: React.FC = () => {
               <Descriptions.Item label="Status"><Tag color="blue">{viewItem.status || "DRAFT"}</Tag></Descriptions.Item>
               <Descriptions.Item label="Language">{viewItem.originalLanguage || viewItem.language || "-"}</Descriptions.Item>
               <Descriptions.Item label="Access"><Tag color="purple">{viewItem.monetization || "SVOD"}</Tag></Descriptions.Item>
+              {(viewItem.monetization || viewItem.accessType) === "TVOD" && <Descriptions.Item label="Complete series rental">₹{viewItem.rentPrice || 0} / {viewItem.validityHours || "?"}h</Descriptions.Item>}
               <Descriptions.Item label="Age Rating">{viewItem.ageRating || "-"}</Descriptions.Item>
               <Descriptions.Item label="Release Date">{viewItem.releaseDate ? String(viewItem.releaseDate).slice(0, 10) : "-"}</Descriptions.Item>
               <Descriptions.Item label="Producer" span={{ xs: 1, sm: 2 }}>{viewItem.producer || viewItem.productionHouse || "-"}</Descriptions.Item>

@@ -72,16 +72,32 @@ const rentalExpiry = "COALESCE(cp.expires_at, cp.valid_until)"
 const activeRentalCondition = rentalStatus + " IN ('ACTIVE','PAID','CAPTURED','COMPLETED','SUCCESS') AND (" +
 	rentalExpiry + " > NOW() OR (" + rentalExpiry + " IS NULL AND " + rentalStatus + " = 'ACTIVE'))"
 
-func findActiveTVODRental(db *gorm.DB, userID, contentID int64) (bool, *time.Time, error) {
+// An episode purchase never implies a whole-series entitlement. The JSON
+// lookup allows legacy databases to continue reading whole-title rentals
+// until the Goose migration is applied.
+const wholeRentalScope = "(to_jsonb(cp)->>'episode_id') IS NULL"
+
+func findActiveTVODRental(db *gorm.DB, userID, contentID int64, episodeIDs ...int64) (bool, *time.Time, error) {
+	scope := wholeRentalScope
+	args := []interface{}{userID, contentID}
+	if len(episodeIDs) > 0 && episodeIDs[0] > 0 {
+		scope = "(" + wholeRentalScope + " OR (to_jsonb(cp)->>'episode_id')::bigint = ?)"
+		args = append(args, episodeIDs[0])
+	}
 	var rental struct{ ExpiresAt *time.Time }
 	result := db.Table("content_purchases cp").Select(rentalExpiry+" AS expires_at").
-		Where("cp.user_id = ? AND cp.content_id = ? AND "+activeRentalCondition, userID, contentID).
+		Where("cp.user_id = ? AND cp.content_id = ? AND "+activeRentalCondition+" AND "+scope, args...).
 		Order(rentalExpiry + " DESC NULLS FIRST").Limit(1).Scan(&rental)
 	return result.RowsAffected > 0, rental.ExpiresAt, result.Error
 }
 
 func (r *playbackGormRepo) HasActiveTVODPurchase(ctx context.Context, userID, contentID int64) (bool, error) {
 	active, _, err := findActiveTVODRental(r.db.WithContext(ctx), userID, contentID)
+	return active, err
+}
+
+func (r *playbackGormRepo) HasActiveEpisodeTVODPurchase(ctx context.Context, userID, contentID, episodeID int64) (bool, error) {
+	active, _, err := findActiveTVODRental(r.db.WithContext(ctx), userID, contentID, episodeID)
 	return active, err
 }
 
@@ -283,7 +299,7 @@ func (r *playbackGormRepo) PlaybackEntitlementDenial(ctx context.Context, sessio
 	query := r.db.WithContext(ctx).Raw(`SELECT CASE `+mode+`
 		WHEN 'AVOD' THEN ''
 		WHEN 'TVOD' THEN CASE WHEN EXISTS (SELECT 1 FROM content_purchases cp
-			WHERE cp.user_id = ps.user_id AND cp.content_id = ps.content_id AND `+activeRentalCondition+`)
+			WHERE cp.user_id = ps.user_id AND cp.content_id = ps.content_id AND `+activeRentalCondition+` AND (`+wholeRentalScope+` OR (to_jsonb(cp)->>'episode_id')::bigint = ps.episode_id))
 			THEN '' ELSE 'TVOD_RENTAL_REQUIRED' END
 		ELSE CASE WHEN EXISTS (SELECT 1 FROM subscriptions s WHERE s.user_id = ps.user_id AND `+r.schema.SubActiveWhere("s")+`)
 			THEN '' ELSE 'SUBSCRIPTION_REQUIRED' END

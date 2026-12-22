@@ -27,7 +27,7 @@ func TestActiveTVODRentalPostgres(t *testing.T) {
 	tx := db.Begin()
 	t.Cleanup(func() { tx.Rollback() })
 	if err := tx.Exec(`CREATE TEMP TABLE content_purchases (
-		user_id BIGINT, content_id BIGINT, status TEXT, expires_at TIMESTAMPTZ, valid_until TIMESTAMPTZ)`).Error; err != nil {
+		user_id BIGINT, content_id BIGINT, status TEXT, expires_at TIMESTAMPTZ, valid_until TIMESTAMPTZ, episode_id BIGINT)`).Error; err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
@@ -40,7 +40,7 @@ func TestActiveTVODRentalPostgres(t *testing.T) {
 		{42, 9, "REFUNDED", later, nil},
 		{42, 10, "PAID", nil, nil},
 	} {
-		if err := tx.Exec("INSERT INTO content_purchases VALUES (?, ?, ?, ?, ?)", row...).Error; err != nil {
+		if err := tx.Exec("INSERT INTO content_purchases(user_id,content_id,status,expires_at,valid_until) VALUES (?, ?, ?, ?, ?)", row...).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -61,6 +61,21 @@ func TestActiveTVODRentalPostgres(t *testing.T) {
 		}
 		if playbackActive, err := playback.HasActiveTVODPurchase(context.Background(), tc.userID, tc.contentID); err != nil || playbackActive != active {
 			t.Fatalf("playback disagrees with checkout for %v: %v, %v", tc, playbackActive, err)
+		}
+	}
+
+	if err := tx.Exec("INSERT INTO content_purchases VALUES (?, ?, ?, ?, ?, ?)", 42, 11, "ACTIVE", later, nil, 101).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		contentID, episodeID int64
+		want                 bool
+	}{
+		{11, 0, false}, {11, 101, true}, {11, 102, false}, {7, 200, true},
+	} {
+		active, _, err := findActiveTVODRental(tx, 42, tc.contentID, tc.episodeID)
+		if err != nil || active != tc.want {
+			t.Fatalf("scoped rental %+v: got %v, %v", tc, active, err)
 		}
 	}
 }

@@ -207,6 +207,7 @@ type PlaybackAdminRepository interface {
 	GetMoviePlaybackRow(ctx context.Context, contentID int64) (map[string]interface{}, error)
 	IsAdminUser(ctx context.Context, userID int64) bool
 	HasActiveTVODPurchase(ctx context.Context, userID, contentID int64) (bool, error)
+	HasActiveEpisodeTVODPurchase(ctx context.Context, userID, contentID, episodeID int64) (bool, error)
 	LookupActiveSubscription(ctx context.Context, userID int64) (map[string]interface{}, error)
 	ResolveDefaultProfileID(ctx context.Context, userID int64) int64
 	CreatePlaybackSession(ctx context.Context, row map[string]interface{}) error
@@ -279,6 +280,8 @@ type CommerceAdminRepository interface {
 	GetActiveTVODRental(ctx context.Context, userID, contentID int64) (bool, *time.Time, error)
 	GetContentByID(ctx context.Context, contentID int64) (map[string]interface{}, error)
 	GetTVODOffer(ctx context.Context, contentID int64) (map[string]interface{}, error)
+	GetEpisodeTVODOffer(ctx context.Context, contentID, episodeID int64) (map[string]interface{}, error)
+	GetActiveEpisodeTVODRental(ctx context.Context, userID, contentID, episodeID int64) (bool, *time.Time, error)
 	CreateContentPurchase(ctx context.Context, row map[string]interface{}) (int64, error)
 	GetPlanByID(ctx context.Context, planID int64) (map[string]interface{}, error)
 	HasUserUsedSingleUsePlan(ctx context.Context, userID, planID int64) bool

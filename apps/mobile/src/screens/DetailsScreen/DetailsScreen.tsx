@@ -38,7 +38,7 @@ import { AppConfig } from '../../core/config';
 import { CatalogService } from '../../services/catalogService';
 import { EngagementService } from '../../services/engagementService';
 import { PaymentService, type TVODRentalStatus } from '../../services/paymentService';
-import { CatalogItem, getBackgroundUrl, getPosterUrl } from '../../types';
+import { CatalogItem, CatalogEpisode, getBackgroundUrl, getPosterUrl } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { AuthService } from '../../services/authService';
 import { SweetAlert } from '../../components/SweetAlert';
@@ -79,6 +79,10 @@ export const DetailsScreen: React.FC = () => {
   const [failedLogo, setFailedLogo] = useState(false);
 
   const activeMovieId = route.params?.movie?.id || route.params?.id || movie.id;
+  const isSeries = movie.contentType === 'SERIES' || Boolean(movie.seasons?.length);
+  const [seasonId, setSeasonId] = useState<number | undefined>();
+  const activeSeason = movie.seasons?.find(s => s.id === seasonId) || movie.seasons?.[0];
+  useEffect(() => { setSeasonId(undefined); }, [activeMovieId]);
   const isFocused = useIsFocused();
   const isTvod = movie.isRent === 1 || movie.is_rent === 1 ||
     String(movie.monetization || '').toUpperCase() === 'TVOD';
@@ -169,7 +173,9 @@ export const DetailsScreen: React.FC = () => {
     };
   }, [activeMovieId, isFocused]);
 
-  const handlePlayOrRent = async () => {
+  const handlePlayOrRent = async (episode?: CatalogEpisode) => {
+    const target = episode ? { ...movie, episodeId: episode.id, name: episode.title,
+      rentPrice: episode.rentPrice, rentValidityHours: episode.validityHours, rentDay: undefined } : movie;
     // 1. Mandatory Login Guard: Users must sign in to stream or rent content
     if (!isLoggedIn) {
       Toast.info('Please sign in or create an account to start watching.', 'Login Required');
@@ -183,7 +189,7 @@ export const DetailsScreen: React.FC = () => {
       rentalCheckInProgress.current = true;
       setCheckingRental(true);
       try {
-        const status = await refreshRental();
+        const status = episode ? await PaymentService.getRentalStatus(rentalContentId, episode.id) : await refreshRental();
         if (AuthService.currentUser?.id !== user?.id) return;
         activeRental = status.active;
       } catch {
@@ -196,15 +202,15 @@ export const DetailsScreen: React.FC = () => {
     }
 
     if (isTvod && !activeRental) {
-      const rentalOffer = getRentalOffer(movie);
+      const rentalOffer = getRentalOffer(target);
       if (!rentalOffer) {
         Toast.error('Rental pricing or duration is unavailable for this title.', 'Rental Unavailable');
         return;
       }
 
       SweetAlert.confirm(
-        'Rent Movie',
-        `Would you like to rent "${movie.name}" for ${rentalOffer.priceLabel} for ${rentalOffer.durationLabel}?`,
+        'Rent Title',
+        `Would you like to rent "${target.name}" for ${rentalOffer.priceLabel} for ${rentalOffer.durationLabel}?`,
         'Rent Now',
         'Cancel'
       ).then(async (confirmed) => {
@@ -212,7 +218,7 @@ export const DetailsScreen: React.FC = () => {
         rentalCheckoutInProgress.current = true;
         try {
           Toast.info('Preparing rental order...', 'Please wait');
-          const order = await PaymentService.createRentOrder(movie);
+          const order = await PaymentService.createRentOrder(target);
 
           if (order.isFree) {
             setRentalStatus(undefined);
@@ -230,7 +236,7 @@ export const DetailsScreen: React.FC = () => {
           }
 
           const options: any = {
-            description: `Rental: ${movie.name}`,
+            description: `Rental: ${target.name}`,
             image: movie.thumbnail || 'https://maxxpixels.com/logo.png',
             currency: order.currency || 'INR',
             key: order.keyId,
@@ -297,7 +303,7 @@ export const DetailsScreen: React.FC = () => {
           }
         } catch (e: any) {
           if (e?.payload?.code === 'TVOD_ALREADY_RENTED') {
-            setRentalStatus({ key: rentalKey, status: { active: true, expiresAt: e.payload.expiresAt ?? null } });
+            if (!episode) setRentalStatus({ key: rentalKey, status: { active: true, expiresAt: e.payload.expiresAt ?? null } });
             Toast.info('Your rental is still active. You can watch it now.', 'Rental Active');
           } else {
             Toast.error(e.message || 'Unable to complete rental transaction.', 'Rental Failed');
@@ -315,6 +321,8 @@ export const DetailsScreen: React.FC = () => {
       (movie.isPremium === 1 || (movie as any).is_premium === 1 || mode === 'SVOD');
 
     const launchPlayer = () => {
+      const selectedEpisode = episode ?? activeSeason?.episodes[0] ?? movie.seasons?.flatMap(season => season.episodes)[0];
+      if (isSeries && !selectedEpisode) { Toast.info('No published episodes are available yet.', 'Web Series'); return; }
       const effectiveVideoUrl =
         movie.videoUrl ||
         movie.streamUrl ||
@@ -327,14 +335,15 @@ export const DetailsScreen: React.FC = () => {
         videoId: movie.id,
         contentId: movie.id,
         videoType: movie.videoType,
-        title: movie.name,
-        videoUrl: effectiveVideoUrl,
+        title: selectedEpisode?.title || movie.name,
+        videoUrl: selectedEpisode ? "" : effectiveVideoUrl,
         streamUrl: effectiveVideoUrl,
         item: {
           ...route.params?.movie,
           ...movie,
-          videoUrl: effectiveVideoUrl,
-          streamUrl: effectiveVideoUrl,
+          episodeId: selectedEpisode?.id,
+          videoUrl: selectedEpisode ? "" : effectiveVideoUrl,
+          streamUrl: selectedEpisode ? "" : effectiveVideoUrl,
         },
       });
     };
@@ -433,7 +442,7 @@ export const DetailsScreen: React.FC = () => {
     return `${mins}m`;
   };
 
-  const durationText = formatDuration(movie.videoDuration);
+  const durationText = isSeries ? `${movie.seasons?.length || 0} ${movie.seasons?.length === 1 ? "season" : "seasons"}` : formatDuration(movie.videoDuration);
   const releaseYear = movie.releaseYear || movie.releaseDate?.match(/\b(19|20)\d{2}\b/)?.[0];
   const maturityRating = movie.maturityRating || 'U/A 13+';
   const audioLanguages = movie.language ? `${movie.language}` : 'Original Audio';
@@ -565,6 +574,7 @@ export const DetailsScreen: React.FC = () => {
               <Text style={styles.qualityBadgeText}>Dolby 5.1</Text>
             </View>
 
+            {isSeries && <Text style={[styles.metaDotItem, { color: AppTheme.primary, fontWeight: "700" }]}>WEB SERIES</Text>}
             {releaseYear ? (
               <Text style={styles.metaDotItem}>{releaseYear}</Text>
             ) : null}
@@ -589,7 +599,7 @@ export const DetailsScreen: React.FC = () => {
           {/* 3. Primary Watch / Rent Action Button */}
           <TouchableOpacity
             activeOpacity={0.88}
-            onPress={handlePlayOrRent}
+            onPress={() => void handlePlayOrRent()}
             disabled={checkingRental}
             style={[
               styles.primaryWatchButton,
@@ -608,11 +618,42 @@ export const DetailsScreen: React.FC = () => {
               ]}
             >
               {checkingRental ? 'Checking rental…' : needsRentalCheck ? 'Check Rental Access' : isRentable
-                ? (rentalOffer ? `Rent for ${rentalOffer.priceLabel} • ${rentalOffer.durationLabel}` : 'Rental Unavailable')
-                : 'Watch Now'}
+                ? (rentalOffer ? `${isSeries ? "Rent complete series" : "Rent"} for ${rentalOffer.priceLabel} • ${rentalOffer.durationLabel}` : 'Rental Unavailable')
+                : isSeries ? 'Play episode' : 'Watch Now'}
             </Text>
           </TouchableOpacity>
 
+          {isSeries && (
+            <View style={{ marginTop: 20, gap: 12 }}>
+              <Text style={{ color: '#FFFFFF', fontSize: 20, fontWeight: '700' }}>Episodes</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                {movie.seasons?.map(season => (
+                  <TouchableOpacity key={season.id} onPress={() => setSeasonId(season.id)}
+                    accessibilityRole="button" accessibilityState={{ selected: activeSeason?.id === season.id }}
+                    style={{ paddingHorizontal: 14, paddingVertical: 10, borderRadius: 8, backgroundColor: activeSeason?.id === season.id ? AppTheme.primary : '#292929' }}>
+                    <Text style={{ color: '#FFFFFF', fontWeight: '600' }}>{season.title || `Season ${season.seasonNumber}`}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+              {loading && !activeSeason && <ActivityIndicator color={AppTheme.primary} />}
+              {!loading && !activeSeason?.episodes.length && <Text style={{ color: AppTheme.textSecondary }}>No published episodes are available yet.</Text>}
+              {activeSeason?.episodes.map(ep => (
+                <TouchableOpacity key={ep.id} disabled={checkingRental} onPress={() => void handlePlayOrRent(ep)}
+                  style={{ backgroundColor: '#202020', padding: 10, borderRadius: 10, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                  <View style={{ width: 120, aspectRatio: 16 / 9, borderRadius: 6, overflow: 'hidden', backgroundColor: '#101010', justifyContent: 'center', alignItems: 'center' }}>
+                    {!!(ep.thumbnailUrl || movie.landscape || movie.thumbnail) && <Image source={{ uri: ep.thumbnailUrl || movie.landscape || movie.thumbnail }} style={{ width: '100%', height: '100%', position: 'absolute' }} resizeMode="cover" />}
+                    <View style={{ backgroundColor: '#0009', padding: 8, borderRadius: 20 }}><Play size={18} color="#FFFFFF" fill="#FFFFFF" /></View>
+                  </View>
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>E{ep.episodeNumber} · {ep.title}</Text>
+                    {!!ep.durationSeconds && <Text style={{ color: AppTheme.textSecondary, fontSize: 12 }}>{formatDuration(ep.durationSeconds)}</Text>}
+                    {!!ep.description && <Text numberOfLines={2} style={{ color: AppTheme.textSecondary, fontSize: 12 }}>{ep.description}</Text>}
+                    {isTvod && !isRented && <Text style={{ color: AppTheme.gold, fontSize: 12 }}>{ep.rentPrice ? `Episode rental ₹${ep.rentPrice} · ${ep.validityHours}h` : 'Included in series rental'}</Text>}
+                  </View>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
           {/* 4. Action Row */}
           <View style={styles.actionBar}>
             {/* Watchlist */}

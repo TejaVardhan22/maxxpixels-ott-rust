@@ -20,7 +20,7 @@ import (
 
 var (
 	SeasonCols       = map[string]bool{"series_id": true, "season_number": true, "title": true, "description": true, "synopsis": true, "poster_url": true, "release_year": true, "release_date": true, "is_active": true, "created_at": true, "updated_at": true}
-	EpisodeCols      = map[string]bool{"season_id": true, "episode_number": true, "title": true, "description": true, "synopsis": true, "duration_seconds": true, "duration_minutes": true, "thumbnail_url": true, "still_image_url": true, "video_url": true, "bunny_video_guid": true, "video_asset_id": true, "access_type": true, "is_free_preview": true, "is_premium": true, "status": true, "release_date": true, "published_at": true, "created_at": true, "updated_at": true}
+	EpisodeCols      = map[string]bool{"season_id": true, "episode_number": true, "rent_price": true, "validity_hours": true, "title": true, "description": true, "synopsis": true, "duration_seconds": true, "duration_minutes": true, "thumbnail_url": true, "still_image_url": true, "video_url": true, "bunny_video_guid": true, "video_asset_id": true, "access_type": true, "is_free_preview": true, "is_premium": true, "status": true, "release_date": true, "published_at": true, "created_at": true, "updated_at": true}
 	LiveChannelCols  = map[string]bool{"name": true, "slug": true, "description": true, "logo_url": true, "poster_url": true, "stream_url": true, "hls_stream_url": true, "epg_url": true, "drm_license_url": true, "category": true, "language_code": true, "access_type": true, "channel_number": true, "is_live": true, "is_active": true, "is_premium": true, "is_drm_protected": true, "status": true, "display_order": true, "created_at": true, "updated_at": true}
 	LiveEventCols    = map[string]bool{"channel_id": true, "title": true, "slug": true, "description": true, "poster_url": true, "stream_url": true, "hls_stream_url": true, "start_time": true, "end_time": true, "scheduled_start": true, "scheduled_end": true, "status": true, "access_type": true, "is_premium": true, "is_ppv": true, "ppv_price": true, "is_drm_protected": true, "created_at": true, "updated_at": true}
 	BannerCols       = map[string]bool{"action_url": true, "display_order": true, "image_url": true, "is_active": true, "title": true, "content_id": true, "subtitle": true, "mobile_image_url": true, "trailer_url": true, "target_url": true, "placement": true, "page_slug": true, "start_time": true, "end_time": true, "created_at": true, "updated_at": true}
@@ -400,13 +400,34 @@ func (s *CatalogDomainService) ListEpisodes(ctx context.Context, seasonID int64)
 func (s *CatalogDomainService) CreateEpisode(ctx context.Context, seasonID int64, body map[string]interface{}) (map[string]interface{}, error) {
 	clean := repository.NormalizeSnakeBody(body, EpisodeCols)
 	delete(clean, "id")
+	if err := validateEpisodeRental(clean); err != nil {
+		return nil, err
+	}
 	return s.repo.CreateEpisode(ctx, seasonID, clean)
 }
 
 func (s *CatalogDomainService) UpdateEpisode(ctx context.Context, seasonID, episodeID int64, body map[string]interface{}) error {
 	clean := repository.NormalizeSnakeBody(body, EpisodeCols)
 	delete(clean, "id")
+	if err := validateEpisodeRental(clean); err != nil {
+		return err
+	}
 	return s.repo.UpdateEpisode(ctx, seasonID, episodeID, clean)
+}
+
+func validateEpisodeRental(body map[string]interface{}) error {
+	raw, exists := body["rent_price"]
+	if !exists {
+		return nil
+	}
+	price := repository.ToFloat64Any(raw)
+	if price < 0 || (price > 0 && price < 1) || price > 99999999 {
+		return BadRequestErr("Episode rental price must be zero or at least ₹1")
+	}
+	if price > 0 && repository.ToInt64(body["validity_hours"]) <= 0 {
+		return BadRequestErr("Enter a positive episode rental duration")
+	}
+	return nil
 }
 
 func (s *CatalogDomainService) DeleteEpisode(ctx context.Context, seasonID, episodeID int64) error {

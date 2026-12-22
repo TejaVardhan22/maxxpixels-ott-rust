@@ -1,5 +1,16 @@
 import { contentTypes } from '../constants/theme';
 
+/** Prefer declared catalog kind over ambiguous legacy numeric values (2 also means songs). */
+export function isSeriesContent(item: Record<string, any> | null | undefined): boolean {
+  if (!item) return false;
+  if (item.isSeries === true || item.is_series === true || Array.isArray(item.seasons) && item.seasons.length > 0 || Array.isArray(item.season) && item.season.length > 0) return true;
+  const kinds = [item.contentType, item.content_type, item.type].map(v => String(typeof v === 'object' && v ? v.slug || v.code || v.name || '' : v || '').toUpperCase().replace(/[\s_-]+/g, ''));
+  const aliases = ['SERIES','WEBSERIES','TVSERIES','SHOW','SHOWS','TVSHOW','TVSHOWS','WEBSHOW','WEBSHOWS'];
+  if (kinds.some(v => aliases.includes(v))) return true;
+  if (kinds.some(Boolean)) return false;
+  return [2, 6].includes(Number(item.video_type || item.videoType));
+}
+
 export function videoTypeLabel(videoType?: number): string {
   switch (videoType) {
     case contentTypes.movieContentType: return 'Movie';
@@ -264,10 +275,9 @@ export function getContentUrl(item: Record<string, any> | null | undefined): str
   if (!item) return '/';
   const slug = getContentSlug(item);
   const id = getContentId(item);
-  const vType = Number(item.video_type || item.videoType || 1);
-  const cType = String(item.content_type || item.contentType || '').toUpperCase();
 
-  const isSeries = vType === 2 || vType === 6 || cType === 'SERIES' || cType === 'TV_SHOW' || cType === 'SHOW';
+
+  const isSeries = isSeriesContent(item);
 
   if (!slug && !id) return '/';
   const effectiveSlug = slug || String(id);
@@ -295,9 +305,10 @@ export function getWatchUrl(
   if (!slug && !id) return '/';
   const effectiveSlug = slug || String(id);
 
-  const vType = Number(item.video_type || item.videoType || 1);
-  const cType = String(item.content_type || item.contentType || '').toUpperCase();
-  const isSeries = vType === 2 || vType === 6 || cType === 'SERIES' || cType === 'TV_SHOW' || cType === 'SHOW';
+
+  const isSeries = isSeriesContent(item);
+  // Series parent titles are not playable without a selected episode.
+  if (isSeries && !(episodeId && episodeId > 0)) return `/shows/${effectiveSlug}#series-episodes`;
 
   const params = new URLSearchParams();
   if (episodeId && episodeId > 0) params.set('ep', String(episodeId));

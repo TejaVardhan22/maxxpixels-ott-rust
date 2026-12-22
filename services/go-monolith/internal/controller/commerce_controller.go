@@ -90,7 +90,19 @@ func (c *CommerceController) TvodPurchases(w http.ResponseWriter, r *http.Reques
 func (c *CommerceController) TVODRentalStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	contentID, _ := strconv.ParseInt(r.PathValue("contentID"), 10, 64)
-	status, err := c.svc.TVODRentalStatus(r.Context(), ExtractUserID(r, c.jwtSecret), contentID)
+	uid := ExtractUserID(r, c.jwtSecret)
+	var status map[string]interface{}
+	var err error
+	if raw := r.URL.Query().Get("episodeId"); raw != "" {
+		episodeID, parseErr := strconv.ParseInt(raw, 10, 64)
+		if parseErr != nil || episodeID <= 0 {
+			http.Error(w, "invalid episode ID", http.StatusBadRequest)
+			return
+		}
+		status, err = c.svc.EpisodeRentalStatus(r.Context(), uid, contentID, episodeID)
+	} else {
+		status, err = c.svc.TVODRentalStatus(r.Context(), uid, contentID)
+	}
 	if err != nil {
 		WriteServiceError(w, err)
 		return

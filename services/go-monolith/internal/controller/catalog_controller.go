@@ -672,6 +672,23 @@ func (c *CatalogController) handleSeasons(w http.ResponseWriter, r *http.Request
 }
 
 func (c *CatalogController) handleEpisodes(w http.ResponseWriter, r *http.Request, seriesID, seasonID int64, parts []string) {
+	seasons, err := c.svc.ListSeasons(r.Context(), seriesID)
+	if err != nil {
+		WriteServiceError(w, err)
+		return
+	}
+	found := false
+	for _, season := range seasons {
+		if repository.ToInt64(season["id"]) == seasonID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		WriteErrorJSON(w, http.StatusNotFound, "Season not found in this series")
+		return
+	}
+
 	if len(parts) == 0 {
 		switch r.Method {
 		case http.MethodGet:

@@ -24,8 +24,9 @@ import {
   getContentSlug,
   getContentUrl,
   getWatchUrl,
+  isSeriesContent,
 } from '@ott/shared';
-import type { ContentItem, Episode } from '@ott/shared';
+import type { ContentItem, Episode, Season } from '@ott/shared';
 import Link from 'next/link';
 import EpisodeList from '@/components/detail/EpisodeList';
 import ContentRail from '@/components/home/ContentRail';
@@ -190,9 +191,11 @@ function ContentDetailInner({
   ) as ContentItem | undefined;
 
   const content = contentBySlugQuery.data || legacyContent;
+  const seasons: Season[] = Array.isArray(content?.season) ? content.season : Array.isArray(content?.seasons) ? content.seasons as Season[] : [];
 
   const effectiveVid = parseNumericParam(content?.video_id ?? content?.id, vid);
-  const effectiveVt = parseNumericParam(content?.video_type, vt);
+  const isSeries = isSeriesContent(content) || contentType === "series";
+  const effectiveVt = isSeries ? 2 : parseNumericParam(content?.video_type, vt);
   const effectiveTid = parseNumericParam(content?.type_id, tid);
 
   const relatedQ = useRelatedContent(effectiveVt, effectiveTid, effectiveVid);
@@ -355,6 +358,7 @@ function ContentDetailInner({
     (content.is_premium === 1 || accessMode === 'SVOD');
 
   const startMainPlayback = async () => {
+    if (isSeries) { document.getElementById('series-episodes')?.scrollIntoView({behavior: 'smooth'}); return; }
     if (!user?.id) {
       router.push(
         `/login?redirect=${encodeURIComponent(getWatchUrl(content as any, undefined, resumeAt))}`,
@@ -454,7 +458,7 @@ function ContentDetailInner({
         {rentalQuery.isFetching ? 'Checking rental…' : 'Retry rental check'}
       </button>
     ) : (
-      <RentButton videoId={effectiveVid} offer={rentalOffer} title={firstText(content.name)} />
+      <RentButton videoId={effectiveVid} rentalLabel={isSeries ? "Rent complete series" : undefined} offer={rentalOffer} title={firstText(content.name)} />
     )
   ) : (
     <PlayButtonGuard user={user} isPremium={isPremiumContent} contentTitle={firstText(content.name)} onPlay={startMainPlayback} />
@@ -489,7 +493,7 @@ function ContentDetailInner({
         videoType: 2,
         typeId: effectiveTid,
         categoryId: String(effectiveTid),
-        title: firstText(ep.name),
+        title: firstText(ep.name || ep.title),
         poster: resolveImageUrl(ep.landscape || ep.image || ep.thumbnail),
         sessionToken: pb.sessionToken,
         showAds: pb.showAds,
@@ -517,7 +521,7 @@ function ContentDetailInner({
   );
 
   const rawTypeStr = firstText(raw?.contentType ?? raw?.content_type ?? raw?.type);
-  const typeBadgeVal = rawTypeStr
+  const typeBadgeVal = isSeries ? "Web Series" : rawTypeStr
     ? rawTypeStr
         .replace(/[_-]+/g, ' ')
         .toLowerCase()
@@ -539,7 +543,7 @@ function ContentDetailInner({
   const rawDurationNum = Number(
     content.video_duration ?? raw?.durationSeconds ?? raw?.duration_seconds ?? 0,
   );
-  const durationVal =
+  const durationVal = isSeries ? `${seasons.length} ${seasons.length === 1 ? "Season" : "Seasons"}` :
     (rawDurationNum > 0 ? formatDuration(rawDurationNum) : '') ||
     (typeof raw?.duration === 'string' && raw.duration.trim() ? raw.duration.trim() : '');
 
@@ -1000,10 +1004,12 @@ function ContentDetailInner({
 
       {/* DETAILS BODY */}
       <div className="mx-auto max-w-[1560px] space-y-12 px-4 pt-8 sm:px-6 lg:px-10">
-        {(content.season?.length ?? 0) > 0 && (
+        {isSeries && (
           <EpisodeList
-            seasons={content.season ?? []}
+            seasons={seasons}
             showId={effectiveVid}
+            isTvod={isTvodContent}
+            seriesRented={rented}
             session={user?.id ? { userId: user.id, deviceId: 'web' } : undefined}
             user={user}
             onPlayEpisode={startEpisodePlayback}

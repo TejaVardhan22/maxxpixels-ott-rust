@@ -99,6 +99,27 @@ func (r *commerceGormRepo) GetTVODOffer(ctx context.Context, contentID int64) (m
 	return configuredTVODOffer(r.db.WithContext(ctx), contentID)
 }
 
+// Prices for individual episodes are explicit, and the episode must belong to
+// a published TVOD series. Never accept a client-supplied price or duration.
+func (r *commerceGormRepo) GetEpisodeTVODOffer(ctx context.Context, contentID, episodeID int64) (map[string]interface{}, error) {
+	var row map[string]interface{}
+	err := r.db.WithContext(ctx).Table("episodes e").
+		Select("e.rent_price::double precision AS price, e.validity_hours, e.title AS content_title, 'INR' AS currency").
+		Joins("JOIN seasons s ON s.id = e.season_id").
+		Joins("LEFT JOIN series sr ON sr.id = s.series_id").
+		Joins("JOIN contents c ON c.id = COALESCE(sr.content_id, s.series_id)").
+		Where("c.id = ? AND e.id = ? AND UPPER(c.status) = 'PUBLISHED'", contentID, episodeID).
+		Where("UPPER(COALESCE(NULLIF(c.monetization, ''), c.access_type, '')) = 'TVOD'").
+		Where("UPPER(COALESCE(NULLIF(to_jsonb(e)->>'status',''), 'PUBLISHED')) = 'PUBLISHED'").
+		Where("e.rent_price >= 1 AND e.validity_hours > 0").
+		Take(&row).Error
+	return NormalizeRow(row), err
+}
+
+func (r *commerceGormRepo) GetActiveEpisodeTVODRental(ctx context.Context, userID, contentID, episodeID int64) (bool, *time.Time, error) {
+	return findActiveTVODRental(r.db.WithContext(ctx), userID, contentID, episodeID)
+}
+
 func (r *commerceGormRepo) ListTVODProducts(ctx context.Context) ([]map[string]interface{}, error) {
 	rows := make([]map[string]interface{}, 0)
 	err := tvodOffers(r.db.WithContext(ctx)).Order("c.id DESC").Find(&rows).Error
@@ -113,7 +134,7 @@ func (r *commerceGormRepo) ListActiveUserTVODPurchases(ctx context.Context, user
 	err := r.db.WithContext(ctx).Table("content_purchases cp").
 		Select("cp.*, COALESCE(c.title,'') as title, COALESCE(c.slug,'') as slug, COALESCE(c.poster_url,'') as poster_url, COALESCE(c.landscape_image_url, c.backdrop_url, c.poster_url, '') as landscape_image_url, COALESCE(c.description,'') as description, COALESCE(c.content_type,'MOVIE') as content_type, COALESCE(c.duration_seconds,0) as duration_seconds").
 		Joins("LEFT JOIN contents c ON c.id = cp.content_id").
-		Where("cp.user_id=? AND "+activeRentalCondition, userID).Order("cp.purchased_at DESC").Find(&rows).Error
+		Where("cp.user_id=? AND "+activeRentalCondition+" AND "+wholeRentalScope, userID).Order("cp.purchased_at DESC").Find(&rows).Error
 	for i := range rows {
 		rows[i] = NormalizeRow(rows[i])
 	}
@@ -267,6 +288,7 @@ func (r *commerceGormRepo) fulfillPaymentOrder(ctx context.Context, dbOrderID, u
 	}
 	planID := ToInt64(n["planId"])
 	contentID := ToInt64(n["contentId"])
+	episodeID := ToInt64(n["episodeId"])
 
 	isSub := orderType == "SUBSCRIPTION" && planID > 0
 	isRental := orderType == "TVOD" && contentID > 0
@@ -363,7 +385,9 @@ func (r *commerceGormRepo) fulfillPaymentOrder(ctx context.Context, dbOrderID, u
 			"amount_paid": finalAmount, "currency": currency, "payment_id": fmt.Sprintf("%d", paymentID),
 			"status": "ACTIVE", "purchased_at": now, "expires_at": expiresAt, "valid_until": expiresAt,
 		}
-		if tvodID > 0 {
+		if episodeID > 0 {
+			purch["episode_id"] = episodeID
+		} else if tvodID > 0 {
 			purch["tvod_product_id"] = tvodID
 		}
 		if err := r.db.WithContext(ctx).Table("content_purchases").Create(&purch).Error; err != nil {
@@ -588,6 +612,7 @@ const tvodProducerName = `COALESCE(NULLIF(BTRIM(pp.contact_person), ''), NULLIF(
 func (r *commerceGormRepo) adminTVODPurchases(ctx context.Context, filter repositories.TVODPurchaseFilter) *gorm.DB {
 	q := r.db.WithContext(ctx).Table("content_purchases cp").
 		Joins("LEFT JOIN contents c ON c.id = cp.content_id").
+		Joins("LEFT JOIN episodes ep ON ep.id = (to_jsonb(cp)->>'episode_id')::bigint").
 		Joins("LEFT JOIN users u ON u.id = cp.user_id").
 		Joins("LEFT JOIN producer_profiles pp ON pp.id = c.producer_id").
 		Joins("LEFT JOIN users producer ON producer.id = pp.user_id").
@@ -621,7 +646,8 @@ func (r *commerceGormRepo) adminTVODPurchases(ctx context.Context, filter reposi
 }
 
 func selectAdminTVODPurchases(q *gorm.DB) *gorm.DB {
-	return q.Select(`cp.id, cp.content_id, COALESCE(c.title,'') AS content_title, cp.user_id,
+	return q.Select(`cp.id, cp.content_id, COALESCE(c.title,'') || CASE WHEN (to_jsonb(cp)->>'episode_id') IS NOT NULL
+		THEN ' · Episode: ' || COALESCE(ep.title, to_jsonb(cp)->>'episode_id') ELSE '' END AS content_title, cp.user_id,
 		COALESCE(u.full_name,'') AS user_name, COALESCE(u.email,'') AS user_email, cp.purchased_at,
 		COALESCE(cp.expires_at, cp.valid_until) AS expires_at,
 		COALESCE(cp.amount_paid, cp.price)::double precision AS amount_paid, COALESCE(cp.currency,'') AS currency,

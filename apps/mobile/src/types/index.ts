@@ -115,7 +115,26 @@ export interface CatalogCastMember {
   personalInfo?: string;
 }
 
+export interface CatalogEpisode {
+  id: number;
+  title: string;
+  episodeNumber: number;
+  rentPrice?: number;
+  validityHours?: number;
+  thumbnailUrl?: string;
+  description?: string;
+  durationSeconds?: number;
+}
+export interface CatalogSeason {
+  id: number;
+  title: string;
+  seasonNumber: number;
+  episodes: CatalogEpisode[];
+}
+
 export interface CatalogItem {
+  episodeId?: number;
+  seasons?: CatalogSeason[];
   id: number | string;
   slug?: string;
   typeId: number;
@@ -261,9 +280,15 @@ export function parseCatalogItem(json: any): CatalogItem {
 
   let parsedTypeId = parseInt(String(json.type_id || json.typeId || 0), 10);
   const rawContentType = json.contentType ?? json.content_type ?? json.type;
-  const ctUpper = String(typeof rawContentType === 'object' && rawContentType
+  let ctUpper = String(typeof rawContentType === 'object' && rawContentType
     ? rawContentType.slug || rawContentType.code || rawContentType.name || ''
     : rawContentType || '').toUpperCase().trim();
+  const seriesAliases = ['SERIES','WEBSERIES','TVSERIES','SHOW','SHOWS','TVSHOW','TVSHOWS','WEBSHOW','WEBSHOWS'];
+  if (json.isSeries === true || json.is_series === true ||
+    [ctUpper, json.type, json.content_type].some(v => seriesAliases.includes(String(v ?? '').toUpperCase().replace(/[\s_-]+/g, ''))) ||
+    (Array.isArray(json.seasons) && json.seasons.length > 0) ||
+    (Array.isArray(json.season) && json.season.length > 0)) ctUpper = 'SERIES';
+
   if (ctUpper === 'MOVIE' || ctUpper === 'FILM') {
     parsedTypeId = 1;
   } else if (ctUpper === 'ALBUM' || ctUpper === 'SONG' || ctUpper === 'MUSIC' || ctUpper === 'MUSIC_VIDEO') {
@@ -314,6 +339,15 @@ export function parseCatalogItem(json: any): CatalogItem {
 
   return {
     id: parsedId,
+    seasons: (Array.isArray(json.seasons) ? json.seasons : Array.isArray(json.season) ? json.season : []).map((season: any) => ({
+      id: Number(season.id), title: String(season.title || season.name || ''), seasonNumber: Number(season.seasonNumber ?? season.season_number ?? 1),
+      episodes: (Array.isArray(season.episodes) ? season.episodes : []).map((episode: any) => ({
+        id: Number(episode.id), title: String(episode.title || episode.name || ''), episodeNumber: Number(episode.episodeNumber ?? episode.episode_number ?? 1),
+        rentPrice: Number(episode.rentPrice ?? episode.rent_price ?? 0), validityHours: Number(episode.validityHours ?? episode.validity_hours ?? 0),
+        thumbnailUrl: AppConfig.normalizeMediaUrl(episode.thumbnailUrl || episode.thumbnail_url || episode.stillImageUrl),
+        description: episode.description || episode.synopsis, durationSeconds: Number(episode.durationSeconds ?? episode.duration_seconds ?? 0),
+      })).filter((episode: CatalogEpisode) => episode.id > 0).sort((a: CatalogEpisode,b: CatalogEpisode) => a.episodeNumber-b.episodeNumber),
+    })).filter((season: CatalogSeason) => season.id > 0).sort((a: CatalogSeason,b: CatalogSeason) => a.seasonNumber-b.seasonNumber),
     slug: rawSlug,
     typeId: parsedTypeId || 1,
     videoType: parsedVideoType,

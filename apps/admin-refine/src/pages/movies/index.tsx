@@ -30,9 +30,12 @@ import {
   ClearOutlined,
   FilterOutlined,
 } from "@ant-design/icons";
-import { apiGet, apiDelete, extractArray, getAdminContentDetails } from "../../providers/api";
+import { apiGet, apiPut, apiDelete, extractArray, getAdminContentDetails } from "../../providers/api";
+
+import { canonicalContentType, isSeriesContent, isSeriesType } from "../../providers/contentKind";
 
 function formatTypeLabel(slug: string): string {
+  if (isSeriesType(slug)) return "Web Series";
   if (!slug || slug === "ALL") return "All Catalog";
   return slug
     .replace(/[_-]+/g, " ")
@@ -61,7 +64,7 @@ const STATUS_OPTIONS = [
 export const MoviesPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const typeFilter = (searchParams.get("type") || "ALL").toUpperCase();
+  const typeFilter = canonicalContentType(searchParams.get("type") || "ALL");
 
   const [rows, setRows] = useState<any[]>([]);
   const [contentTypes, setContentTypes] = useState<{ value: string; label: string }[]>([]);
@@ -82,6 +85,7 @@ export const MoviesPage: React.FC = () => {
   useEffect(() => () => viewRequest.current?.abort(), []);
 
   const openView = async (rec: any) => {
+    if (isSeriesContent(rec)) { navigate(`/admin/series?manage=${rec.id}`); return; }
     viewRequest.current?.abort();
     const controller = new AbortController();
     viewRequest.current = controller;
@@ -113,13 +117,11 @@ export const MoviesPage: React.FC = () => {
         typeList
           .map((c: any) => {
             const label = c.title || c.name || c.slug || "";
-            const value = String(c.slug || c.code || c.title || c.name || "")
-              .trim()
-              .toUpperCase()
-              .replace(/[\s-]+/g, "_");
-            return { value, label };
+            const value = canonicalContentType(c.slug || c.code || c.title || c.name);
+            return { value, label: value === "SERIES" ? "Web Series" : label };
           })
-          .filter((c: any) => c.value && c.label)
+          .concat([{ value: "SERIES", label: "Web Series" }])
+          .filter((c: any, i: number, all: any[]) => c.value && c.label && all.findIndex(x => x.value === c.value) === i)
       );
 
       const langList = extractArray(langsRes);
@@ -174,10 +176,7 @@ export const MoviesPage: React.FC = () => {
 
     return rows.filter((item) => {
       if (typeFilter && typeFilter !== "ALL") {
-        const itemType = String(item.contentType || item.type || "")
-          .trim()
-          .toUpperCase()
-          .replace(/[\s-]+/g, "_");
+        const itemType = isSeriesContent(item) ? "SERIES" : canonicalContentType(item.contentType || item.type);
         if (itemType !== typeFilter) return false;
       }
       if (languageFilter !== "ALL") {
@@ -224,9 +223,9 @@ export const MoviesPage: React.FC = () => {
     if (typeFilter !== "ALL") setSearchParams({});
   };
 
-  const handleDelete = async (id: number) => {
+  const handleDelete = async (id: number, series: boolean) => {
     try {
-      await apiDelete(`/admin/movies/${id}`);
+      await apiDelete(`/admin/${series ? "series" : "movies"}/${id}`);
       message.success("Content deleted");
       load();
     } catch (e: any) {
@@ -257,7 +256,7 @@ export const MoviesPage: React.FC = () => {
           <Button icon={<ReloadOutlined />} onClick={load}>
             Refresh
           </Button>
-          <Button type="primary" danger icon={<PlusOutlined />} onClick={() => navigate("/admin/movies/new")}>
+          <Button type="primary" danger icon={<PlusOutlined />} onClick={() => navigate(typeFilter === "SERIES" ? "/admin/series/new" : "/admin/movies/new")}>
             Add Content
           </Button>
         </Space>
@@ -341,7 +340,7 @@ export const MoviesPage: React.FC = () => {
               <div>
                 <strong>{v}</strong>
                 <div style={{ fontSize: 12, opacity: 0.7 }}>
-                  {formatTypeLabel(String(r.contentType || "MOVIE"))}
+                  {isSeriesContent(r) ? <Tag color="purple">Web Series</Tag> : formatTypeLabel(String(r.contentType || "MOVIE"))}
                   {r.releaseYear ? ` • ${r.releaseYear}` : ""}
                 </div>
               </div>
@@ -382,12 +381,17 @@ export const MoviesPage: React.FC = () => {
           },
           {
             title: "Actions",
-            width: 150,
+            width: 220,
             render: (_, r) => (
-              <Space>
+              <Space wrap>
                 <Button size="small" icon={<EyeOutlined />} title="View Details" onClick={() => openView(r)} />
-                <Button size="small" icon={<EditOutlined />} title="Edit" onClick={() => navigate(`/admin/movies/${r.id}/edit`)} />
-                <Popconfirm title="Delete content?" onConfirm={() => handleDelete(r.id)}>
+                <Button size="small" icon={<EditOutlined />} title="Edit" onClick={() => navigate(isSeriesContent(r) ? `/admin/series/${r.id}/edit` : `/admin/movies/${r.id}/edit`)} />
+                {isSeriesContent(r) ? <Button size="small" type="primary" icon={<PlayCircleOutlined />} onClick={() => navigate(`/admin/series?manage=${r.id}`)}>Episodes</Button> :
+                  <Popconfirm title="Classify as web series?" description="Keeps the existing title ID, poster and video. Add seasons and episodes in the series manager." onConfirm={async () => {
+                    try { await apiPut(`/admin/movies/${r.id}`, { contentType: "SERIES", type: "SERIES" }); message.success("Classified as web series"); navigate(`/admin/series?manage=${r.id}`); }
+                    catch (e: any) { message.error(e?.message || "Could not classify content"); }
+                  }}><Button size="small">Make series</Button></Popconfirm>}
+                <Popconfirm title={isSeriesContent(r) ? "Delete series and all its episodes?" : "Delete content?"} onConfirm={() => handleDelete(r.id, isSeriesContent(r))}>
                   <Button size="small" danger icon={<DeleteOutlined />} title="Delete" />
                 </Popconfirm>
               </Space>
@@ -408,7 +412,7 @@ export const MoviesPage: React.FC = () => {
               icon={<EditOutlined />}
               onClick={() => {
                 closeView();
-                navigate(`/admin/movies/${viewItem.id}/edit`);
+                navigate(isSeriesContent(viewItem) ? `/admin/series/${viewItem.id}/edit` : `/admin/movies/${viewItem.id}/edit`);
               }}
             >
               Edit Content
@@ -438,7 +442,7 @@ export const MoviesPage: React.FC = () => {
                 )}
               </Space>
 
-              <Descriptions bordered size="small" column={2}>
+              <Descriptions bordered size="small" column={{ xs: 1, sm: 2 }}>
                 <Descriptions.Item label="ID">{viewItem.id}</Descriptions.Item>
                 <Descriptions.Item label="Main Type">
                   <Tag color="geekblue">{viewItem.contentType || "-"}</Tag>
@@ -463,7 +467,7 @@ export const MoviesPage: React.FC = () => {
                     : "-"}
                 </Descriptions.Item>
                 <Descriptions.Item label="Views">{Number(viewItem.viewCount || 0).toLocaleString()}</Descriptions.Item>
-                <Descriptions.Item label="Producer" span={2}>
+                <Descriptions.Item label="Producer" span={{ xs: 1, sm: 2 }}>
                   {viewItem.producer || viewItem.productionHouse || "-"}
                 </Descriptions.Item>
                 {Number(viewItem.rentPrice || 0) > 0 && (
@@ -474,7 +478,7 @@ export const MoviesPage: React.FC = () => {
                 {viewItem.releaseDate && (
                   <Descriptions.Item label="Release Date">{String(viewItem.releaseDate).slice(0, 10)}</Descriptions.Item>
                 )}
-                <Descriptions.Item label="Slug" span={2}>
+                <Descriptions.Item label="Slug" span={{ xs: 1, sm: 2 }}>
                   <Typography.Text code>{viewItem.slug || "-"}</Typography.Text>
                 </Descriptions.Item>
               </Descriptions>

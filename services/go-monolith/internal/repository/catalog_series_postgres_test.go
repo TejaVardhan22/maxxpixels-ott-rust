@@ -26,12 +26,15 @@ func TestSeriesSeasonParentPostgres(t *testing.T) {
 	}
 	t.Cleanup(func() { tx.Rollback() })
 	for _, stmt := range []string{
-		`CREATE TEMP TABLE contents (id bigserial PRIMARY KEY, title text, slug text UNIQUE, content_type text, type text, status text, created_at timestamptz, updated_at timestamptz) ON COMMIT DROP`,
+		`CREATE TEMP TABLE contents (id bigserial PRIMARY KEY, title text, slug text UNIQUE, content_type text, type text, content_type_id bigint, status text, created_at timestamptz, updated_at timestamptz) ON COMMIT DROP`,
+		`CREATE TEMP TABLE content_types (id bigint PRIMARY KEY, slug text, name text, title text) ON COMMIT DROP`,
+		`INSERT INTO content_types VALUES (20, 'web-series', 'Web Series', 'Web Series')`,
 		`CREATE TEMP TABLE series (id bigint PRIMARY KEY, content_id bigint UNIQUE REFERENCES contents(id), total_seasons int, total_episodes int, is_ongoing bool) ON COMMIT DROP`,
 		`CREATE TEMP TABLE seasons (id bigserial PRIMARY KEY, series_id bigint NOT NULL REFERENCES series(id), season_number int NOT NULL, title text, release_date date, created_at timestamptz, updated_at timestamptz) ON COMMIT DROP`,
 		`CREATE TEMP TABLE episodes (id bigserial PRIMARY KEY, season_id bigint REFERENCES seasons(id), episode_number int, title text, release_date date, created_at timestamptz, updated_at timestamptz) ON COMMIT DROP`,
 		`INSERT INTO contents(id, title, slug, content_type, type) VALUES (135, 'Existing', 'existing', 'SERIES', 'SERIES'), (200, 'Mapped', 'mapped', 'SERIES', 'SERIES'), (201, 'Movie', 'movie', 'MOVIE', 'MOVIE'), (202, 'Collision', 'collision', 'SERIES', 'SERIES')`,
 		`INSERT INTO series(id,content_id) VALUES (900,200),(202,201)`,
+		`INSERT INTO contents(id,title,slug,content_type,type,content_type_id) VALUES (203,'Alias','alias','WEB_SERIES','MOVIE',NULL),(204,'Taxonomy','taxonomy','MOVIE','MOVIE',20)`,
 	} {
 		if err := tx.Exec(stmt).Error; err != nil {
 			t.Fatal(err)
@@ -40,13 +43,20 @@ func TestSeriesSeasonParentPostgres(t *testing.T) {
 	schema := NewSchemaHelper(tx)
 	// The production helper reads public schema metadata; inject known temporary table schemas.
 	schema.tableCols = map[string]map[string]bool{
-		"contents": {"id": true, "title": true, "slug": true, "content_type": true, "type": true, "status": true, "created_at": true, "updated_at": true},
+		"contents": {"id": true, "title": true, "slug": true, "content_type": true, "type": true, "content_type_id": true, "status": true, "created_at": true, "updated_at": true},
 		"series":   {"id": true, "content_id": true, "total_seasons": true, "total_episodes": true, "is_ongoing": true},
 		"seasons":  {"id": true, "series_id": true, "season_number": true, "title": true, "release_date": true, "created_at": true, "updated_at": true},
 		"episodes": {"id": true, "season_id": true, "episode_number": true, "title": true, "release_date": true, "created_at": true, "updated_at": true},
 	}
 	repo := NewCatalogAdminGormRepository(tx, schema)
 	ctx := context.Background()
+	for _, contentID := range []int64{203, 204} {
+		got, err := repo.GetSeries(ctx, contentID)
+		if err != nil || got["contentType"] != "SERIES" {
+			t.Fatalf("series alias %d: %v %v", contentID, got, err)
+		}
+	}
+
 	season, err := repo.CreateSeason(ctx, 135, map[string]interface{}{"season_number": 1, "title": "Season 1", "release_date": ""})
 	if err != nil {
 		t.Fatal(err)

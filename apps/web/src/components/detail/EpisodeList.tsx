@@ -5,6 +5,10 @@ import { Clock } from 'lucide-react';
 import clsx from 'clsx';
 import { useEpisodes, resolveImageUrl, formatDuration } from '@ott/shared';
 import type { Season, Episode, SessionContext, LoginUserResult } from '@ott/shared';
+import { useQuery } from '@tanstack/react-query';
+import RentButton from '@/components/payment/RentButton';
+import { getRentalOffer } from '@/lib/rentalOffer';
+import { getRentalStatus, rentalStatusKey } from '@/lib/rentalAccess';
 import PlayButtonGuard from '@/components/play/PlayButtonGuard';
 
 function firstText(value: unknown): string {
@@ -21,25 +25,51 @@ function firstText(value: unknown): string {
 interface Props {
   seasons: Season[];
   showId: number;
+  isTvod?: boolean;
+  seriesRented?: boolean;
   session?: SessionContext;
   user: LoginUserResult | null;
   onPlayEpisode: (ep: Episode) => void | Promise<void>;
 }
 
-export default function EpisodeList({ seasons, showId, session, user, onPlayEpisode }: Props) {
+function EpisodeRentalAction({ep, showId, user, seriesRented, onPlayEpisode}: {
+  ep: Episode; showId: number; user: LoginUserResult | null; seriesRented: boolean; onPlayEpisode: Props['onPlayEpisode'];
+}) {
+  const episodeId = Number(ep.id);
+  const offer = getRentalOffer(ep);
+  const rentalQuery = useQuery({
+    queryKey: rentalStatusKey(user?.id, showId, episodeId),
+    queryFn: ({signal}) => getRentalStatus(showId, user?.auth_token, signal, episodeId),
+    enabled: !seriesRented && Boolean(user?.id) && episodeId > 0,
+    retry: false,
+  });
+  const expiresAt = rentalQuery.data?.expiresAt;
+  if (seriesRented || (rentalQuery.data?.active && (!expiresAt || Date.parse(expiresAt) > Date.now()))) {
+    return <button type="button" onClick={() => onPlayEpisode(ep)} className="rounded-md bg-white/15 px-4 py-2 text-sm font-bold text-white">Play</button>;
+  }
+  if (user?.id && (rentalQuery.isFetching || !rentalQuery.data || rentalQuery.isError)) {
+    return <button type="button" onClick={() => void rentalQuery.refetch()} disabled={rentalQuery.isFetching} className="text-xs text-white">{rentalQuery.isFetching ? 'Checking rental…' : 'Retry rental check'}</button>;
+  }
+  if (!offer) return <span className="text-xs text-white/65">Rent complete series</span>;
+  return <RentButton videoId={showId} episodeId={episodeId} rentalLabel="Rent episode" title={firstText(ep.name || ep.title)} offer={offer} />;
+}
+
+export default function EpisodeList({ seasons, showId, session, user, onPlayEpisode, isTvod = false, seriesRented = false }: Props) {
   const [active, setActive] = useState(0);
   const seasonId = seasons[active]?.id ?? 0;
   const episodesQ = useEpisodes(seasonId, session, showId);
-  const episodes = (episodesQ.data?.result ?? []) as Episode[];
+  const embedded = seasons[active]?.episodes;
+  const episodes = ((episodesQ.data?.result ?? (Array.isArray(embedded) ? embedded : [])) as Episode[])
+    .slice().sort((a, b) => Number(a.episodeNumber ?? a.episode_number ?? 0) - Number(b.episodeNumber ?? b.episode_number ?? 0));
 
-  if (seasons.length === 0) return null;
+  if (seasons.length === 0) return <section id="series-episodes" className="rounded-lg border border-white/10 p-6"><h3 className="text-xl font-bold text-white">Episodes</h3><p className="mt-2 text-sm text-white/60">Episodes are not available yet.</p></section>;
 
   return (
-    <section>
+    <section id="series-episodes">
       <div className="mb-5 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <h3 className="text-xl font-bold tracking-tight text-white">Episodes</h3>
+        <div><h3 className="text-xl font-bold tracking-tight text-white">Episodes</h3><p className="mt-1 text-sm text-white/55">{seasons.length} {seasons.length === 1 ? "season" : "seasons"} · {episodes.length} episodes in this season</p></div>
 
-        {seasons.length > 1 && (
+        {seasons.length > 0 && (
           <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-hide">
             {seasons.map((s, i) => (
               <button
@@ -53,7 +83,7 @@ export default function EpisodeList({ seasons, showId, session, user, onPlayEpis
                     : 'border border-white/10 bg-[#141414] text-white/70 hover:border-white/25 hover:text-white',
                 )}
               >
-                {s.name || `Season ${i + 1}`}
+                {firstText(s.name || s.title) || `Season ${i + 1}`}
               </button>
             ))}
           </div>
@@ -73,19 +103,21 @@ export default function EpisodeList({ seasons, showId, session, user, onPlayEpis
             </div>
           ))}
 
+        {episodesQ.isError && !episodes.length && <button type="button" onClick={() => void episodesQ.refetch()} className="rounded-md border border-white/20 px-4 py-2 text-sm text-white">Could not load episodes · Retry</button>}
+        {!episodesQ.isLoading && !episodesQ.isError && !episodes.length && <p className="rounded-lg bg-white/5 p-5 text-sm text-white/60">No published episodes in this season.</p>}
         {episodes.map((ep, idx) => (
           <div
             key={ep.id}
-            className="group flex items-center gap-4 rounded-xl border border-white/[0.08] bg-[#141414] p-3 transition-colors duration-200 hover:bg-[#1A1A1A]"
+            className="group flex flex-wrap items-center gap-4 rounded-xl border border-white/[0.08] bg-[#141414] p-3 transition-colors duration-200 hover:bg-[#1A1A1A]"
           >
             <div className="hidden w-7 flex-shrink-0 items-center justify-center text-sm font-bold text-white/40 sm:flex">
-              {idx + 1}
+              {firstText(ep.episodeNumber ?? ep.episode_number ?? idx + 1)}
             </div>
 
-            <div className="relative aspect-video w-36 flex-shrink-0 overflow-hidden rounded-lg bg-[#0A0A0A] sm:w-44">
+            <div className="relative aspect-video w-32 flex-shrink-0 overflow-hidden rounded-lg bg-[#0A0A0A] sm:w-56 lg:w-64">
               <img
-                src={resolveImageUrl(ep.landscape || ep.image || ep.thumbnail)}
-                alt={firstText(ep.name)}
+                src={resolveImageUrl(ep.landscape || ep.image || ep.thumbnail || firstText(ep.thumbnailUrl || ep.stillImageUrl))}
+                alt={firstText(ep.name || ep.title)}
                 className="h-full w-full object-cover"
                 loading="lazy"
               />
@@ -98,13 +130,13 @@ export default function EpisodeList({ seasons, showId, session, user, onPlayEpis
 
             <div className="min-w-0 flex-1 py-0.5">
               <div className="flex items-start justify-between gap-2">
-                <h4 className="truncate text-sm font-semibold text-white">
-                  {firstText(ep.name)}
+                <h4 className="text-sm font-semibold text-white sm:text-base">
+                  {firstText(ep.name || ep.title)}
                 </h4>
-                {ep.video_duration && (
+                {Boolean(ep.video_duration || ep.durationSeconds || ep.duration_seconds) && (
                   <span className="mt-0.5 flex flex-shrink-0 items-center gap-1 text-[11px] font-medium text-white/45">
                     <Clock size={11} strokeWidth={2} />
-                    {formatDuration(ep.video_duration)}
+                    {formatDuration(Number(ep.video_duration || ep.durationSeconds || ep.duration_seconds))}
                   </span>
                 )}
               </div>
@@ -114,13 +146,13 @@ export default function EpisodeList({ seasons, showId, session, user, onPlayEpis
             </div>
 
             <div className="flex flex-shrink-0 items-center">
-              <PlayButtonGuard
+              {isTvod ? <EpisodeRentalAction ep={ep} showId={showId} user={user} seriesRented={seriesRented} onPlayEpisode={onPlayEpisode} /> : <PlayButtonGuard
                 user={user}
                 isPremium={ep.is_premium === 1}
-                contentTitle={firstText(ep.name)}
+                contentTitle={firstText(ep.name || ep.title)}
                 onPlay={() => onPlayEpisode(ep)}
                 compact
-              />
+              />}
             </div>
           </div>
         ))}

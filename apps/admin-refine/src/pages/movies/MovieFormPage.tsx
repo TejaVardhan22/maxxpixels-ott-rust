@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { openGoogleDriveSignIn } from "../../providers/googleDrive";
 import { useNavigate, useParams } from "react-router";
+import { isSeriesContent, isSeriesType } from "../../providers/contentKind";
 import {
   Alert,
   Card,
@@ -231,6 +232,10 @@ export const MovieFormPage: React.FC = () => {
         }
         return undefined;
       };
+      if (isSeriesContent(rec)) {
+        navigate(`/admin/series/${movieId}/edit`, { replace: true });
+        return;
+      }
       // Normalize content type with multiple fallback field names
       const rawContentType = getField(
         "contentType", "type", "mainType", "main_type",
@@ -840,6 +845,7 @@ export const MovieFormPage: React.FC = () => {
                 label={
                   <Space>
                     <span>Main Type</span>
+                    <Button type="link" size="small" onClick={() => navigate("/admin/series/new")}>Create web series instead</Button>
                     <Button type="link" size="small" icon={<PlusOutlined />} onClick={() => setQuickAdd({ open: true, kind: "content-type", value: "", code: "" })}>
                       Add New
                     </Button>
@@ -848,7 +854,7 @@ export const MovieFormPage: React.FC = () => {
                 rules={[{ required: true }]}
               >
                 <Select
-                  options={mainTypes}
+                  options={mainTypes.filter(t => !isSeriesType(t.value))}
                   placeholder="Select main type (from Content Types)"
                   notFoundContent="No content types yet — click + Add New"
                   showSearch

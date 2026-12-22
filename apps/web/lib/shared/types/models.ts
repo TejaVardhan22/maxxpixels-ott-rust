@@ -154,6 +154,7 @@ export interface ContentItem {
   cast?: CastMember[];
   director?: CastMember[];
   season?: Season[];
+  seasons?: Season[];
   [key: string]: unknown;
 }
 
@@ -176,6 +177,11 @@ export interface Season {
 
 export interface Episode {
   id?: number;
+  rentPrice?: number | string;
+  rent_price?: number | string;
+  validityHours?: number;
+  validity_hours?: number;
+  currency?: string;
   show_id?: number;
   season_id?: number;
   name?: string;

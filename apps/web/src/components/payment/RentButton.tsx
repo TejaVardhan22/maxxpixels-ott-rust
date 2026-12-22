@@ -22,12 +22,16 @@ declare global {
 
 type Props = {
   videoId: number;
+  episodeId?: number;
+  rentalLabel?: string;
   offer: ReturnType<typeof getRentalOffer>;
   title: string;
 };
 
 export default function RentButton({
   videoId,
+  episodeId,
+  rentalLabel,
   offer,
   title,
 }: Props) {
@@ -65,6 +69,7 @@ export default function RentButton({
       const orderRes = await createOrder.mutateAsync({
         transaction_type: 'rent',
         content_id: videoId,
+        ...(episodeId ? { episode_id: episodeId } : {}),
       });
       const rawOrder = Array.isArray(orderRes.result)
         ? orderRes.result[0]
@@ -173,7 +178,7 @@ export default function RentButton({
           className="inline-flex h-11 items-center gap-2 rounded-md bg-gradient-to-r from-[#FF6D2E] to-[#FF5500] px-7 text-sm font-bold text-white shadow-[0_8px_24px_rgba(255,109,46,0.4)] transition hover:brightness-110 disabled:opacity-60 sm:h-12"
         >
           {processing ? <Loader2 size={18} className="animate-spin" /> : <KeyRound size={18} />}
-          {offer ? `Rent for ${offer.priceLabel} · ${formatRentalDuration(offer.hours)}` : 'Rental unavailable'}
+          {offer ? `${rentalLabel || 'Rent'} for ${offer.priceLabel} · ${formatRentalDuration(offer.hours)}` : 'Rental unavailable'}
         </button>
         {error && <p className="mt-2 text-xs font-semibold text-[#FFB088]">{error}</p>}
       </div>

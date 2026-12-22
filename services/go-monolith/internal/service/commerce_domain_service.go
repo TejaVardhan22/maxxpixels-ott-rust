@@ -306,6 +306,20 @@ func (s *CommerceDomainService) TVODRentalStatus(ctx context.Context, uid, conte
 	return map[string]interface{}{"active": active, "expiresAt": expiry}, nil
 }
 
+func (s *CommerceDomainService) EpisodeRentalStatus(ctx context.Context, uid, contentID, episodeID int64) (map[string]interface{}, error) {
+	if uid <= 0 {
+		return nil, UnauthorizedErr("Sign in to check your rental")
+	}
+	if contentID <= 0 || episodeID <= 0 {
+		return nil, BadRequestErr("Content and episode IDs are required")
+	}
+	active, expiry, err := s.repo.GetActiveEpisodeTVODRental(ctx, uid, contentID, episodeID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{"active": active, "expiresAt": expiry}, nil
+}
+
 func (s *CommerceDomainService) PurchaseTVOD(ctx context.Context, uid int64, body map[string]interface{}) (map[string]interface{}, error) {
 	if uid <= 0 {
 		return nil, UnauthorizedErr("Authentication required for TVOD purchase")
@@ -428,6 +442,10 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 	if contentID == 0 {
 		contentID = repository.ToInt64(body["video_id"])
 	}
+	episodeID := repository.ToInt64(repository.FirstNonNil(body["episodeId"], body["episode_id"]))
+	if episodeID < 0 || (episodeID > 0 && (contentID <= 0 || planID > 0)) {
+		return nil, BadRequestErr("Episode rental requires a series and episode ID")
+	}
 	couponCode := strings.ToUpper(strings.TrimSpace(fmt.Sprintf("%v", repository.FirstNonNil(body["couponCode"], body["coupon_code"]))))
 	if couponCode == "<NIL>" {
 		couponCode = ""
@@ -468,7 +486,14 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 		planRow = pn
 	} else if contentID > 0 {
 		orderType = "TVOD"
-		active, expiry, err := s.repo.GetActiveTVODRental(ctx, uid, contentID)
+		var active bool
+		var expiry *time.Time
+		var err error
+		if episodeID > 0 {
+			active, expiry, err = s.repo.GetActiveEpisodeTVODRental(ctx, uid, contentID, episodeID)
+		} else {
+			active, expiry, err = s.repo.GetActiveTVODRental(ctx, uid, contentID)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("check existing TVOD rental: %w", err)
 		}
@@ -478,7 +503,12 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 				"expiresAt": expiry,
 			})
 		}
-		offer, err := s.repo.GetTVODOffer(ctx, contentID)
+		var offer map[string]interface{}
+		if episodeID > 0 {
+			offer, err = s.repo.GetEpisodeTVODOffer(ctx, contentID, episodeID)
+		} else {
+			offer, err = s.repo.GetTVODOffer(ctx, contentID)
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, NotFoundErr("This title is not available to rent")
 		}
@@ -656,6 +686,9 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
 	}
 	if rentalHours > 0 {
 		po["validity_hours"] = rentalHours
+	}
+	if episodeID > 0 {
+		po["episode_id"] = episodeID
 	}
 	if rzpSubID != nil {
 		po["subscription_id"] = rzpSubID

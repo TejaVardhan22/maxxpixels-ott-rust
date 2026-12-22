@@ -1,5 +1,6 @@
 import {
   catalogApi,
+  isSeriesContent,
   getJson,
   getContentImagePath,
   posterFallback,
@@ -119,10 +120,9 @@ function titleId(item: SpringBootContentSummary | ContentItem): string {
 }
 
 function kindFrom(item: SpringBootContentSummary | ContentItem): StreamTitle['kind'] {
-  const vType = asNumber((item as any).video_type);
   const cType = String((item as any).contentType || (item as any).content_type || '').toUpperCase();
-  if (vType === 2 || cType === 'SERIES' || cType === 'TV_SHOW') return 'series';
-  if (vType === 6 || cType === 'LIVE') return 'live';
+  if (cType === 'LIVE' || cType === 'LIVE_TV') return 'live';
+  if (isSeriesContent(item)) return 'series';
   return 'movie';
 }
 
@@ -138,8 +138,8 @@ export function mapContentSummaryToStreamTitle(item: SpringBootContentSummary | 
   const id = (item as any).slug || titleId(item);
   const videoId = asNumber((item as any).video_id ?? item.id);
   const isSeries = kindFrom(item) === 'series';
-  const videoType = asNumber((item as any).video_type, isSeries ? 2 : 1);
-  const typeId = asNumber((item as any).type_id, 1);
+  const videoType = isSeries ? 2 : asNumber((item as any).video_type, 1);
+  const typeId = isSeries ? 6 : asNumber((item as any).type_id, 1);
 
   const rawGenres: string[] = Array.isArray((item as any).genres)
     ? (item as any).genres

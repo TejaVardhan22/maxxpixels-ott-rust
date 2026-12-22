@@ -54,6 +54,7 @@ export class PlaybackService {
       {
         video_id: cleanId,
         content_id: cleanId,
+        ...(item?.episodeId ? { episode_id: item.episodeId } : {}),
         slug: item?.slug || cleanId,
         video_type: item?.videoType || 1,
         quality: 'auto',
@@ -134,7 +135,7 @@ export class PlaybackService {
       sessionToken:
         response?.sessionToken || response?.session_token || response?.sessionId || response?.session_id,
       contentId: (response?.contentId ?? response?.content_id ?? cleanId) as number | string,
-      episodeId: response?.episodeId ?? response?.episode_id ?? undefined,
+      episodeId: response?.episodeId ?? response?.episode_id ?? item?.episodeId,
       showAds: adsAllowed,
     };
   }

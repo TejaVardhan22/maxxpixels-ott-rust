@@ -13,6 +13,7 @@ import {
   useToggleBookmark,
   useToggleLike,
   getContentUrl,
+  isSeriesContent,
   getWatchUrl,
   formatDuration,
   videoTypeLabel,
@@ -322,7 +323,7 @@ export default function ContentCard({ item, bookmarkAction = 'toggle', fluid = f
 
   // Build metadata for Netflix hover card: "Film  [U/A 13+]  2h 18m  [HD]"
   const rawTypeStr = firstText(rawItem.contentType ?? rawItem.content_type ?? rawItem.type);
-  const typeLabel = rawTypeStr
+  const typeLabel = isSeriesContent(rawItem) ? "Web Series" : rawTypeStr
     ? rawTypeStr
         .replace(/[_-]+/g, ' ')
         .toLowerCase()

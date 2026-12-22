@@ -3,12 +3,12 @@ interface RentalStatus {
   expiresAt: string | null;
 }
 
-export const rentalStatusKey = (userId: number | string | undefined, contentId: number) =>
-  ['tvodRentalStatus', userId, contentId] as const;
+export const rentalStatusKey = (userId: number | string | undefined, contentId: number, episodeId?: number) =>
+  episodeId ? ['tvodRentalStatus', userId, contentId, episodeId] as const : ['tvodRentalStatus', userId, contentId] as const;
 
-export async function getRentalStatus(contentId: number, authToken?: string, signal?: AbortSignal): Promise<RentalStatus> {
+export async function getRentalStatus(contentId: number, authToken?: string, signal?: AbortSignal, episodeId?: number): Promise<RentalStatus> {
   const timeout = AbortSignal.timeout(15_000);
-  const response = await fetch(`/api/v1/tvod/rental-status/${contentId}`, {
+  const response = await fetch(`/api/v1/tvod/rental-status/${contentId}${episodeId ? `?episodeId=${episodeId}` : ''}`, {
     cache: 'no-store',
     credentials: 'same-origin',
     headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,

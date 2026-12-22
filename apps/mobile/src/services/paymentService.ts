@@ -8,8 +8,8 @@ export interface TVODRentalStatus {
 }
 
 export class PaymentService {
-  public static async getRentalStatus(contentId: number): Promise<TVODRentalStatus> {
-    const status = await ApiClient.getApi(`tvod/rental-status/${contentId}`);
+  public static async getRentalStatus(contentId: number, episodeId?: number): Promise<TVODRentalStatus> {
+    const status = await ApiClient.getApi(`tvod/rental-status/${contentId}`, { queryParams: episodeId ? { episodeId } : undefined });
     if (typeof status?.active !== 'boolean') throw new Error('Unable to check rental access.');
     return status;
   }
@@ -249,7 +249,7 @@ export class PaymentService {
   }> {
     const result = await ApiClient.postApi(
       'payments/create-order',
-      { transaction_type: 'rent', content_id: item.id },
+      { transaction_type: 'rent', content_id: item.id, ...(item.episodeId ? { episode_id: item.episodeId } : {}) },
       { userToken: AuthService.authToken || undefined }
     );
     const payload = result?.data ?? result?.result ?? result;

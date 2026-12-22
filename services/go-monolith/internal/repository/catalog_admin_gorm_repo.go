@@ -53,6 +53,25 @@ func (r *catalogAdminGormRepo) ListPublicTaxonomies(ctx context.Context, table s
 	return rows, nil
 }
 
+// seriesPredicate recognizes text aliases and a verified series-to-title mapping
+// with seasons. A legacy series ID alone is not proof: it can collide with a movie.
+func seriesPredicate(alias string) string {
+	const values = "('SERIES','WEBSERIES','TVSERIES','SHOW','SHOWS','TVSHOW','TVSHOWS','WEBSHOW','WEBSHOWS')"
+	key := func(col string) string {
+		return "REGEXP_REPLACE(UPPER(COALESCE(" + alias + "." + col + ",'')), '[[:space:]_-]+', '', 'g') IN " + values
+	}
+	return "(" + key("content_type") + " OR " + key("type") +
+		" OR EXISTS (SELECT 1 FROM content_types ct WHERE ct.id::text = to_jsonb(" + alias + ")->>'content_type_id' AND (" +
+		"REGEXP_REPLACE(UPPER(COALESCE(to_jsonb(ct)->>'slug','')), '[[:space:]_-]+', '', 'g') IN " + values +
+		" OR REGEXP_REPLACE(UPPER(COALESCE(to_jsonb(ct)->>'name','')), '[[:space:]_-]+', '', 'g') IN " + values +
+		" OR REGEXP_REPLACE(UPPER(COALESCE(to_jsonb(ct)->>'title','')), '[[:space:]_-]+', '', 'g') IN " + values + "))" +
+		" OR EXISTS (SELECT 1 FROM series linked JOIN seasons ss ON ss.series_id = linked.id WHERE linked.content_id = " + alias + ".id))"
+}
+
+func seriesProjection(alias string) string {
+	return alias + ".*, " + seriesPredicate(alias) + " AS catalog_is_series"
+}
+
 func (r *catalogAdminGormRepo) ListPublicSectionsWithItems(ctx context.Context) ([]map[string]interface{}, error) {
 	secs := make([]map[string]interface{}, 0)
 	if err := r.db.WithContext(ctx).Table("sections").Where("COALESCE(is_active,true)=true").
@@ -72,7 +91,7 @@ func (r *catalogAdminGormRepo) ListPublicSectionsWithItems(ctx context.Context) 
 		SELECT items.*
 		FROM sections s
 		CROSS JOIN LATERAL (
-			SELECT c.*, si.section_id AS cms_section_id, si.display_order AS cms_item_order, si.id AS cms_item_id
+			SELECT c.*, `+seriesPredicate("c")+` AS catalog_is_series, si.section_id AS cms_section_id, si.display_order AS cms_item_order, si.id AS cms_item_id
 			FROM section_items si
 			JOIN contents c ON c.id = si.content_id
 			WHERE si.section_id = s.id AND UPPER(c.status) = 'PUBLISHED'
@@ -127,7 +146,7 @@ func (r *catalogAdminGormRepo) ListPublicSectionItems(ctx context.Context, secti
 	section = normalizeSectionRow(section)
 	scope, _ := section["portalScope"].(string)
 	rows := make([]map[string]interface{}, 0)
-	q := r.db.WithContext(ctx).Table("contents").Select("contents.*").
+	q := r.db.WithContext(ctx).Table("contents").Select(seriesProjection("contents")).
 		Joins("JOIN section_items si ON si.content_id = contents.id").
 		Where("si.section_id = ? AND UPPER(contents.status) = 'PUBLISHED'", sectionID)
 	if scope == PortalKannada {
@@ -153,7 +172,7 @@ func (r *catalogAdminGormRepo) ListPublicSectionItems(ctx context.Context, secti
 
 func (r *catalogAdminGormRepo) ListPublishedByLanguage(ctx context.Context, where string, args []interface{}) ([]map[string]interface{}, error) {
 	rows := make([]map[string]interface{}, 0)
-	q := r.db.WithContext(ctx).Table("contents").Where("UPPER(COALESCE(status,'PUBLISHED'))='PUBLISHED'")
+	q := r.db.WithContext(ctx).Table("contents").Select(seriesProjection("contents")).Where("UPPER(COALESCE(status,'PUBLISHED'))='PUBLISHED'")
 	if where != "" && where != "1=1" {
 		q = q.Where(where, args...)
 	}
@@ -220,7 +239,7 @@ func (r *catalogAdminGormRepo) GetLegalPageBySlug(ctx context.Context, slug stri
 
 func (r *catalogAdminGormRepo) ListPublicBanners(ctx context.Context, activeOnly bool, platform string) ([]map[string]interface{}, error) {
 	rows := make([]map[string]interface{}, 0)
-	columns := "b.*, COALESCE(c.original_language_code,'') as original_language_code, COALESCE(c.content_type,'') as content_type, COALESCE(c.slug,'') as content_slug"
+	columns := "b.*, COALESCE(c.original_language_code,'') as original_language_code, COALESCE(c.content_type,'') as content_type, COALESCE(c.slug,'') as content_slug, " + seriesPredicate("c") + " AS catalog_is_series"
 	if r.schema.TableColumns("contents")["content_type_id"] {
 		columns += ", c.content_type_id as content_type_id"
 	}
@@ -286,16 +305,23 @@ func (r *catalogAdminGormRepo) GetPublicCatalogDetail(ctx context.Context, idOrS
 			out["subtitles"] = subs
 		}
 	}
-	seasons, sErr := r.ListSeasons(ctx, id)
-	if sErr == nil && len(seasons) > 0 {
+	if strings.EqualFold(StrVal(out, "contentType"), "SERIES") || strings.EqualFold(StrVal(out, "type"), "SERIES") {
+		seasons, err := r.ListSeasons(ctx, id)
+		if err != nil {
+			return nil, err
+		}
 		for si := range seasons {
 			sid := ToInt64(seasons[si]["id"])
 			if sid > 0 {
-				eps, _ := r.ListPublicEpisodes(ctx, sid)
+				eps, err := r.ListPublicEpisodes(ctx, sid)
+				if err != nil {
+					return nil, err
+				}
 				seasons[si]["episodes"] = eps
 			}
 		}
 		out["seasons"] = seasons
+		out["season"] = seasons
 	}
 	mode := StrVal(out, "monetization")
 	if mode == "" {
@@ -335,7 +361,7 @@ func (r *catalogAdminGormRepo) ListPublicCategoryContent(ctx context.Context, ca
 		return rows, nil
 	}
 	q := r.db.WithContext(ctx).Table("contents c").
-		Select("c.*").
+		Select(seriesProjection("c")).
 		Joins("JOIN content_categories cc ON cc.content_id = c.id").
 		Joins("LEFT JOIN categories cat ON cat.id = cc.category_id").
 		Where("UPPER(COALESCE(c.status,'PUBLISHED')) = 'PUBLISHED'")
@@ -359,13 +385,21 @@ func (r *catalogAdminGormRepo) ListMovies(ctx context.Context, filter repositori
 		q = q.Where("UPPER(status) = 'PUBLISHED'")
 	}
 	if filter.Type != "" && filter.Type != "ALL" {
-		q = q.Where("UPPER(COALESCE(content_type,'')) = ? OR UPPER(COALESCE(type,'')) = ?", filter.Type, filter.Type)
+		if IsSeriesType(filter.Type) {
+			q = q.Where(seriesPredicate("contents"))
+		} else {
+			q = q.Where("(UPPER(COALESCE(content_type,'')) = ? OR UPPER(COALESCE(type,'')) = ?) AND NOT "+seriesPredicate("contents"), filter.Type, filter.Type)
+		}
 	}
 	if filter.ContentType != "" && filter.ContentType != "ALL" {
-		q = q.Where(`REGEXP_REPLACE(
-			UPPER(COALESCE(NULLIF(TRIM(content_type), ''), NULLIF(TRIM(type), ''), 'MOVIE')),
-			'[[:space:]-]+', '_', 'g'
-		) = ?`, filter.ContentType)
+		if IsSeriesType(filter.ContentType) {
+			q = q.Where(seriesPredicate("contents"))
+		} else {
+			q = q.Where(`REGEXP_REPLACE(
+				UPPER(COALESCE(NULLIF(TRIM(content_type), ''), NULLIF(TRIM(type), ''), 'MOVIE')),
+				'[[:space:]-]+', '_', 'g'
+			) = ? AND NOT `+seriesPredicate("contents"), filter.ContentType)
+		}
 	}
 	if filter.Language != "" {
 		where, args := LanguageWhere(filter.Language)
@@ -379,7 +413,7 @@ func (r *catalogAdminGormRepo) ListMovies(ctx context.Context, filter repositori
 		return nil, 0, err
 	}
 	var rows []map[string]interface{}
-	if err := q.Order("created_at DESC NULLS LAST, id DESC").Limit(size).Offset(offset).Find(&rows).Error; err != nil {
+	if err := q.Select(seriesProjection("contents")).Order("created_at DESC NULLS LAST, id DESC").Limit(size).Offset(offset).Find(&rows).Error; err != nil {
 		return nil, 0, err
 	}
 	if rows == nil {
@@ -397,7 +431,7 @@ func (r *catalogAdminGormRepo) ListMovies(ctx context.Context, filter repositori
 
 func (r *catalogAdminGormRepo) GetAdminMovie(ctx context.Context, id int64, bunnyCDNHost string) (map[string]interface{}, error) {
 	var row map[string]interface{}
-	if err := r.db.WithContext(ctx).Table("contents").Where("id = ?", id).Take(&row).Error; err != nil {
+	if err := r.db.WithContext(ctx).Table("contents").Select(seriesProjection("contents")).Where("id = ?", id).Take(&row).Error; err != nil {
 		return nil, err
 	}
 	out := NormalizeRow(row)
@@ -708,7 +742,30 @@ func (r *catalogAdminGormRepo) syncMoviesRow(ctx context.Context, contentID int6
 	}
 }
 
+func (r *catalogAdminGormRepo) alignSeriesTaxonomy(ctx context.Context, body map[string]interface{}) {
+	if !IsSeriesType(body["content_type"]) && !IsSeriesType(body["type"]) {
+		return
+	}
+	body["content_type"], body["type"] = "SERIES", "SERIES"
+	if !r.schema.TableColumns("contents")["content_type_id"] {
+		return
+	}
+	var types []map[string]interface{}
+	if r.db.WithContext(ctx).Table("content_types").Order("id").Find(&types).Error != nil {
+		return
+	}
+	for _, typ := range types {
+		if IsSeriesType(typ["slug"]) || IsSeriesType(typ["name"]) || IsSeriesType(typ["title"]) {
+			body["content_type_id"] = typ["id"]
+			return
+		}
+	}
+	// Remove a stale movie taxonomy reference when no registered series taxon exists.
+	body["content_type_id"] = nil
+}
+
 func (r *catalogAdminGormRepo) CreateAdminMovie(ctx context.Context, normalizedBody, rawBody map[string]interface{}) (map[string]interface{}, int64, error) {
+	r.alignSeriesTaxonomy(ctx, normalizedBody)
 	r.ensureSlug(ctx, normalizedBody)
 	if _, ok := normalizedBody["created_at"]; !ok {
 		normalizedBody["created_at"] = time.Now().UTC()
@@ -727,12 +784,15 @@ func (r *catalogAdminGormRepo) CreateAdminMovie(ctx context.Context, normalizedB
 	}
 	if newID > 0 {
 		r.syncTaxonomies(ctx, newID, rawBody)
-		r.syncMoviesRow(ctx, newID, rawBody)
+		if !IsSeriesType(normalizedBody["content_type"]) {
+			r.syncMoviesRow(ctx, newID, rawBody)
+		}
 	}
 	return clean, newID, nil
 }
 
 func (r *catalogAdminGormRepo) UpdateAdminMovie(ctx context.Context, id int64, normalizedBody, rawBody map[string]interface{}) error {
+	r.alignSeriesTaxonomy(ctx, normalizedBody)
 	if s, ok := normalizedBody["slug"].(string); !ok || strings.TrimSpace(s) == "" {
 		delete(normalizedBody, "slug")
 	}
@@ -744,7 +804,9 @@ func (r *catalogAdminGormRepo) UpdateAdminMovie(ctx context.Context, id int64, n
 		}
 	}
 	r.syncTaxonomies(ctx, id, rawBody)
-	r.syncMoviesRow(ctx, id, rawBody)
+	if !IsSeriesType(normalizedBody["content_type"]) {
+		r.syncMoviesRow(ctx, id, rawBody)
+	}
 	return nil
 }
 
@@ -779,8 +841,13 @@ func (r *catalogAdminGormRepo) RecordNotificationHistory(ctx context.Context, ch
 
 func (r *catalogAdminGormRepo) ListSeries(ctx context.Context) ([]map[string]interface{}, error) {
 	var rows []map[string]interface{}
-	q := r.db.WithContext(ctx).Table("contents").Where("UPPER(COALESCE(content_type,''))='SERIES' OR UPPER(COALESCE(type,''))='SERIES'")
-	if err := q.Order("created_at DESC NULLS LAST, id DESC").Limit(200).Find(&rows).Error; err != nil {
+	q := r.db.WithContext(ctx).Table("contents c").Select(`c.*, TRUE AS catalog_is_series,
+		(SELECT COUNT(*) FROM seasons s WHERE s.series_id = COALESCE(sr.id, CASE WHEN NOT EXISTS (SELECT 1 FROM series sx WHERE sx.id=c.id) THEN c.id END)) AS season_count,
+		(SELECT COUNT(*) FROM episodes e JOIN seasons s ON s.id = e.season_id WHERE s.series_id = COALESCE(sr.id, CASE WHEN NOT EXISTS (SELECT 1 FROM series sx WHERE sx.id=c.id) THEN c.id END)) AS episode_count`).
+		Joins(`LEFT JOIN LATERAL (SELECT id FROM series WHERE content_id = c.id OR (id = c.id AND content_id IS NULL)
+			ORDER BY CASE WHEN content_id IS NOT NULL THEN 0 ELSE 1 END, id LIMIT 1) sr ON true`).
+		Where(seriesPredicate("c"))
+	if err := q.Order("c.created_at DESC NULLS LAST, c.id DESC").Limit(200).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	if rows == nil {
@@ -797,7 +864,7 @@ func (r *catalogAdminGormRepo) ListSeries(ctx context.Context) ([]map[string]int
 // content row is locked so concurrent first-season requests cannot race.
 func (r *catalogAdminGormRepo) resolveSeriesStorageID(ctx context.Context, db *gorm.DB, contentID int64, create bool) (int64, error) {
 	var parent struct{ ID int64 }
-	q := db.WithContext(ctx).Table("contents").Select("id").Where("id = ? AND (UPPER(COALESCE(content_type,''))='SERIES' OR UPPER(COALESCE(type,''))='SERIES')", contentID)
+	q := db.WithContext(ctx).Table("contents").Select("id").Where("id = ? AND "+seriesPredicate("contents"), contentID)
 	if create {
 		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
@@ -847,6 +914,7 @@ func (r *catalogAdminGormRepo) CreateSeries(ctx context.Context, body map[string
 	r.ensureSlug(ctx, body)
 	body["content_type"] = "SERIES"
 	body["type"] = "SERIES"
+	r.alignSeriesTaxonomy(ctx, body)
 	if _, ok := body["status"]; !ok {
 		body["status"] = "PUBLISHED"
 	}
@@ -876,19 +944,28 @@ func (r *catalogAdminGormRepo) CreateSeries(ctx context.Context, body map[string
 
 func (r *catalogAdminGormRepo) GetSeries(ctx context.Context, id int64) (map[string]interface{}, error) {
 	var row map[string]interface{}
-	if err := r.db.WithContext(ctx).Table("contents").Where("id = ?", id).First(&row).Error; err != nil {
+	if err := r.db.WithContext(ctx).Table("contents").Select(seriesProjection("contents")).Where("id = ? AND "+seriesPredicate("contents"), id).First(&row).Error; err != nil {
 		return nil, err
 	}
 	return NormalizeRow(row), nil
 }
 
 func (r *catalogAdminGormRepo) UpdateSeries(ctx context.Context, id int64, body map[string]interface{}) error {
+	body["content_type"], body["type"] = "SERIES", "SERIES"
+	r.alignSeriesTaxonomy(ctx, body)
 	body["updated_at"] = time.Now().UTC()
 	clean := r.schema.FilterColumns("contents", body)
 	if len(clean) == 0 {
 		return nil
 	}
-	return r.db.WithContext(ctx).Table("contents").Where("id = ?", id).Updates(clean).Error
+	res := r.db.WithContext(ctx).Table("contents").Where("id = ? AND "+seriesPredicate("contents"), id).Updates(clean)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 func (r *catalogAdminGormRepo) DeleteSeriesCascade(ctx context.Context, id int64) error {
@@ -1039,6 +1116,9 @@ func (r *catalogAdminGormRepo) CreateEpisode(ctx context.Context, seasonID int64
 		body["release_date"] = nil
 	}
 	clean := r.schema.FilterColumns("episodes", body)
+	if ToFloat64Any(body["rent_price"]) > 0 && (clean["rent_price"] == nil || clean["validity_hours"] == nil) {
+		return nil, fmt.Errorf("episode rental migration must be applied before configuring a price")
+	}
 	delete(clean, "id")
 	if err := r.db.WithContext(ctx).Table("episodes").Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}}}).Create(&clean).Error; err != nil {
 		return nil, err
@@ -1052,7 +1132,18 @@ func (r *catalogAdminGormRepo) UpdateEpisode(ctx context.Context, seasonID, epis
 	if date, ok := body["release_date"].(string); ok && strings.TrimSpace(date) == "" {
 		body["release_date"] = nil
 	}
-	return r.db.WithContext(ctx).Table("episodes").Where("id = ? AND season_id = ?", episodeID, seasonID).Updates(r.schema.FilterColumns("episodes", body)).Error
+	clean := r.schema.FilterColumns("episodes", body)
+	if ToFloat64Any(body["rent_price"]) > 0 && (clean["rent_price"] == nil || clean["validity_hours"] == nil) {
+		return fmt.Errorf("episode rental migration must be applied before configuring a price")
+	}
+	res := r.db.WithContext(ctx).Table("episodes").Where("id = ? AND season_id = ?", episodeID, seasonID).Updates(clean)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 func (r *catalogAdminGormRepo) DeleteEpisode(ctx context.Context, seasonID, episodeID int64) error {

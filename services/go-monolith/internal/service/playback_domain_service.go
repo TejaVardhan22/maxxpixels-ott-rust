@@ -278,7 +278,13 @@ func (s *PlaybackDomainService) playVideo(ctx context.Context, uid, contentID, e
 		}
 		if !isAdmin {
 			if mode == "TVOD" {
-				active, err := s.repo.HasActiveTVODPurchase(ctx, uid, contentID)
+				var active bool
+				var err error
+				if episodeID > 0 {
+					active, err = s.repo.HasActiveEpisodeTVODPurchase(ctx, uid, contentID, episodeID)
+				} else {
+					active, err = s.repo.HasActiveTVODPurchase(ctx, uid, contentID)
+				}
 				if err != nil {
 					return nil, fmt.Errorf("check active TVOD rental: %w", err)
 				}
