@@ -23,6 +23,7 @@ import {
   HistoryOutlined,
 } from "@ant-design/icons";
 import { apiGet, extractArray } from "../../providers/api";
+import { saveAdminReport } from "../../providers/adminMobile";
 
 const { Title, Text } = Typography;
 
@@ -59,7 +60,7 @@ export const AdminAuditLogPage: React.FC = () => {
     loadAll();
   }, [actionFilter, moduleFilter]);
 
-  const exportCsv = () => {
+  const exportCsv = async () => {
     const header = ["ID", "Action", "Module", "Method", "Path", "Status", "LatencyMs", "Actor", "IP", "CreatedAt"];
     const lines = [
       header.join(","),
@@ -79,12 +80,9 @@ export const AdminAuditLogPage: React.FC = () => {
       ),
     ];
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `admin-activity-logs-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      await saveAdminReport(blob, `admin-activity-logs-${new Date().toISOString().slice(0, 10)}.csv`);
+    } catch (err) { message.error(err instanceof Error ? err.message : "Could not save audit report."); }
   };
 
   const creates = activityLogs.filter((r) => r.action === "CREATE").length;

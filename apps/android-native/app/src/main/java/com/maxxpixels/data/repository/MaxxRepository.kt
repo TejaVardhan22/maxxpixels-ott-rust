@@ -32,15 +32,6 @@ import retrofit2.HttpException
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
-private data class Tuple6<A, B, C, D, E, F>(
-    val first: A,
-    val second: B,
-    val third: C,
-    val fourth: D,
-    val fifth: E,
-    val sixth: F
-)
-
 sealed class ApiResult<out T> {
     data class Success<T>(val data: T, val fromCache: Boolean = false) : ApiResult<T>()
     data class Error(val message: String, val isDisconnected: Boolean = false) : ApiResult<Nothing>()
@@ -287,28 +278,16 @@ class MaxxRepository(
         }
         return try {
             val apiLang = if (language.equals("all-indian", true)) "non-kannada" else language
-            val (bannerRes, sectionRes, typesRes, cwRes, langPoolRes, trendingRes) = coroutineScope {
+            val (bannerRes, sectionRes, typesRes, cwRes) = coroutineScope {
                 val b = async { runCatching { api.getBanners("MOBILE", typeId.takeIf { it > 0 }, apiLang) }.getOrNull() }
-                val s = async { runCatching { api.getSections(typeId.takeIf { it > 0 }, apiLang) }.getOrNull() }
+                val s = async { api.getSections(typeId.takeIf { it > 0 }, apiLang) }
                 val t = async { runCatching { api.getContentTypes() }.getOrNull() }
                 val c = async {
                     if (sessionManager.getAuthToken() != null) {
                         runCatching { api.getContinueWatching() }.getOrNull()
                     } else null
                 }
-                val l = async {
-                    runCatching {
-                        if (apiLang == "non-kannada") {
-                            api.getNonKannadaContent()
-                        } else {
-                            api.getContentByLanguage(apiLang?.ifBlank { "kannada" } ?: "kannada")
-                        }
-                    }.getOrNull()
-                }
-                val tr = async { runCatching { api.getTrending() }.getOrNull() }
-                listOf(b.await(), s.await(), t.await(), c.await(), l.await(), tr.await())
-            }.let { list ->
-                Tuple6(list[0], list[1], list[2], list[3], list[4], list[5])
+                listOf(b.await(), s.await(), t.await(), c.await())
             }
 
             // Strict language segregation: NEVER mix Kannada and All-Indian (non-Kannada) content
@@ -316,56 +295,34 @@ class MaxxRepository(
                 .map(JsonParsers::parseCatalogItem)
                 .filter { matchesLanguagePortal(it, language) }
 
-            val cmsSections = JsonParsers.unwrapArray(sectionRes).mapIndexedNotNull { idx, secObj ->
-                val rawItems = (secObj["items"] as? JsonArray ?: secObj["data"] as? JsonArray)
+            val progress = JsonParsers.unwrapArray(cwRes)
+                .map(JsonParsers::parseCatalogItem)
+                .filter { it.language.isBlank() || matchesLanguagePortal(it, language) }
+            val subscriber = sessionManager.session.value?.hasActiveSubscription == true
+            val heroItems = mutableListOf<CatalogItem>()
+            val cmsSections = JsonParsers.unwrapArray(sectionRes).mapNotNull { secObj ->
+                val id = JsonParsers.long(secObj, "id")
+                val title = JsonParsers.str(secObj, "title", "name").trim()
+                val kind = JsonParsers.str(secObj, "sectionType", "section_type", "type").uppercase()
+                val audience = JsonParsers.str(secObj, "targetAudience", "target_audience").uppercase()
+                if (id <= 0 || title.isBlank() || kind == "LIVE_TV") return@mapNotNull null
+                if (audience == "SUBSCRIBERS_ONLY" && !subscriber || audience == "FREE_TIER" && subscriber) return@mapNotNull null
+                if (listOf("active", "isActive", "is_active").any { it in secObj && !JsonParsers.bool(secObj, it) }) return@mapNotNull null
+                val resume = kind == "CONTINUE_WATCHING"
+                val rows = if (resume) progress else (secObj["items"] as? JsonArray ?: secObj["data"] as? JsonArray)
                     ?.mapNotNull { it as? JsonObject }
                     ?.map(JsonParsers::parseCatalogItem)
                     ?.filter { matchesLanguagePortal(it, language) }
                     .orEmpty()
-                if (rawItems.isEmpty()) return@mapIndexedNotNull null
-                val title = JsonParsers.str(secObj, "title", "name").ifBlank { "Featured" }
-                if (title.contains("continue watching", true)) return@mapIndexedNotNull null
-                val layout = JsonParsers.str(secObj, "layout", "screenLayout", "screen_layout").lowercase()
-                HomeSection(
-                    id = JsonParsers.long(secObj, "id").let { if (it > 0) it else idx + 1L },
-                    title = title,
-                    isLandscape = layout.contains("landscape") || layout.contains("horizontal"),
-                    items = rawItems
-                )
-            }
-
-            val langItems = JsonParsers.unwrapArray(langPoolRes)
-                .map(JsonParsers::parseCatalogItem)
-                .filter { matchesLanguagePortal(it, language) }
-            val trendingItems = JsonParsers.unwrapArray(trendingRes)
-                .map(JsonParsers::parseCatalogItem)
-                .filter { matchesLanguagePortal(it, language) }
-            val combinedPool = (langItems + trendingItems).distinctBy { it.id }
-                .filter { item -> typeId == 0 || item.typeId == typeId || item.videoType == typeId }
-
-            val fallbackSections = if (cmsSections.isNotEmpty()) {
-                cmsSections
-            } else {
-                buildList {
-                    if (trendingItems.isNotEmpty() && typeId == 0) {
-                        add(HomeSection(101L, "Trending Now", false, trendingItems.take(15)))
-                    }
-                    val movies = combinedPool.filter { it.typeId == 1 || it.contentType == "MOVIE" }
-                    if (movies.isNotEmpty()) add(HomeSection(102L, "Movies", false, movies))
-                    val series = combinedPool.filter { it.typeId == 6 || it.contentType.contains("SERIES") }
-                    if (series.isNotEmpty()) add(HomeSection(103L, "Web Series", false, series))
-                    val shorts = combinedPool.filter { it.typeId == 3 || it.contentType.contains("SHORT") }
-                    if (shorts.isNotEmpty()) add(HomeSection(104L, "Short Films", false, shorts))
-                    val micro = combinedPool.filter { it.typeId == 4 || it.contentType.contains("MICRO") }
-                    if (micro.isNotEmpty()) add(HomeSection(105L, "Micro-Drama", false, micro))
-                    val songs = combinedPool.filter { it.typeId == 2 || it.contentType.contains("SONG") || it.contentType.contains("MUSIC") }
-                    if (songs.isNotEmpty()) add(HomeSection(106L, "Songs & Music", false, songs))
-                    val podcasts = combinedPool.filter { it.typeId == 5 || it.contentType.contains("PODCAST") }
-                    if (podcasts.isNotEmpty()) add(HomeSection(107L, "Podcasts", false, podcasts))
-                    if (isEmpty() && combinedPool.isNotEmpty()) {
-                        add(HomeSection(108L, "Latest Releases", false, combinedPool))
-                    }
+                val items = rows.filter { typeId == 0 || it.typeId == typeId || it.videoType == typeId }
+                if (items.isEmpty()) return@mapNotNull null
+                if (kind == "HERO_BANNER") {
+                    heroItems.addAll(items)
+                    return@mapNotNull null
                 }
+                val layout = JsonParsers.str(secObj, "layout", "screenLayout", "screen_layout").lowercase()
+                HomeSection(id, title, layout == "landscape" || layout == "horizontal",
+                    if (kind == "TOP_10") items.take(10) else items, resume)
             }
 
             val types = JsonParsers.unwrapArray(typesRes).mapNotNull { t ->
@@ -387,20 +344,19 @@ class MaxxRepository(
                 )
             }
 
-            val cw = JsonParsers.unwrapArray(cwRes)
-                .map(JsonParsers::parseCatalogItem)
-                .filter { it.language.isBlank() || matchesLanguagePortal(it, language) }
-            val effectiveBanners = banners.ifEmpty { fallbackSections.firstOrNull()?.items?.take(6).orEmpty() }
-
-            if (typeId == 0 && (language == null || language == "kannada") && fallbackSections.isNotEmpty()) {
-                sessionManager.saveCachedHome(effectiveBanners, fallbackSections)
+            val effectiveBanners = banners.ifEmpty {
+                heroItems.ifEmpty { cmsSections.filterNot { it.isResume }.flatMap { it.items } }
+                    .distinctBy { it.id }.take(6)
             }
-
-            val resultData = HomeData(effectiveBanners, fallbackSections, types, cw, fromCache = false)
+            if (typeId == 0 && language == "kannada") {
+                sessionManager.saveCachedHome(effectiveBanners, cmsSections.filterNot { it.isResume })
+            }
+            val cw = cmsSections.firstOrNull { it.isResume }?.items.orEmpty()
+            val resultData = HomeData(effectiveBanners, cmsSections, types, cw, fromCache = false)
             homeCache[cacheKey] = CacheEntry(resultData)
             ApiResult.Success(resultData)
         } catch (e: Throwable) {
-            // Serve cached snapshot ONLY when it matches the requested language portal
+            if (language != "kannada" || typeId != 0) return extractError(e)
             val cachedBanners = sessionManager.loadCachedBanners().filter { matchesLanguagePortal(it, language) }
             val cachedSections = sessionManager.loadCachedSections().mapNotNull { sec ->
                 val filtered = sec.items.filter { matchesLanguagePortal(it, language) }

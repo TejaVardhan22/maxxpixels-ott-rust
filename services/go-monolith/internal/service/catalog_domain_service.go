@@ -299,6 +299,8 @@ func (s *CatalogDomainService) ListSeries(ctx context.Context) ([]map[string]int
 func (s *CatalogDomainService) CreateSeries(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
 	delete(body, "id")
 	clean := repository.NormalizeContentWriteBody(body)
+	repository.NormalizeSeriesBanner(clean)
+	copySeriesMetadata(clean, body)
 	if err := validateSeriesRental(clean); err != nil {
 		return nil, err
 	}
@@ -309,7 +311,7 @@ func (s *CatalogDomainService) CreateSeries(ctx context.Context, body map[string
 func (s *CatalogDomainService) GetSeries(ctx context.Context, id int64) (map[string]interface{}, error) {
 	row, err := s.repo.GetSeries(ctx, id)
 	if err != nil {
-		return nil, NotFoundErr("not found")
+		return nil, mapSeriesWriteError(err)
 	}
 	return row, nil
 }
@@ -317,6 +319,8 @@ func (s *CatalogDomainService) GetSeries(ctx context.Context, id int64) (map[str
 func (s *CatalogDomainService) UpdateSeries(ctx context.Context, id int64, body map[string]interface{}) error {
 	delete(body, "id")
 	clean := repository.NormalizeContentWriteBody(body)
+	repository.NormalizeSeriesBanner(clean)
+	copySeriesMetadata(clean, body)
 	// Partial edits must validate against persisted terms, rather than require
 	// clients to resend an unchanged price or duration.
 	if _, mode := clean["monetization"]; mode || hasSeriesRentalField(clean) {
@@ -344,6 +348,16 @@ func (s *CatalogDomainService) UpdateSeries(ctx context.Context, id int64, body 
 	return mapSeriesWriteError(s.repo.UpdateSeries(ctx, id, clean))
 }
 
+// Taxonomy links are persisted separately from the contents row. Retain only
+// explicitly supplied fields so an unrelated patch cannot clear existing links.
+func copySeriesMetadata(clean, raw map[string]interface{}) {
+	for _, key := range []string{"categories", "category", "genres", "genre", "producer", "productionHouse", "producerName"} {
+		if v, ok := raw[key]; ok {
+			clean[key] = v
+		}
+	}
+}
+
 func hasSeriesRentalField(body map[string]interface{}) bool {
 	_, price := body["rent_price"]
 	_, hours := body["validity_hours"]
@@ -356,9 +370,13 @@ func validateSeriesRental(body map[string]interface{}) error {
 	if !strings.EqualFold(strings.TrimSpace(fmt.Sprint(mode)), "TVOD") {
 		return nil
 	}
-	price := repository.ToFloat64Any(body["rent_price"])
-	if math.IsNaN(price) || math.IsInf(price, 0) || price < 1 || price > 99999999 {
-		return BadRequestErr("Enter a complete series rental price of at least ₹1.")
+	rawPrice := body["rent_price"]
+	price, priceErr := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(rawPrice)), 64)
+	if priceErr != nil || rawPrice == nil || math.IsNaN(price) || math.IsInf(price, 0) || price < 0 || (price > 0 && price < 1) || price > 99999999 {
+		return BadRequestErr("Enter ₹0 for episode-only rentals or at least ₹1 for the complete series.")
+	}
+	if price == 0 {
+		return nil
 	}
 	hours := repository.ToFloat64Any(body["validity_hours"])
 	if math.IsNaN(hours) || math.IsInf(hours, 0) || hours < 1 || hours > math.MaxInt32 || math.Trunc(hours) != hours {
@@ -432,6 +450,9 @@ func validateSeasonWrite(body map[string]interface{}, required bool) error {
 func mapSeriesWriteError(err error) error {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return NotFoundErr("Web series or season not found.")
+	}
+	if errors.Is(err, repository.ErrSeriesMetadataInvalid) {
+		return BadRequestErr("Choose valid existing categories, genres and producer details before saving the series.")
 	}
 	if errors.Is(err, repository.ErrSeriesMappingConflict) {
 		return ConflictErr("This web series has a conflicting catalog relationship. Contact support.")

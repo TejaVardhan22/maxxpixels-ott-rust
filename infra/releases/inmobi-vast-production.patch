@@ -1,0 +1,1385 @@
+diff --git a/apps/admin-refine/src/pages/monetization/AdsProducersPage.tsx b/apps/admin-refine/src/pages/monetization/AdsProducersPage.tsx
+index c900dc4..9802ab2 100644
+--- a/apps/admin-refine/src/pages/monetization/AdsProducersPage.tsx
++++ b/apps/admin-refine/src/pages/monetization/AdsProducersPage.tsx
+@@ -42,9 +42,11 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
+   const [saving, setSaving] = useState(false);
+   const [avodVastTag, setAvodVastTag] = useState("");
+   const [avodVastReady, setAvodVastReady] = useState(false);
++  const [savedAvodVastTag, setSavedAvodVastTag] = useState("");
+   const [savingAvodVast, setSavingAvodVast] = useState(false);
+   const [inmobiVastTag, setInMobiVastTag] = useState("");
+   const [inmobiVastReady, setInMobiVastReady] = useState(false);
++  const [savedInMobiVastTag, setSavedInMobiVastTag] = useState("");
+   const [savingInMobiVast, setSavingInMobiVast] = useState(false);
+   const [breakSettingsReady, setBreakSettingsReady] = useState(false);
+   const [savingBreakSettings, setSavingBreakSettings] = useState(false);
+@@ -134,12 +136,14 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
+     void apiGet<{ tagUrl: string }>("/admin/ads/avod-vast").then(({ tagUrl }) => {
+       if (current) {
+         setAvodVastTag(tagUrl || "");
++        setSavedAvodVastTag(tagUrl || "");
+         setAvodVastReady(true);
+       }
+     }).catch(() => { if (current) message.error("Could not load the AVOD VAST setting."); });
+     void apiGet<{ tagUrl: string }>("/admin/ads/avod-inmobi-vast").then(({ tagUrl }) => {
+       if (current) {
+         setInMobiVastTag(tagUrl || "");
++        setSavedInMobiVastTag(tagUrl || "");
+         setInMobiVastReady(true);
+       }
+     }).catch(() => { if (current) message.error("Could not load the InMobi video VAST setting."); });
+@@ -161,6 +165,7 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
+     try {
+       const { tagUrl } = await apiPut<{ tagUrl: string }>("/admin/ads/avod-vast", { tagUrl: avodVastTag.trim() });
+       setAvodVastTag(tagUrl);
++      setSavedAvodVastTag(tagUrl);
+       message.success(tagUrl ? "AVOD VAST tag saved." : "AVOD VAST tag cleared.");
+     } catch (error) {
+       message.error(error instanceof Error ? error.message : "Could not save the AVOD VAST tag.");
+@@ -174,6 +179,7 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
+     try {
+       const { tagUrl } = await apiPut<{ tagUrl: string }>("/admin/ads/avod-inmobi-vast", { tagUrl: inmobiVastTag.trim() });
+       setInMobiVastTag(tagUrl);
++      setSavedInMobiVastTag(tagUrl);
+       message.success(tagUrl ? "InMobi video VAST tag saved." : "InMobi video VAST tag cleared.");
+     } catch (error) {
+       message.error(error instanceof Error ? error.message : "Could not save the InMobi video VAST tag.");
+@@ -410,8 +416,25 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
+                 </Row>
+                 <Card title="AVOD video ads" size="small">
+                   <Alert type="info" showIcon style={{ marginBottom: 16 }}
+-                    message="Server-side video ad breaks"
+-                    description="Each break tries MaxxPixels first and uses InMobi if the first tag returns no ad. Stitching applies to AVOD and requires the server's MediaTailor configuration." />
++                    message="In-stream VAST video advertising"
++                    description="Android and web pre-roll try MaxxPixels first, then InMobi if no playable ad is returned. If neither fills, the movie continues. SVOD, TVOD and trailers are excluded." />
++                  <Space wrap style={{ marginBottom: 12 }}>
++                    <Tag color={!avodVastReady ? "default" : savedAvodVastTag ? "green" : "orange"}>
++                      MaxxPixels: {!avodVastReady ? "Not loaded" : savedAvodVastTag ? "Tag saved" : "Not configured"}
++                    </Tag>
++                    <Tag color={!inmobiVastReady ? "default" : savedInMobiVastTag ? "green" : "orange"}>
++                      InMobi: {!inmobiVastReady ? "Not loaded" : savedInMobiVastTag ? "Tag saved" : "Not configured"}
++                    </Tag>
++                  </Space>
++                  {avodVastReady && inmobiVastReady && (
++                    <Alert showIcon type={savedAvodVastTag || savedInMobiVastTag ? "success" : "warning"}
++                      style={{ marginBottom: 16 }}
++                      message={savedAvodVastTag && savedInMobiVastTag ? "Saved pre-roll order: MaxxPixels → InMobi"
++                        : savedAvodVastTag ? "Saved pre-roll provider: MaxxPixels"
++                        : savedInMobiVastTag ? "Saved pre-roll provider: InMobi"
++                        : "No standalone video VAST tag saved"}
++                      description="Saved configuration does not confirm live ad availability. Check actual impressions and playback in production." />
++                  )}
+                   <Divider>Pre-roll</Divider>
+                   <Form layout="vertical" onFinish={saveAvodVast}>
+                     <Form.Item label="MaxxPixels video VAST tag" extra="Paste the full tag URL from ads.maxxpixels.com.">
+@@ -421,13 +444,16 @@ export const AdsProducersPage: React.FC<{ defaultTab?: "ads" | "producers" | "ag
+                     <Button type="primary" htmlType="submit" loading={savingAvodVast} disabled={!avodVastReady}>Save MaxxPixels tag</Button>
+                   </Form>
+                   <Form layout="vertical" onFinish={saveInMobiVast}>
+-                    <Form.Item label="InMobi video VAST tag" extra="Paste the full HTTPS tag issued by InMobi for in-stream video.">
++                    <Form.Item label="InMobi video VAST tag" extra="Paste the full HTTPS in-stream VAST tag issued by InMobi. An InMobi placement ID or AdMob unit ID is not a VAST tag.">
+                       <Input value={inmobiVastTag} disabled={!inmobiVastReady} onChange={e => setInMobiVastTag(e.target.value)} />
+                     </Form.Item>
+                     <Button type="primary" htmlType="submit" loading={savingInMobiVast} disabled={!inmobiVastReady}>Save InMobi tag</Button>
+                   </Form>
+                   <Form form={breakForm} layout="vertical" onFinish={saveBreakSettings} disabled={!breakSettingsReady || savingBreakSettings}>
+                     <Divider>Mid-roll</Divider>
++                    <Alert type="info" showIcon style={{ marginBottom: 16 }}
++                      message="Mid-roll and post-roll require MediaTailor"
++                      description="These breaks are used for server-side ad insertion in AVOD. The server must be configured for MediaTailor; saving tags alone does not activate stitching." />
+                     <Form.Item name="midRollTimes" label="Ad break times in seconds"
+                       extra="Use comma-separated offsets from the start of the video. Breaks beyond the title duration are skipped."
+                       rules={[{ pattern: /^\s*(\d+(\s*,\s*\d+)*)?\s*$/, message: "Enter whole seconds separated by commas." }]}>
+diff --git a/apps/mobile/src/screens/PlayerScreen/PlayerScreen.tsx b/apps/mobile/src/screens/PlayerScreen/PlayerScreen.tsx
+index 47f333a..e860c84 100755
+--- a/apps/mobile/src/screens/PlayerScreen/PlayerScreen.tsx
++++ b/apps/mobile/src/screens/PlayerScreen/PlayerScreen.tsx
+@@ -33,7 +33,8 @@ import {
+   X,
+ } from 'lucide-react-native';
+ import { getPlaybackRecovery, PlaybackService, type PlaybackRecovery } from '../../services/playbackService';
+-import { nextAd, PlaybackAd } from '../../services/adPlayback';
++import { ErrorTracker } from '../../services/errorTrackerService';
++import { nextAd, PlaybackAd, vastProviderCode } from '../../services/adPlayback';
+ import { VastService } from '../../services/vastService';
+ import { PlaybackConfig } from '../../types';
+ import { SystemUiUtil } from '../../utils/systemUi';
+@@ -220,11 +221,19 @@ export default function PlayerScreen() {
+     const timer = setTimeout(() => setControls(false), 4000);
+     return () => clearTimeout(timer);
+   }, [controls, paused, settings, error, ad]);
++  const failAd = useCallback(() => {
++    if (!ad || active.current?.key !== ad.key) return;
++    ErrorTracker.captureMessage('Video ad failed or stalled', 'warning', {
++      screen: 'PlayerScreen', action: 'VAST_PLAYBACK_FAILED',
++      extra: { providerCode: vastProviderCode(ad.tagUrl), contentId },
++    });
++    finishAd();
++  }, [ad, contentId, finishAd]);
+   useEffect(() => {
+     if (!ad || !foreground || !focused) return;
+-    const timer = setTimeout(finishAd, 15000);
++    const timer = setTimeout(failAd, 15000);
+     return () => clearTimeout(timer);
+-  }, [ad, adTime, foreground, focused, finishAd]);
++  }, [ad, adTime, foreground, focused, failAd]);
+   useEffect(
+     () => () => {
+       if (contentId && position.current > 0)
+@@ -422,8 +431,7 @@ export default function PlayerScreen() {
+                   contentId,
+                   config?.sessionToken || config?.adSessionId,
+                   {
+-                    providerCode: ad.tagUrl?.toLowerCase().startsWith('https://ads.maxxpixels.com/')
+-                      ? 'MAXXPIXELS_VAST' : ad.isVast ? 'INMOBI' : 'DIRECT',
++                    providerCode: vastProviderCode(ad.tagUrl),
+                   },
+                 );
+                 if (ad.impressionUrls) VastService.fireBeacons(ad.impressionUrls);
+@@ -447,10 +455,13 @@ export default function PlayerScreen() {
+               }
+             }}
+             onEnd={() => {
++              if (active.current?.key !== ad.key) return;
+               if (ad.trackingEvents?.complete) VastService.fireBeacons(ad.trackingEvents.complete);
++              void PlaybackService.recordAdImpression(ad.id, contentId, config?.sessionToken || config?.adSessionId,
++                { providerCode: vastProviderCode(ad.tagUrl), eventType: 'COMPLETE' });
+               finishAd();
+             }}
+-            onError={finishAd}
++            onError={failAd}
+           />
+           <View style={[styles.adHeader, { top: insets.top + 12 }]}>
+             <Pressable
+diff --git a/apps/mobile/src/services/adPlayback.ts b/apps/mobile/src/services/adPlayback.ts
+index e16bcfb..66f7635 100755
+--- a/apps/mobile/src/services/adPlayback.ts
++++ b/apps/mobile/src/services/adPlayback.ts
+@@ -3,6 +3,7 @@ export interface PlaybackAd {
+   id: string;
+   url: string;
+   tagUrl?: string;
++  tagUrls?: string[];
+   isVast?: boolean;
+   skipAfter: number | null;
+   at: number;
+@@ -89,6 +90,7 @@ export function parseAdQueue(
+           id: String(ad.ad_id ?? ad.id ?? `${placement}-${index}`),
+           url,
+           tagUrl,
++          tagUrls: Array.isArray(ad.vast_tag_urls) ? ad.vast_tag_urls.filter((tag: unknown): tag is string => typeof tag === "string" && /^https:\/\//i.test(tag)) : undefined,
+           isVast,
+           at,
+           placement,
+@@ -112,3 +114,11 @@ export function nextAd(
+       !played.has(ad.key) && (ad.placement === 'post' ? ended : ad.at <= time),
+   );
+ }
++
++export function vastProviderCode(tagUrl?: string): string {
++  if (!tagUrl) return 'DIRECT';
++  const host = /^https?:\/\/([^/:?#]+)/i.exec(tagUrl)?.[1]?.toLowerCase();
++  if (host === 'ads.maxxpixels.com') return 'MAXXPIXELS_VAST';
++  if (host === 'inmobi.com' || host?.endsWith('.inmobi.com')) return 'INMOBI';
++  return 'GAM';
++}
+diff --git a/apps/mobile/src/services/playbackService.ts b/apps/mobile/src/services/playbackService.ts
+index c2073da..367e906 100755
+--- a/apps/mobile/src/services/playbackService.ts
++++ b/apps/mobile/src/services/playbackService.ts
+@@ -1,5 +1,6 @@
+ import { Platform } from 'react-native';
+-import { parseAdQueue, PlaybackAd } from './adPlayback';
++import { parseAdQueue, PlaybackAd, vastProviderCode } from './adPlayback';
++import { ErrorTracker } from './errorTrackerService';
+ import { VastService } from './vastService';
+ import { CatalogItem, PlaybackConfig } from '../types';
+ import { ApiClient } from './apiClient';
+@@ -75,7 +76,7 @@ export class PlaybackService {
+     if (!raw) throw new Error('The server did not provide a playable stream.');
+     const streamUrl = this.normalizePlaybackUrl(raw);
+     const adsAllowed = response?.showAds !== false && response?.show_ads !== false &&
+-      response?.ads?.enabled !== false && !response?.is_premium && !response?.isPremium;
++      response?.ads?.enabled !== false && !response?.is_premium && !response?.isPremium && !response?.server_side_ads;
+     let queue = response?.ads?.queue || response?.adQueue || response?.ad_queue;
+     if (!adsAllowed) {
+       queue = {};
+@@ -98,54 +99,30 @@ export class PlaybackService {
+ 
+     for (const ad of rawAds) {
+       if (ad.isVast && ad.tagUrl) {
+-        try {
+-          const resolved = await VastService.resolveVastUrl(ad.tagUrl);
+-          if (resolved) {
+-            ads.push({
+-              ...ad,
+-              url: resolved.mediaUrl,
+-              title: resolved.title || ad.title,
+-              skipAfter: resolved.skipOffsetSeconds ?? ad.skipAfter ?? 5,
+-              clickThroughUrl: resolved.clickThroughUrl,
+-              clickTrackingUrls: resolved.clickTrackingUrls,
+-              impressionUrls: resolved.impressionUrls,
+-              trackingEvents: resolved.trackingEvents,
+-            });
+-            continue;
+-          }
+-        } catch (e: any) {
+-          console.warn('[PlaybackService] Failed to resolve VAST tag for ad:', ad.id, e?.message);
+-        }
+-      }
+-      if (!ad.isVast || ad.url !== this.normalizePlaybackUrl(ad.tagUrl)) ads.push(ad);
+-    }
+-
+-    // InMobi VAST Integration: If no video ads were returned in server queue,
+-    // inject InMobi pre-roll video ad.
+-    if (ads.length === 0 && rawAds.length === 0 && adsAllowed) {
+-      try {
+-        const inmobiTagUrl = VastService.buildInMobiVastTagUrl({ contentId: cleanId });
+-        const inmobiAd = await VastService.resolveVastUrl(inmobiTagUrl);
+-        if (inmobiAd) {
++        const selected = await VastService.resolveFirstAvailable(
++          [ad.tagUrl, ...(ad.tagUrls || [])],
++          tagUrl => ErrorTracker.captureMessage('VAST request failed or timed out', 'warning', {
++            screen: 'PlayerScreen', action: 'VAST_REQUEST_FAILED',
++            extra: { providerCode: vastProviderCode(tagUrl), contentId: cleanId },
++          }),
++        );
++        if (selected) {
++          const { tagUrl, ad: resolved } = selected;
+           ads.push({
+-            key: 'inmobi-preroll-0',
+-            id: inmobiAd.id,
+-            url: inmobiAd.mediaUrl,
+-            tagUrl: inmobiTagUrl,
+-            isVast: true,
+-            at: 0,
+-            placement: 'pre',
+-            title: inmobiAd.title || 'InMobi Video Ad',
+-            skipAfter: inmobiAd.skipOffsetSeconds ?? 5,
+-            clickThroughUrl: inmobiAd.clickThroughUrl,
+-            clickTrackingUrls: inmobiAd.clickTrackingUrls,
+-            impressionUrls: inmobiAd.impressionUrls,
+-            trackingEvents: inmobiAd.trackingEvents,
++            ...ad,
++            tagUrl,
++            url: resolved.mediaUrl,
++            title: resolved.title || ad.title,
++            skipAfter: resolved.skipOffsetSeconds,
++            clickThroughUrl: resolved.clickThroughUrl,
++            clickTrackingUrls: resolved.clickTrackingUrls,
++            impressionUrls: resolved.impressionUrls,
++            trackingEvents: resolved.trackingEvents,
+           });
++          continue;
+         }
+-      } catch (err: any) {
+-        console.log('[PlaybackService] InMobi VAST tag unfulfilled:', err?.message);
+       }
++      if (!ad.isVast || ad.url !== this.normalizePlaybackUrl(ad.tagUrl)) ads.push(ad);
+     }
+ 
+     return {
+diff --git a/apps/mobile/src/services/vastService.ts b/apps/mobile/src/services/vastService.ts
+index 9af4fbb..fcafc2a 100755
+--- a/apps/mobile/src/services/vastService.ts
++++ b/apps/mobile/src/services/vastService.ts
+@@ -33,64 +33,58 @@ export interface ResolvedVastAd {
+ }
+ 
+ export class VastService {
+-  public static readonly INMOBI_ACCOUNT_ID = 'b0e3f3a3b99e4ed7b9a82cd25cc59481';
+-  public static readonly INMOBI_SITE_ID = '8839a620596f46169ed937f1568740db';
+   private static readonly MAX_WRAPPER_DEPTH = 5;
+ 
+-  /**
+-   * Generates a standard InMobi Video VAST tag URL using the publisher's InMobi site ID & account ID.
+-   */
+-  public static buildInMobiVastTagUrl(params?: {
+-    placementId?: string;
+-    contentId?: string | number;
+-    siteId?: string;
+-    accountId?: string;
+-    width?: number;
+-    height?: number;
+-  }): string {
+-    const siteId = params?.siteId || this.INMOBI_SITE_ID;
+-    const accountId = params?.accountId || this.INMOBI_ACCOUNT_ID;
+-    const placementId = params?.placementId || '1730000000001';
+-    const cid = params?.contentId || '0';
+-    const w = params?.width || 1920;
+-    const h = params?.height || 1080;
+-    const ts = Date.now();
+-
+-    return `https://ad.inmobi.com/ad.jsp?mk-siteid=${siteId}&account_id=${accountId}&placement=${placementId}&format=vast&v=4.2&w=${w}&h=${h}&content_id=${cid}&cb=${ts}`;
+-  }
+-
+   /**
+    * Resolves a VAST tag URL into a playable video ad with all tracking metadata.
+    * Recursively resolves VAST wrappers if encountered.
+    */
+   public static async resolveVastUrl(
+     tagUrl: string,
+-    depth = 0,
+   ): Promise<ResolvedVastAd | null> {
+-    if (!tagUrl || !/^https?:\/\//i.test(tagUrl) || depth > this.MAX_WRAPPER_DEPTH) {
+-      return null;
+-    }
+-
++    const controller = new AbortController();
++    let timer: ReturnType<typeof setTimeout> | undefined;
+     try {
+-      const response = await fetch(tagUrl, {
+-        method: 'GET',
+-        headers: {
+-          Accept: 'application/xml, text/xml, */*',
+-          'User-Agent': 'MaxxPixels/1.0 (Android; Mobile)',
+-        },
+-      });
++      return await Promise.race([
++        this.fetchVast(tagUrl, 0, controller.signal),
++        new Promise<never>((_, reject) => {
++          timer = setTimeout(() => {
++            controller.abort();
++            reject(new Error('VAST request timed out'));
++          }, 8000);
++        }),
++      ]);
++    } finally {
++      if (timer) clearTimeout(timer);
++    }
++  }
+ 
+-      if (!response.ok) {
+-        console.warn(`[VastService] HTTP error ${response.status} fetching VAST: ${tagUrl}`);
+-        return null;
++  public static async resolveFirstAvailable(
++    tags: string[],
++    onFailure: (tag: string) => void,
++  ): Promise<{ tagUrl: string; ad: ResolvedVastAd } | null> {
++    for (const tagUrl of [...new Set(tags)]) {
++      try {
++        const ad = await this.resolveVastUrl(tagUrl);
++        if (ad) return { tagUrl, ad };
++      } catch {
++        onFailure(tagUrl);
+       }
++    }
++    return null;
++  }
+ 
+-      const xmlText = await response.text();
+-      return this.parseVastXml(xmlText, depth, tagUrl);
+-    } catch (err: any) {
+-      console.warn(`[VastService] Failed to fetch or resolve VAST tag (${tagUrl}):`, err.message);
++  private static async fetchVast(tagUrl: string, depth: number, signal?: AbortSignal): Promise<ResolvedVastAd | null> {
++    if (!tagUrl || !/^https?:\/\//i.test(tagUrl) || depth > this.MAX_WRAPPER_DEPTH || signal?.aborted) {
+       return null;
+     }
++    const response = await fetch(tagUrl, {
++      method: 'GET',
++      signal,
++      headers: { Accept: 'application/xml, text/xml, */*' },
++    });
++    if (!response.ok) throw new Error(`VAST HTTP ${response.status}`);
++    return this.parseVastXml(await response.text(), depth, tagUrl, signal);
+   }
+ 
+   /**
+@@ -100,6 +94,7 @@ export class VastService {
+     xml: string,
+     depth = 0,
+     parentUrl?: string,
++    signal?: AbortSignal,
+   ): Promise<ResolvedVastAd | null> {
+     if (!xml || typeof xml !== 'string') return null;
+ 
+@@ -108,8 +103,7 @@ export class VastService {
+     if (wrapperMatch && wrapperMatch[1]) {
+       const wrappedUrl = this.cleanCdata(wrapperMatch[1].trim());
+       if (wrappedUrl && wrappedUrl !== parentUrl && depth < this.MAX_WRAPPER_DEPTH) {
+-        console.log(`[VastService] Following VAST wrapper (depth=${depth + 1}) -> ${wrappedUrl}`);
+-        const resolved = await this.resolveVastUrl(wrappedUrl, depth + 1);
++        const resolved = await this.fetchVast(wrappedUrl, depth + 1, signal);
+         if (resolved) {
+           // Merge wrapper impressions and tracking events with wrapped ad
+           const wrapperImpressions = this.extractMultipleTags(xml, 'Impression');
+@@ -145,7 +139,8 @@ export class VastService {
+           /mp4/i.test(m.type) ||
+           /mpegURL/i.test(m.type) ||
+           /\.(mp4|m3u8)(\?|$)/i.test(m.url),
+-      ) || mediaFiles[0];
++      );
++    if (!selectedMedia) return null;
+ 
+     // Extract Metadata
+     const adIdMatch = xml.match(/<Ad\s+[^>]*id=["']([^"']+)["']/i);
+@@ -160,7 +155,7 @@ export class VastService {
+       ? this.parseDurationToSeconds(this.cleanCdata(durationMatch[1].trim()))
+       : 15;
+ 
+-    let skipOffsetSeconds: number | null = 5;
++    let skipOffsetSeconds: number | null = null;
+     const skipMatch = xml.match(/skipoffset=["']([^"']+)["']/i);
+     if (skipMatch && skipMatch[1]) {
+       skipOffsetSeconds = this.parseDurationToSeconds(skipMatch[1].trim(), durationSeconds);
+@@ -222,6 +217,7 @@ export class VastService {
+     return text
+       .replace(/^<!\[CDATA\[/i, '')
+       .replace(/\]\]>$/i, '')
++      .replace(/&amp;/gi, '&')
+       .trim();
+   }
+ 
+@@ -260,7 +256,9 @@ export class VastService {
+     const regex = /<Tracking\s+[^>]*event=["']([^"']+)["'][^>]*>([\s\S]*?)<\/Tracking>/gi;
+     let match: RegExpExecArray | null;
+     while ((match = regex.exec(xml)) !== null) {
+-      const eventName = match[1].toLowerCase().trim() as keyof VastTrackingEvents;
++      const eventNames = { firstquartile: 'firstQuartile', thirdquartile: 'thirdQuartile' } as const;
++      const lower = match[1].toLowerCase().trim();
++      const eventName = (eventNames[lower as keyof typeof eventNames] || lower) as keyof VastTrackingEvents;
+       const url = this.cleanCdata(match[2]);
+       if (url && /^https?:\/\//i.test(url)) {
+         if (!events[eventName]) {
+@@ -276,10 +274,11 @@ export class VastService {
+     xml: string,
+   ): Array<{ url: string; type: string; width: number; height: number }> {
+     const files: Array<{ url: string; type: string; width: number; height: number }> = [];
+-    const regex = /<MediaFile([^>]*)>([\s\S]*?)<\/MediaFile>/gi;
++    const regex = /<MediaFile\b([^>]*)>([\s\S]*?)<\/MediaFile>/gi;
+     let match: RegExpExecArray | null;
+     while ((match = regex.exec(xml)) !== null) {
+       const attrs = match[1];
++      if (/apiFramework\s*=/i.test(attrs)) continue;
+       const rawUrl = this.cleanCdata(match[2]);
+       if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) continue;
+ 
+diff --git a/apps/web/lib/shared/api/playback.ts b/apps/web/lib/shared/api/playback.ts
+index a9fdf65..9296c70 100755
+--- a/apps/web/lib/shared/api/playback.ts
++++ b/apps/web/lib/shared/api/playback.ts
+@@ -9,6 +9,7 @@ type SecurePlaybackBase = {
+   sessionToken?: string;
+   showAds?: boolean;
+   vastTagUrl?: string | null;
++  vastTagUrls?: string[];
+ };
+ 
+ export type SecurePlayback =
+@@ -98,25 +99,25 @@ function classifyStreamUrl(streamUrl: string): SecurePlayback['kind'] {
+   return 'direct';
+ }
+ 
+-function normalizeStreamUrl(streamUrl: string | undefined): string | undefined {
+-  const value = (streamUrl ?? '').trim();
+-  if (!value) return undefined;
+-  if (/^(https?:|blob:|data:)/i.test(value)) return value;
+-  if (value.startsWith('//')) return `https:${value}`;
+-  const embeddedCdnUrl = value.match(/(?:^|\/)([a-z0-9.-]+\.b-cdn\.net\/.+)$/i)?.[1];
+-  if (embeddedCdnUrl) {
+-    const withProtocol = `https://${embeddedCdnUrl}`;
+-    if (value.includes('https://')) return value;
+-    return withProtocol;
+-  }
+-  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(value)) return `https://${value}`;
+-  return value;
++function normalizeStreamUrl(streamUrl: string | undefined): string | undefined {
++  const value = (streamUrl ?? '').trim();
++  if (!value) return undefined;
++  if (/^(https?:|blob:|data:)/i.test(value)) return value;
++  if (value.startsWith('//')) return `https:${value}`;
++  const embeddedCdnUrl = value.match(/(?:^|\/)([a-z0-9.-]+\.b-cdn\.net\/.+)$/i)?.[1];
++  if (embeddedCdnUrl) {
++    const withProtocol = `https://${embeddedCdnUrl}`;
++    if (value.includes('https://')) return value;
++    return withProtocol;
++  }
++  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(value)) return `https://${value}`;
++  return value;
+ }
+ 
+ /**
+  * Server-authoritative playback resolution for direct stream playback only.
+- * Caller must already be authenticated (User-Token) and pass entitlement checks.
+- */
++ * Caller must already be authenticated (User-Token) and pass entitlement checks.
++ */
+ export async function resolveSecurePlayback(params: {
+   videoId: number;
+   videoType: number;
+@@ -153,6 +154,7 @@ export async function resolveSecurePlayback(params: {
+         sessionToken: r.session_token,
+         showAds: r.show_ads,
+         vastTagUrl: r.vast_tag_url ?? null,
++        vastTagUrls: r.vast_tag_urls,
+       };
+       setCachedPlayback(key, resolved, r.expires_in);
+       return resolved;
+@@ -162,14 +164,14 @@ export async function resolveSecurePlayback(params: {
+     const transient = status === 0 || status === 429 || status >= 500 || status === 404 || status === 422;
+     if (cached && transient) {
+       return cached;
+-    }
++    }
+     // Preserve actionable API failures (auth/subscription errors) instead of
+     // masking them as "no playable stream".
+     if (e instanceof OttApiError && status !== 404 && status !== 422) {
+       throw e;
+     }
+-  }
+-
+-  const meta = await videoAccessApi.getVideoMetadata(params.videoId, params.videoType);
+-  throw new OttApiError('This title does not provide a playable stream.', 404, meta);
+-}
++  }
++
++  const meta = await videoAccessApi.getVideoMetadata(params.videoId, params.videoType);
++  throw new OttApiError('This title does not provide a playable stream.', 404, meta);
++}
+diff --git a/apps/web/lib/shared/api/videoAccess.ts b/apps/web/lib/shared/api/videoAccess.ts
+index b45ec55..27d27f7 100755
+--- a/apps/web/lib/shared/api/videoAccess.ts
++++ b/apps/web/lib/shared/api/videoAccess.ts
+@@ -22,6 +22,7 @@ export interface PlayUrlResult {
+   showAds?: boolean;
+   vast_tag_url?: string | null;
+   vastTagUrl?: string | null;
++  vast_tag_urls?: string[];
+ }
+ 
+ export interface SubscriptionStatus {
+@@ -143,6 +144,7 @@ export const videoAccessApi = {
+           payload.session_token || payload.sessionToken || payload.session_id || payload.sessionId,
+         show_ads: payload.show_ads ?? payload.showAds,
+         vast_tag_url: payload.vast_tag_url || payload.vastTagUrl || null,
++        vast_tag_urls: payload.vast_tag_urls || payload.vastTagUrls || undefined,
+       };
+     }
+     return payload as PlayUrlResult;
+@@ -178,6 +180,7 @@ export const videoAccessApi = {
+           payload.session_token || payload.sessionToken || payload.session_id || payload.sessionId,
+         show_ads: payload.show_ads ?? payload.showAds,
+         vast_tag_url: payload.vast_tag_url || payload.vastTagUrl || null,
++        vast_tag_urls: payload.vast_tag_urls || payload.vastTagUrls || undefined,
+       };
+     }
+     return payload as PlayUrlResult;
+diff --git a/apps/web/src/app/player/page.tsx b/apps/web/src/app/player/page.tsx
+index 664a774..95724be 100755
+--- a/apps/web/src/app/player/page.tsx
++++ b/apps/web/src/app/player/page.tsx
+@@ -180,6 +180,7 @@ function PlayerContent() {
+                     adConfig={{
+                       enabled: true,
+                       adTagUrl: pending?.vastTagUrl ?? undefined,
++                      adTagUrls: pending?.vastTagUrls,
+                       contentTitle: title,
+                       videoId: adVideoId,
+                       categoryId: adCategoryId,
+diff --git a/apps/web/src/components/detail/ContentDetailPage.tsx b/apps/web/src/components/detail/ContentDetailPage.tsx
+index 30d7694..2d453ee 100755
+--- a/apps/web/src/components/detail/ContentDetailPage.tsx
++++ b/apps/web/src/components/detail/ContentDetailPage.tsx
+@@ -371,6 +371,7 @@ function ContentDetailInner({
+       let serverResumeAt: number | undefined = undefined;
+       let showAds: boolean | undefined = undefined;
+       let vastTagUrl: string | null | undefined = undefined;
++      let vastTagUrls: string[] | undefined;
+ 
+       if (effectiveVid > 0) {
+         const pb = await resolveSecurePlayback({
+@@ -389,6 +390,7 @@ function ContentDetailInner({
+           if (Number.isFinite(rawRes) && rawRes > 0) serverResumeAt = Math.floor(rawRes);
+           showAds = pb.showAds;
+           vastTagUrl = pb.vastTagUrl;
++          vastTagUrls = pb.vastTagUrls;
+         }
+       }
+ 
+@@ -419,6 +421,7 @@ function ContentDetailInner({
+           sessionToken: playbackSessionToken,
+           showAds,
+           vastTagUrl,
++          vastTagUrls,
+         });
+         router.push(getWatchUrl(content as any, undefined, resumeAt));
+         return;
+@@ -490,6 +493,7 @@ function ContentDetailInner({
+         sessionToken: pb.sessionToken,
+         showAds: pb.showAds,
+         vastTagUrl: pb.vastTagUrl,
++        vastTagUrls: pb.vastTagUrls,
+       });
+       router.push(getWatchUrl(content as any, eid));
+     } catch (e: any) {
+diff --git a/apps/web/src/components/home/LandscapeCard.tsx b/apps/web/src/components/home/LandscapeCard.tsx
+index 77473da..15abdcf 100755
+--- a/apps/web/src/components/home/LandscapeCard.tsx
++++ b/apps/web/src/components/home/LandscapeCard.tsx
+@@ -130,6 +130,7 @@ export default function LandscapeCard({ item, variant = 'default', fluid = false
+         sessionToken: pb.sessionToken,
+         showAds: pb.showAds,
+         vastTagUrl: pb.vastTagUrl,
++        vastTagUrls: pb.vastTagUrls,
+       });
+       router.push(getWatchUrl(normalizedItem as any, undefined, resumeAt > 0 ? resumeAt : undefined));
+     } catch {
+diff --git a/apps/web/src/components/player/UniversalWatchExperience.tsx b/apps/web/src/components/player/UniversalWatchExperience.tsx
+index 5d7a242..430697d 100755
+--- a/apps/web/src/components/player/UniversalWatchExperience.tsx
++++ b/apps/web/src/components/player/UniversalWatchExperience.tsx
+@@ -454,6 +454,7 @@ function WatchExperienceContent({
+                 adConfig={{
+                   enabled: adsAllowed,
+                   adTagUrl: vastTag,
++                  adTagUrls: playbackQuery.data?.vastTagUrls ?? pending?.vastTagUrls,
+                   contentTitle: title,
+                   videoId: activeVideoId,
+                   categoryId,
+diff --git a/apps/web/src/components/player/ads/hooks/useGoogleImaAds.ts b/apps/web/src/components/player/ads/hooks/useGoogleImaAds.ts
+index 5c527ce..03f660e 100755
+--- a/apps/web/src/components/player/ads/hooks/useGoogleImaAds.ts
++++ b/apps/web/src/components/player/ads/hooks/useGoogleImaAds.ts
+@@ -3,6 +3,7 @@
+ import { useCallback, useEffect, useRef, useState } from 'react';
+ import { GoogleIMAService } from '../services/GoogleIMAService';
+ import type { AdEventPayload, AdInfo, AdRequestConfig } from '../types/ad.types';
++import { captureWebException } from '@/lib/monitoring';
+ import { isVideoAdsEnabled } from '../config/ad.config';
+ 
+ interface UseGoogleImaAdsOptions {
+@@ -33,12 +34,12 @@ export function useGoogleImaAds({
+     sessionTokenRef.current = `web-ima-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
+   }
+ 
+-  const enabled = config?.enabled !== false && (Boolean(config?.adTagUrl) || isVideoAdsEnabled());
++  const enabled = config?.enabled !== false && (Boolean(config?.adTagUrl || config?.adTagUrls?.length) || isVideoAdsEnabled());
+ 
+-  const providerCode = config?.adTagUrl?.toLowerCase().startsWith('https://ads.maxxpixels.com/') ? 'MAXXPIXELS_VAST' : 'GAM';
++  const tagSignature = JSON.stringify(config?.adTagUrls || []);
+ 
+   const reportAdTelemetry = useCallback(
+-    (eventType: string, adTitle?: string) => {
++    (eventType: string, adTitle?: string, providerCode = 'GAM') => {
+       const contentId = config?.videoId;
+       if (!contentId || contentId <= 0) return;
+ 
+@@ -60,7 +61,7 @@ export function useGoogleImaAds({
+         }).catch(() => {});
+       } catch {}
+     },
+-    [config?.videoId, config?.contentTitle, providerCode],
++    [config?.videoId, config?.contentTitle],
+   );
+ 
+   const handleAdEvent = useCallback(
+@@ -80,39 +81,42 @@ export function useGoogleImaAds({
+ 
+         case 'AD_LOADED':
+           setAdInfo(payload.ad);
+-          reportAdTelemetry('IMPRESSION', payload.ad?.title);
++          break;
++
++        case 'AD_IMPRESSION':
++          reportAdTelemetry('IMPRESSION', payload.ad?.title, payload.providerCode);
+           break;
+ 
+         case 'AD_STARTED':
+           setAdInfo(payload.ad);
+           setIsAdPlaying(true);
+-          reportAdTelemetry('START', payload.ad?.title);
++          reportAdTelemetry('START', payload.ad?.title, payload.providerCode);
+           break;
+ 
+         case 'AD_FIRST_QUARTILE':
+-          reportAdTelemetry('FIRST_QUARTILE', payload.ad?.title);
++          reportAdTelemetry('FIRST_QUARTILE', payload.ad?.title, payload.providerCode);
+           break;
+ 
+         case 'AD_MIDPOINT':
+-          reportAdTelemetry('MIDPOINT', payload.ad?.title);
++          reportAdTelemetry('MIDPOINT', payload.ad?.title, payload.providerCode);
+           break;
+ 
+         case 'AD_THIRD_QUARTILE':
+-          reportAdTelemetry('THIRD_QUARTILE', payload.ad?.title);
++          reportAdTelemetry('THIRD_QUARTILE', payload.ad?.title, payload.providerCode);
+           break;
+ 
+         case 'AD_COMPLETED':
+           setAdInfo(undefined);
+-          reportAdTelemetry('COMPLETE', payload.ad?.title);
++          reportAdTelemetry('COMPLETE', payload.ad?.title, payload.providerCode);
+           break;
+ 
+         case 'AD_SKIPPED':
+           setAdInfo(undefined);
+-          reportAdTelemetry('SKIP', payload.ad?.title);
++          reportAdTelemetry('SKIP', payload.ad?.title, payload.providerCode);
+           break;
+ 
+         case 'AD_CLICKED':
+-          reportAdTelemetry('CLICK', payload.ad?.title);
++          reportAdTelemetry('CLICK', payload.ad?.title, payload.providerCode);
+           break;
+ 
+         case 'ALL_ADS_COMPLETED':
+@@ -122,6 +126,15 @@ export function useGoogleImaAds({
+           onAdEnded?.();
+           break;
+ 
++        case 'AD_ATTEMPT_ERROR':
++          if (payload.error?.errorCode !== 303) {
++            captureWebException(new Error(payload.error?.errorMessage || 'Video ad failed'), {
++              tags: { providerCode: payload.providerCode || 'GAM', action: 'VAST_REQUEST_FAILED' },
++              extra: { contentId: config?.videoId, adErrorCode: payload.error?.errorCode },
++            });
++          }
++          break;
++
+         case 'AD_ERROR':
+           setAdError(payload.error?.errorMessage || 'Ad playback error');
+           setIsAdPlaying(false);
+@@ -131,7 +144,7 @@ export function useGoogleImaAds({
+           break;
+       }
+     },
+-    [onAdEnded, onContentPauseRequested, onContentResumeRequested, reportAdTelemetry],
++    [onAdEnded, onContentPauseRequested, onContentResumeRequested, reportAdTelemetry, config?.videoId],
+   );
+ 
+   useEffect(() => {
+@@ -141,6 +154,7 @@ export function useGoogleImaAds({
+     const video = videoRef.current;
+     if (!container || !video) return;
+ 
++    let cancelled = false;
+     const service = new GoogleIMAService();
+     serviceRef.current = service;
+ 
+@@ -148,6 +162,8 @@ export function useGoogleImaAds({
+       'CONTENT_PAUSE_REQUESTED',
+       'CONTENT_RESUME_REQUESTED',
+       'AD_LOADED',
++      'AD_IMPRESSION',
++      'AD_ATTEMPT_ERROR',
+       'AD_STARTED',
+       'AD_FIRST_QUARTILE',
+       'AD_MIDPOINT',
+@@ -164,18 +180,21 @@ export function useGoogleImaAds({
+     service
+       .initialize(container, video)
+       .then(() => {
++        if (cancelled) return;
+         setIsInitialized(true);
+         if (config) {
+           service.requestAds(config);
+         }
+       })
+       .catch((err) => {
+-        console.warn('[useGoogleImaAds] IMA initialization skipped/failed', err);
++        if (cancelled) return;
++        captureWebException(new Error('IMA SDK initialization failed'), { tags: { action: 'VAST_SDK_FAILED' } });
+         setIsAdPlaying(false);
+         onContentResumeRequested?.();
+       });
+ 
+     return () => {
++      cancelled = true;
+       eventTypes.forEach((evt) => service.off(evt, handleAdEvent));
+       service.destroy();
+       serviceRef.current = null;
+@@ -183,7 +202,7 @@ export function useGoogleImaAds({
+     };
+ 
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+-  }, [enabled]);
++  }, [enabled, config?.adTagUrl, tagSignature, config?.videoId]);
+ 
+   const requestAds = useCallback(
+     (reqConfig?: AdRequestConfig) => {
+diff --git a/apps/web/src/components/player/ads/services/GoogleIMAService.ts b/apps/web/src/components/player/ads/services/GoogleIMAService.ts
+index 3545805..4321540 100755
+--- a/apps/web/src/components/player/ads/services/GoogleIMAService.ts
++++ b/apps/web/src/components/player/ads/services/GoogleIMAService.ts
+@@ -20,13 +20,41 @@ export class GoogleIMAService implements VideoAdProvider {
+   private adsActive = false;
+   private currentConfig: AdRequestConfig | null = null;
+   private sdkLoadPromise: Promise<void> | null = null;
++  private tags: string[] = [];
++  private tagIndex = 0;
++  private started = false;
++  private disposed = false;
++  private attempt = 0;
++  private timer?: ReturnType<typeof setTimeout>;
++
++  private clearTimer(): void {
++    if (this.timer) clearTimeout(this.timer);
++    this.timer = undefined;
++  }
++
++  private releaseAttempt(): void {
++    this.attempt++;
++    this.clearTimer();
++    try { this.adsManager?.destroy(); } catch {}
++    try { this.adsLoader?.destroy(); } catch {}
++    this.adsManager = null;
++    this.adsLoader = null;
++  }
+ 
+   public async initialize(adContainer: HTMLElement, videoElement: HTMLVideoElement): Promise<void> {
+     if (typeof window === 'undefined') return;
+     this.adContainer = adContainer;
+     this.videoElement = videoElement;
+ 
+-    await this.loadSdk();
++    let sdkTimer: ReturnType<typeof setTimeout> | undefined;
++    try {
++      await Promise.race([this.loadSdk(), new Promise<never>((_, reject) => {
++        sdkTimer = setTimeout(() => reject(new Error('IMA SDK initialization timed out')), AD_CONFIG_DEFAULTS.adTimeoutMs);
++      })]);
++    } finally {
++      if (sdkTimer) clearTimeout(sdkTimer);
++    }
++    if (this.disposed) return;
+     if (!window.google?.ima) {
+       throw new Error('[GoogleIMAService] Google IMA SDK failed to load');
+     }
+@@ -36,29 +64,10 @@ export class GoogleIMAService implements VideoAdProvider {
+         this.adContainer,
+         this.videoElement,
+       );
+-      this.adsLoader = new window.google.ima.AdsLoader(this.adDisplayContainer);
+-
+-      this.adsLoader.addEventListener(
+-        window.google.ima.AdsManagerLoadedEvent.Type.ADS_MANAGER_LOADED,
+-        this.onAdsManagerLoaded.bind(this),
+-        false,
+-      );
+-
+-      this.adsLoader.addEventListener(
+-        window.google.ima.AdErrorEvent.Type.AD_ERROR,
+-        this.onAdError.bind(this),
+-        false,
+-      );
+-
+       this.isInitialized = true;
+       this.log('Initialized Google IMA Service successfully');
+     } catch (err) {
+-      console.warn('[GoogleIMAService] Initialization error', err);
+-      this.emit({
+-        type: 'AD_ERROR',
+-        error: { errorCode: -1, errorMessage: (err as Error).message || 'IMA init error' },
+-        timestamp: Date.now(),
+-      });
++      throw new Error('IMA initialization failed');
+     }
+   }
+ 
+@@ -90,20 +99,34 @@ export class GoogleIMAService implements VideoAdProvider {
+   }
+ 
+   public requestAds(config: AdRequestConfig): void {
+-    if (!this.isInitialized || !this.adsLoader || !this.adDisplayContainer) {
+-      this.log('Cannot request ads, service not initialized');
+-      return;
+-    }
+-
++    if (!this.isInitialized || !this.adDisplayContainer || this.disposed) return;
+     this.currentConfig = config;
+-    const tagUrl = config.adTagUrl || getDefaultAdTagUrl();
++    this.tags = [...new Set([config.adTagUrl, ...(config.adTagUrls || [])]
++      .filter((tag): tag is string => typeof tag === 'string' && /^https?:\/\//i.test(tag)))];
++    if (!this.tags.length) this.tags = [getDefaultAdTagUrl()];
++    this.tagIndex = 0;
++    this.requestCandidate();
++  }
+ 
++  private requestCandidate(): void {
++    if (this.disposed || !this.adDisplayContainer) return;
++    this.releaseAttempt();
++    this.started = false;
++    const tagUrl = this.tags[this.tagIndex];
++    const attempt = this.attempt;
+     this.emit({ type: 'AD_REQUEST', timestamp: Date.now() });
+-
+     try {
+-      // Must be called as result of user gesture or play initialization
++      this.adsLoader = new window.google!.ima!.AdsLoader(this.adDisplayContainer);
++      this.adsLoader.addEventListener(window.google!.ima!.AdsManagerLoadedEvent.Type.ADS_MANAGER_LOADED, event => {
++        if (attempt === this.attempt) this.onAdsManagerLoaded(event);
++      });
++      this.adsLoader.addEventListener(window.google!.ima!.AdErrorEvent.Type.AD_ERROR, event => {
++        if (attempt === this.attempt) this.onAdError(event);
++      });
+       this.adDisplayContainer.initialize();
+-
++      this.timer = setTimeout(() => {
++        if (attempt === this.attempt) this.failAttempt(-4, 'VAST request or startup timed out');
++      }, AD_CONFIG_DEFAULTS.adTimeoutMs);
+       const adsRequest = new window.google!.ima!.AdsRequest();
+       adsRequest.adTagUrl = tagUrl;
+       adsRequest.linearAdSlotWidth = this.adContainer?.clientWidth || AD_CONFIG_DEFAULTS.linearAdSlotWidth;
+@@ -111,15 +134,10 @@ export class GoogleIMAService implements VideoAdProvider {
+       adsRequest.nonLinearAdSlotWidth = this.adContainer?.clientWidth || AD_CONFIG_DEFAULTS.linearAdSlotWidth;
+       adsRequest.nonLinearAdSlotHeight = Math.floor((this.adContainer?.clientHeight || AD_CONFIG_DEFAULTS.linearAdSlotHeight) / 3);
+ 
+-      this.log(`Requesting ads with tag: ${tagUrl}`);
++      this.log("Requesting video ad");
+       this.adsLoader.requestAds(adsRequest);
+     } catch (err) {
+-      console.warn('[GoogleIMAService] Error requesting ads', err);
+-      this.emit({
+-        type: 'AD_ERROR',
+-        error: { errorCode: -2, errorMessage: (err as Error).message || 'Request ads error' },
+-        timestamp: Date.now(),
+-      });
++      this.failAttempt(-2, 'VAST ad request failed');
+     }
+   }
+ 
+@@ -135,63 +153,81 @@ export class GoogleIMAService implements VideoAdProvider {
+       );
+ 
+       const ima = window.google!.ima!;
+-
+-      this.adsManager!.addEventListener(ima.AdEvent.Type.CONTENT_PAUSE_REQUESTED, () => {
++      const attempt = this.attempt;
++      const manager = this.adsManager!;
++      const listen = (type: string, callback: (e: any) => void) =>
++        manager.addEventListener(type, event => {
++          if (attempt === this.attempt && !this.disposed) callback(event);
++        });
++
++      listen(ima.AdEvent.Type.CONTENT_PAUSE_REQUESTED, () => {
+         this.adsActive = true;
+         this.emit({ type: 'CONTENT_PAUSE_REQUESTED', timestamp: Date.now() });
+       });
+ 
+-      this.adsManager!.addEventListener(ima.AdEvent.Type.CONTENT_RESUME_REQUESTED, () => {
++      listen(ima.AdEvent.Type.CONTENT_RESUME_REQUESTED, () => {
++        if (!this.started && this.tagIndex + 1 < this.tags.length) { this.failAttempt(303, 'VAST no fill'); return; }
++        this.clearTimer();
+         this.adsActive = false;
+         this.emit({ type: 'CONTENT_RESUME_REQUESTED', timestamp: Date.now() });
+       });
+ 
+-      this.adsManager!.addEventListener(ima.AdEvent.Type.LOADED, (e: any) => {
++      listen(ima.AdEvent.Type.LOADED, (e: any) => {
+         this.emit({ type: 'AD_LOADED', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
+       });
+ 
+-      this.adsManager!.addEventListener(ima.AdEvent.Type.STARTED, (e: any) => {
++      listen(ima.AdEvent.Type.IMPRESSION, (e: any) => {
++        this.started = true;
++        this.clearTimer();
++        this.emit({ type: 'AD_IMPRESSION', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
++      });
++
++      listen(ima.AdEvent.Type.STARTED, (e: any) => {
++        this.started = true;
++        this.clearTimer();
+         this.emit({ type: 'AD_STARTED', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
+       });
+ 
+-      this.adsManager!.addEventListener(ima.AdEvent.Type.PAUSED, (e: any) => {
++      listen(ima.AdEvent.Type.PAUSED, (e: any) => {
+         this.emit({ type: 'AD_PAUSED', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
+       });
+ 
+-      this.adsManager!.addEventListener(ima.AdEvent.Type.RESUMED, (e: any) => {
++      listen(ima.AdEvent.Type.RESUMED, (e: any) => {
+         this.emit({ type: 'AD_RESUMED', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
+       });
+ 
+-      this.adsManager!.addEventListener(ima.AdEvent.Type.FIRST_QUARTILE, (e: any) => {
++      listen(ima.AdEvent.Type.FIRST_QUARTILE, (e: any) => {
+         this.emit({ type: 'AD_FIRST_QUARTILE', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
+       });
+ 
+-      this.adsManager!.addEventListener(ima.AdEvent.Type.MIDPOINT, (e: any) => {
++      listen(ima.AdEvent.Type.MIDPOINT, (e: any) => {
+         this.emit({ type: 'AD_MIDPOINT', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
+       });
+ 
+-      this.adsManager!.addEventListener(ima.AdEvent.Type.THIRD_QUARTILE, (e: any) => {
++      listen(ima.AdEvent.Type.THIRD_QUARTILE, (e: any) => {
+         this.emit({ type: 'AD_THIRD_QUARTILE', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
+       });
+ 
+-      this.adsManager!.addEventListener(ima.AdEvent.Type.COMPLETE, (e: any) => {
++      listen(ima.AdEvent.Type.COMPLETE, (e: any) => {
+         this.emit({ type: 'AD_COMPLETED', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
+       });
+ 
+-      this.adsManager!.addEventListener(ima.AdEvent.Type.SKIPPED, (e: any) => {
++      listen(ima.AdEvent.Type.SKIPPED, (e: any) => {
+         this.emit({ type: 'AD_SKIPPED', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
+       });
+ 
+-      this.adsManager!.addEventListener(ima.AdEvent.Type.CLICK, (e: any) => {
++      listen(ima.AdEvent.Type.CLICK, (e: any) => {
+         this.emit({ type: 'AD_CLICKED', ad: this.extractAdInfo(e.getAd()), timestamp: Date.now() });
+       });
+ 
+-      this.adsManager!.addEventListener(ima.AdEvent.Type.ALL_ADS_COMPLETED, () => {
++      listen(ima.AdEvent.Type.ALL_ADS_COMPLETED, () => {
++        if (!this.started && this.tagIndex + 1 < this.tags.length) { this.failAttempt(303, 'VAST no fill'); return; }
++        this.clearTimer();
+         this.adsActive = false;
+         this.emit({ type: 'ALL_ADS_COMPLETED', timestamp: Date.now() });
+       });
+ 
+-      this.adsManager!.addEventListener(ima.AdErrorEvent.Type.AD_ERROR, this.onAdError.bind(this));
++      listen(ima.AdErrorEvent.Type.AD_ERROR, this.onAdError.bind(this));
+ 
+       const width = this.adContainer?.clientWidth || AD_CONFIG_DEFAULTS.linearAdSlotWidth;
+       const height = this.adContainer?.clientHeight || AD_CONFIG_DEFAULTS.linearAdSlotHeight;
+@@ -207,26 +243,29 @@ export class GoogleIMAService implements VideoAdProvider {
+   private onAdError(adErrorEvent: any): void {
+     const error = adErrorEvent?.getError?.();
+     const code = error?.getErrorCode?.() || -1;
+-    const msg = error?.getMessage?.() || 'Ad playback error';
++    this.failAttempt(code, 'VAST ad playback failed');
++  }
+ 
+-    this.log(`Ad Error [Code ${code}]: ${msg}`);
++  private failAttempt(code: number, message: string): void {
++    if (this.disposed) return;
++    const canFallback = !this.started && this.tagIndex + 1 < this.tags.length;
++    this.emit({
++      type: 'AD_ATTEMPT_ERROR',
++      error: { errorCode: code, errorMessage: message },
++      timestamp: Date.now(),
++    });
++    this.releaseAttempt();
++    if (canFallback) {
++      this.tagIndex++;
++      this.requestCandidate();
++      return;
++    }
+     this.adsActive = false;
+-
+     this.emit({
+       type: 'AD_ERROR',
+-      error: { errorCode: code, errorMessage: msg },
++      error: { errorCode: code, errorMessage: message },
+       timestamp: Date.now(),
+     });
+-
+-    // Ensure content playback is unblocked on error
+-    this.emit({ type: 'CONTENT_RESUME_REQUESTED', timestamp: Date.now() });
+-
+-    if (this.adsManager) {
+-      try {
+-        this.adsManager.destroy();
+-      } catch {}
+-      this.adsManager = null;
+-    }
+   }
+ 
+   private extractAdInfo(ad: any): AdInfo | undefined {
+@@ -303,6 +342,8 @@ export class GoogleIMAService implements VideoAdProvider {
+   }
+ 
+   public destroy(): void {
++    this.disposed = true;
++    this.releaseAttempt();
+     if (this.adsManager) {
+       try {
+         this.adsManager.destroy();
+@@ -348,6 +389,10 @@ export class GoogleIMAService implements VideoAdProvider {
+   }
+ 
+   private emit(payload: AdEventPayload): void {
++    const tag = this.tags[this.tagIndex];
++    const host = /^https?:\/\/([^/:?#]+)/i.exec(tag || '')?.[1]?.toLowerCase();
++    payload.providerCode = host === 'ads.maxxpixels.com' ? 'MAXXPIXELS_VAST' :
++      host === 'inmobi.com' || host?.endsWith('.inmobi.com') ? 'INMOBI' : 'GAM';
+     const set = this.listeners.get(payload.type);
+     if (set) {
+       set.forEach((cb) => {
+diff --git a/apps/web/src/components/player/ads/types/ad.types.ts b/apps/web/src/components/player/ads/types/ad.types.ts
+index 9f49ab6..40f9d56 100755
+--- a/apps/web/src/components/player/ads/types/ad.types.ts
++++ b/apps/web/src/components/player/ads/types/ad.types.ts
+@@ -6,6 +6,8 @@ export type AdMode = 'AVOD' | 'SVOD' | 'TVOD';
+ 
+ export type AdEventType =
+   | 'AD_REQUEST'
++  | 'AD_IMPRESSION'
++  | 'AD_ATTEMPT_ERROR'
+   | 'AD_LOADED'
+   | 'AD_STARTED'
+   | 'AD_PAUSED'
+@@ -41,6 +43,7 @@ export interface AdInfo {
+ export interface AdEventPayload {
+   type: AdEventType;
+   ad?: AdInfo;
++  providerCode?: string;
+   error?: {
+     errorCode: number;
+     errorMessage: string;
+@@ -50,6 +53,7 @@ export interface AdEventPayload {
+ 
+ export interface AdRequestConfig {
+   adTagUrl?: string;
++  adTagUrls?: string[];
+   contentTitle?: string;
+   contentId?: string | number;
+   videoId?: number;
+@@ -155,6 +159,7 @@ declare global {
+             CONTENT_PAUSE_REQUESTED: string;
+             CONTENT_RESUME_REQUESTED: string;
+             STARTED: string;
++            IMPRESSION: string;
+             PAUSED: string;
+             RESUMED: string;
+             FIRST_QUARTILE: string;
+diff --git a/apps/web/src/lib/playbackSession.ts b/apps/web/src/lib/playbackSession.ts
+index d6392ca..15953a7 100755
+--- a/apps/web/src/lib/playbackSession.ts
++++ b/apps/web/src/lib/playbackSession.ts
+@@ -23,6 +23,7 @@ export type PendingPlayback = {
+   sessionToken?: string;
+   showAds?: boolean;
+   vastTagUrl?: string | null;
++  vastTagUrls?: string[];
+   ts: number;
+ };
+ 
+diff --git a/services/go-monolith/internal/service/ads_domain_service.go b/services/go-monolith/internal/service/ads_domain_service.go
+index 0e98019..a741bc9 100644
+--- a/services/go-monolith/internal/service/ads_domain_service.go
++++ b/services/go-monolith/internal/service/ads_domain_service.go
+@@ -135,8 +135,9 @@ func (s *AdsDomainService) BuildAdQueue(ctx context.Context, contentID int64, de
+ 		tag := tags[0]
+ 		queue := emptyAdQueue()
+ 		queue["enabled"] = true
++		queue["vast_tag_urls"] = tags
+ 		queue["pre_roll"] = []map[string]interface{}{{
+-			"title": "Advertisement", "tag_url": tag, "tagUrl": tag,
++			"title": "Advertisement", "tag_url": tag, "tagUrl": tag, "vast_tag_urls": tags,
+ 		}}
+ 		return queue, tag, true
+ 	}
+@@ -261,14 +262,15 @@ func (s *AdsDomainService) GetPublicAdQueue(ctx context.Context, contentID int64
+ 		}
+ 	}
+ 	return map[string]interface{}{
+-		"enabled":      hasAds,
+-		"vast_tag_url": firstVast,
+-		"pre_roll":     queue["pre_roll"],
+-		"mid_roll":     queue["mid_roll"],
+-		"post_roll":    queue["post_roll"],
+-		"queue":        queue,
+-		"data":         queue,
+-		"result":       queue,
++		"enabled":       hasAds,
++		"vast_tag_url":  firstVast,
++		"vast_tag_urls": queue["vast_tag_urls"],
++		"pre_roll":      queue["pre_roll"],
++		"mid_roll":      queue["mid_roll"],
++		"post_roll":     queue["post_roll"],
++		"queue":         queue,
++		"data":          queue,
++		"result":        queue,
+ 	}
+ }
+ 
+diff --git a/services/go-monolith/internal/service/avod_vast_test.go b/services/go-monolith/internal/service/avod_vast_test.go
+index 3a0dd2d..106609a 100644
+--- a/services/go-monolith/internal/service/avod_vast_test.go
++++ b/services/go-monolith/internal/service/avod_vast_test.go
+@@ -218,3 +218,30 @@ func TestAVODVASTConfiguredTagAndPaidPlayback(t *testing.T) {
+ 		t.Fatalf("could not clear the AVOD tag: %v", err)
+ 	}
+ }
++
++func TestAVODVASTClientFallbackOrder(t *testing.T) {
++	ctx := context.Background()
++	primary := "https://ads.maxxpixels.com/delivery/vast?zone=42"
++	fallback := "https://ads.inmobi.com/vast?placement=42"
++	ads := NewAdsDomainService(&vastTestRepository{mode: "AVOD"})
++	ads.SetVASTSettings(&vastTestSettings{tag: primary, inmobiTag: fallback})
++	queue, first, enabled := ads.BuildAdQueue(ctx, 128, "ANDROID", "kn", "MOVIE")
++	breaks := queue["pre_roll"].([]map[string]interface{})
++	if !enabled || first != primary || len(breaks) != 1 {
++		t.Fatalf("unexpected ad break: %v", queue)
++	}
++	tags := breaks[0]["vast_tag_urls"].([]string)
++	if len(tags) != 2 || tags[0] != primary || tags[1] != fallback {
++		t.Fatalf("unexpected candidate order: %v", tags)
++	}
++	playback := NewPlaybackDomainService(&vastPlaybackRepository{mode: "AVOD"}, ads, nil)
++	payload, err := playback.PlayVideo(ctx, 42, 128, 0, "WEB", "", nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	data := payload["data"].(map[string]interface{})
++	tags = data["vast_tag_urls"].([]string)
++	if len(tags) != 2 || tags[1] != fallback {
++		t.Fatalf("unexpected playback tags: %v", tags)
++	}
++}
+diff --git a/services/go-monolith/internal/service/playback_domain_service.go b/services/go-monolith/internal/service/playback_domain_service.go
+index 07c22cc..4f3f65e 100644
+--- a/services/go-monolith/internal/service/playback_domain_service.go
++++ b/services/go-monolith/internal/service/playback_domain_service.go
+@@ -484,6 +484,7 @@ func (s *PlaybackDomainService) playVideo(ctx context.Context, uid, contentID, e
+ 			"show_ads": showAds, "showAds": showAds,
+ 			"server_side_ads": stitchedURL != "",
+ 			"vast_tag_url":    firstVast, "vastTagUrl": firstVast,
++			"vast_tag_urls": adQueue["vast_tag_urls"], "vastTagUrls": adQueue["vast_tag_urls"],
+ 			"ads":     map[string]interface{}{"enabled": adsEnabled, "queue": adQueue},
+ 			"adQueue": adQueue, "ad_queue": adQueue,
+ 			"subtitles": []interface{}{}, "resume_position_seconds": resumePos, "duration_seconds": durSecs,
+diff --git a/apps/mobile/src/services/vastService.test.ts b/apps/mobile/src/services/vastService.test.ts
+new file mode 100644
+index 0000000..5128229
+--- /dev/null
++++ b/apps/mobile/src/services/vastService.test.ts
+@@ -0,0 +1,40 @@
++import { VastService } from './vastService';
++import { parseAdQueue, vastProviderCode } from './adPlayback';
++
++const primary = 'https://ads.maxxpixels.com/vast';
++const fallback = 'https://ads.inmobi.com/vast';
++const vast = '<VAST><Ad><InLine><Creatives><Creative><Linear><Duration>00:00:15</Duration><TrackingEvents><Tracking event="firstQuartile">https://example.com/q1</Tracking></TrackingEvents><MediaFiles><MediaFile type="video/mp4">https://example.com/ad.mp4</MediaFile></MediaFiles></Linear></Creative></Creatives></InLine></Ad></VAST>';
++
++afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers(); });
++
++test('one break tries InMobi only after primary no fill', async () => {
++  const request = jest.spyOn(globalThis, 'fetch')
++    .mockResolvedValueOnce({ ok: true, text: async () => '<VAST/>' } as Response)
++    .mockResolvedValueOnce({ ok: true, text: async () => vast } as Response);
++  const queue = parseAdQueue({ pre_roll: [{ tag_url: primary, vast_tag_urls: [primary, fallback] }] }, url => url);
++  expect(queue).toHaveLength(1);
++  const selected = await VastService.resolveFirstAvailable([queue[0].tagUrl!, ...queue[0].tagUrls!], jest.fn());
++  expect(request.mock.calls.map(call => call[0])).toEqual([primary, fallback]);
++  expect(vastProviderCode(selected?.tagUrl)).toBe('INMOBI');
++  expect(selected?.ad.mediaUrl).toBe('https://example.com/ad.mp4');
++  expect(selected?.ad.skipOffsetSeconds).toBeNull();
++  expect(selected?.ad.trackingEvents.firstQuartile).toEqual(['https://example.com/q1']);
++});
++
++test('successful primary does not request fallback', async () => {
++  const request = jest.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true, text: async () => vast } as Response);
++  expect((await VastService.resolveFirstAvailable([primary, fallback], jest.fn()))?.tagUrl).toBe(primary);
++  expect(request).toHaveBeenCalledTimes(1);
++});
++
++test('timed out primary is abandoned and fallback is tried', async () => {
++  jest.useFakeTimers();
++  jest.spyOn(globalThis, 'fetch')
++    .mockImplementationOnce(() => new Promise(() => {}))
++    .mockResolvedValueOnce({ ok: true, text: async () => vast } as Response);
++  const failed = jest.fn();
++  const pending = VastService.resolveFirstAvailable([primary, fallback], failed);
++  await jest.advanceTimersByTimeAsync(8000);
++  expect((await pending)?.tagUrl).toBe(fallback);
++  expect(failed).toHaveBeenCalledWith(primary);
++});
+diff --git a/apps/web/e2e/vast-waterfall.spec.ts b/apps/web/e2e/vast-waterfall.spec.ts
+new file mode 100644
+index 0000000..71fce32
+--- /dev/null
++++ b/apps/web/e2e/vast-waterfall.spec.ts
+@@ -0,0 +1,83 @@
++import { test, expect } from '@playwright/test';
++import { GoogleIMAService } from '../src/components/player/ads/services/GoogleIMAService';
++
++const primary = 'https://ads.maxxpixels.com/vast';
++const fallback = 'https://ads.inmobi.com/vast';
++
++function mockIma() {
++  const requests: string[] = [];
++  const loaders: MockLoader[] = [];
++  const managers: MockManager[] = [];
++  class MockEmitter {
++    handlers = new Map<string, (event: any) => void>();
++    addEventListener(name: string, fn: (event: any) => void) { this.handlers.set(name, fn); }
++    emit(name: string, event: any = {}) { this.handlers.get(name)?.(event); }
++    destroy() {}
++  }
++  class MockLoader extends MockEmitter {
++    constructor() { super(); loaders.push(this); }
++    requestAds(request: { adTagUrl: string }) { requests.push(request.adTagUrl); }
++    fail(code = 303) { this.emit('error', { getError: () => ({ getErrorCode: () => code }) }); }
++    load() {
++      const manager = new MockManager();
++      managers.push(manager);
++      this.emit('loadedManager', { getAdsManager: () => manager });
++      return manager;
++    }
++  }
++  class MockManager extends MockEmitter {
++    init() {}
++    start() {}
++  }
++  const eventTypes = Object.fromEntries([
++    'CONTENT_PAUSE_REQUESTED', 'CONTENT_RESUME_REQUESTED', 'LOADED', 'STARTED',
++    'IMPRESSION', 'PAUSED', 'RESUMED', 'FIRST_QUARTILE', 'MIDPOINT',
++    'THIRD_QUARTILE', 'COMPLETE', 'SKIPPED', 'CLICK', 'ALL_ADS_COMPLETED',
++  ].map(name => [name, name]));
++  Object.defineProperty(globalThis, 'window', { configurable: true, value: { google: { ima: {
++    AdDisplayContainer: class { initialize() {} destroy() {} },
++    AdsLoader: MockLoader,
++    AdsRequest: class {},
++    AdsManagerLoadedEvent: { Type: { ADS_MANAGER_LOADED: 'loadedManager' } },
++    AdErrorEvent: { Type: { AD_ERROR: 'error' } },
++    AdEvent: { Type: eventTypes },
++    ViewMode: { NORMAL: 'normal' },
++  } } } });
++  return { requests, loaders, managers };
++}
++
++test('web VAST waterfall attributes impressions to InMobi, not failed primary', async () => {
++  const mock = mockIma();
++  const service = new GoogleIMAService();
++  const events: string[] = [];
++  service.on('AD_IMPRESSION', e => events.push(e.providerCode!));
++  service.on('AD_ERROR', () => events.push('ERROR'));
++  try {
++    await service.initialize({} as HTMLElement, {} as HTMLVideoElement);
++    service.requestAds({ adTagUrl: primary, adTagUrls: [primary, fallback] });
++    mock.loaders[0].fail();
++    expect(mock.requests).toEqual([primary, fallback]);
++    mock.loaders[0].fail(); // stale callback must not cancel fallback
++    const ad = mock.loaders[1].load();
++    ad.emit('LOADED', { getAd: () => ({}) });
++    expect(events).toEqual([]);
++    ad.emit('IMPRESSION', { getAd: () => ({}) });
++    expect(events).toEqual(['INMOBI']);
++  } finally { service.destroy(); Reflect.deleteProperty(globalThis, 'window'); }
++});
++
++test('web waterfall does not retry after an impression; failed ads resume content', async () => {
++  const mock = mockIma();
++  const service = new GoogleIMAService();
++  const events: string[] = [];
++  service.on('AD_ERROR', () => events.push('ERROR'));
++  try {
++    await service.initialize({} as HTMLElement, {} as HTMLVideoElement);
++    service.requestAds({ adTagUrl: primary, adTagUrls: [primary, fallback] });
++    const manager = mock.loaders[0].load();
++    manager.emit('IMPRESSION', { getAd: () => ({}) });
++    manager.emit('error', { getError: () => ({ getErrorCode: () => 405 }) });
++    expect(mock.requests).toEqual([primary]);
++    expect(events).toEqual(['ERROR']);
++  } finally { service.destroy(); Reflect.deleteProperty(globalThis, 'window'); }
++});
+diff --git a/services/go-monolith/internal/controller/playback_media_test.go b/services/go-monolith/internal/controller/playback_media_test.go
+index 5d81539..dcb6ec1 100644
+--- a/services/go-monolith/internal/controller/playback_media_test.go
++++ b/services/go-monolith/internal/controller/playback_media_test.go
+@@ -42,7 +42,7 @@ func TestPlaybackProxyReportsSafeUpstreamReason(t *testing.T) {
+ 				}
+ 				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader("private-response"))}, nil
+ 			})}
+-			handler := httpx.SentryMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			handler := httpx.MonitoringMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 				proxyPlaybackMedia(w, r, asset, service.PlaybackMediaAccess{Upstream: upstream}, client)
+ 			}))
+ 			rec := httptest.NewRecorder()

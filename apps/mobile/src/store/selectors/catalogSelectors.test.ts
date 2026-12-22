@@ -44,16 +44,21 @@ function makeState(catalog: Partial<CatalogState> = {}): RootState {
 test('keeps backend content type IDs separate from legacy playback IDs', () => {
   const movies = makeState({ selectedTypeId: MAIN_TYPE_IDS.MOVIES });
   expect(selectFilteredAllItems(movies).map((item) => item.id)).toEqual([movie.id]);
-  expect(selectHomeRails(movies, false).map((rail) => rail.title)).toEqual(['Films']);
+  expect(selectHomeRails(movies, false)).toEqual([]);
   const shorts = makeState({ selectedTypeId: MAIN_TYPE_IDS.SHORTS });
   expect(selectFilteredAllItems(shorts).map((item) => item.id)).toEqual([short.id]);
-  expect(selectHeroBanners(shorts, false).map((item) => item.id)).toEqual([short.id]);
+  expect(selectHeroBanners(shorts, false)).toEqual([short]);
 });
 
-test('builds a pill and rail for a new backend content type', () => {
+test('builds a pill for a new backend content type but requires a CMS rail', () => {
   const state = makeState({ selectedTypeId: 'content-type:15' });
   expect(selectPortalPills(state).some((pill) => pill.label === 'Documentaries')).toBe(true);
-  expect(selectHomeRails(state, false).map((rail) => rail.items.map((item) => item.id))).toEqual([[documentary.id]]);
+  expect(selectHomeRails(state, false)).toEqual([]);
+  const curated = makeState({
+    ...state.catalog,
+    sections: [{ id: 1, title: 'Documentaries', videoType: 1, data: [documentary, movie] }],
+  });
+  expect(selectHomeRails(curated, false).map((rail) => rail.items.map((item) => item.id))).toEqual([[documentary.id]]);
 });
 
 test('uses linked content taxonomy for a mobile banner with only legacy type metadata', () => {
@@ -70,10 +75,10 @@ test('honors CMS hero and rail configuration for the selected audience and porta
     { id: 2, title: 'Picked Shorts', videoType: 1, sectionType: 'TOP_10', landscape: true, data: [short, hindiShort] },
   ] });
   expect(selectHeroBanners(state, true)).toEqual([movie]);
-  expect(selectHeroBanners(state, false)).toHaveLength(3);
+  expect(selectHeroBanners(state, false)).toEqual([short]);
   const rails = selectHomeRails(state, true);
   expect(rails[0]).toMatchObject({ title: 'Picked Shorts', ranked: true, landscape: true, items: [short] });
-  expect(rails.map((rail) => rail.title)).toEqual(['Picked Shorts', 'Films', 'Documentaries']);
+  expect(rails.map((rail) => rail.title)).toEqual(['Picked Shorts']);
 });
 
 test('matches the Continue Watching CMS row and personal progress to the current portal', () => {
@@ -90,7 +95,7 @@ test('matches the Continue Watching CMS row and personal progress to the current
   expect(selectFilteredContinueWatching(otherPortal)).toEqual([tamilMovie]);
 });
 
-test('keeps the legacy home layout when backend types and CMS sections are unavailable', () => {
+test('preserves hero and filters without fabricating rails when CMS sections are unavailable', () => {
   const state = makeState({ contentTypes: [], selectedTypeId: MAIN_TYPE_IDS.SHORTS });
   expect(selectPortalPills(state).some((pill) => pill.label === 'Shorts')).toBe(true);
   expect(selectHomeRails(state, false)).toEqual([]);
@@ -128,7 +133,7 @@ test('loads ordered backend types and usable mobile banners from the catalog API
   }
 });
 
-test('uses active backend languages for pills and groups filtered All Indian rails by actual language', () => {
+test('uses active backend languages for pills but does not generate language rails', () => {
   const telugu = { ...movie, id: 21, originalLanguageCode: 'te', languageId: 11, description: 'Available with Hindi subtitles' };
   const urdu = { ...movie, id: 22, originalLanguageCode: 'ur' };
   const state = makeState({
@@ -145,9 +150,14 @@ test('uses active backend languages for pills and groups filtered All Indian rai
   });
   expect(selectIndianLanguagePills(state).map((pill) => pill.label)).toEqual(['All Indian', 'Hindi', 'Telugu', 'Urdu']);
   expect(selectPortalPills(state).map((pill) => pill.label)).toContain('Short Films');
-  expect(selectHomeRails(state, false).map((rail) => [rail.title, rail.items.map((item) => item.id)])).toEqual([
-    ['Telugu Films', [21]], ['Urdu Films', [22]],
+  expect(selectHomeRails(state, false)).toEqual([]);
+  const curated = makeState({ ...state.catalog, sections: [
+    { id: 1, title: 'Indian picks', portalScope: 'ALL_INDIAN', videoType: 1, data: [telugu, urdu, movie] },
+  ] });
+  expect(selectHomeRails(curated, false).map((rail) => [rail.title, rail.items.map((item) => item.id)])).toEqual([
+    ['Indian picks', [21, 22]],
   ]);
+  expect(selectHomeRails(makeState({ ...curated.catalog, selectedIndianLanguage: 'te' }), false)[0].items).toEqual([telugu]);
   const teluguView = makeState({ ...state.catalog, selectedIndianLanguage: 'te' });
   expect(selectFilteredAllItems(teluguView).map((item) => item.id)).toEqual([21]);
 });
@@ -174,22 +184,22 @@ test('places a published Odia title in the matching rail when the catalog and ta
   const state = makeState({
     portalMode: 'all_indian',
     latest: [pencil, fallbackTitle, movie],
+    sections: [{ id: 1, title: 'Odia', videoType: 1, data: [pencil] }],
     languages: [
       { id: 6, code: 'kn', name: 'Kannada', isActive: true },
       { id: 19, code: 'od', name: 'Odia', isActive: true },
     ],
   });
 
-  expect(selectHeroBanners(state, false)).toContain(pencil);
+  expect(selectHeroBanners(state, false)).toEqual([pencil]);
   expect(selectHomeRails(state, false).map(rail => [rail.title, rail.items.map(item => item.id)])).toEqual([
     ['Odia', [126]],
-    ['More Titles', [127]],
   ]);
   expect(selectHomeRails(makeState({ ...state.catalog, selectedTypeId: MAIN_TYPE_IDS.SHORTS }), false)
-    .flatMap(rail => rail.items)).toEqual([pencil, fallbackTitle]);
+    .flatMap(rail => rail.items)).toEqual([pencil]);
 });
 
-test('picks up Admin languages and keeps newly published Kannada titles beside curated rails', () => {
+test('picks up Admin languages without adding unassigned titles to curated rails', () => {
   const tulu = { ...movie, id: 128, name: 'Tulu feature', originalLanguageCode: 'Tulu' };
   const kannada = { ...movie, id: 129, name: 'Kannada feature', originalLanguageCode: 'kan', description: 'Hindi subtitles' };
   const state = makeState({
@@ -204,14 +214,11 @@ test('picks up Admin languages and keeps newly published Kannada titles beside c
   expect(selectFilteredAllItems(state).map(item => item.id)).toEqual([movie.id, kannada.id]);
   expect(selectHomeRails(state, false).map(rail => [rail.title, rail.items.map(item => item.id)])).toEqual([
     ['Curated films', [movie.id]],
-    ['More Titles', [kannada.id]],
   ]);
   expect(selectHomeRails(makeState({ ...state.catalog, selectedTypeId: MAIN_TYPE_IDS.MOVIES }), false)
-    .flatMap(rail => rail.items)).toEqual([movie, kannada]);
+    .flatMap(rail => rail.items)).toEqual([movie]);
   const allIndian = makeState({ ...state.catalog, portalMode: 'all_indian' });
-  expect(selectHomeRails(allIndian, false).map(rail => [rail.title, rail.items.map(item => item.id)])).toEqual([
-    ['Tulu', [tulu.id]],
-  ]);
+  expect(selectHomeRails(allIndian, false)).toEqual([]);
 });
 
 test('keeps explicitly assigned rails in their portal even with mixed or shared title data', () => {
@@ -222,9 +229,57 @@ test('keeps explicitly assigned rails in their portal even with mixed or shared 
     { id: 3, title: 'Shared picks', videoType: 1, portalScope: 'SHARED', data: [movie, telugu] },
   ];
   const kn = selectHomeRails(makeState({ sections }), false);
-  expect(kn.slice(0, 2).map(r => r.title)).toEqual(['Kannada picks', 'Shared picks']);
+  expect(kn.map(r => r.title)).toEqual(['Kannada picks', 'Shared picks']);
   expect(kn.some(r => r.title === 'Indian picks')).toBe(false);
   const indian = selectHomeRails(makeState({ sections, portalMode: 'all_indian' }), false);
-  expect(indian.slice(0, 2).map(r => r.title)).toEqual(['Indian picks', 'Shared picks']);
+  expect(indian.map(r => r.title)).toEqual(['Indian picks', 'Shared picks']);
   expect(indian[0].items).toEqual([telugu]);
+});
+
+
+test('hides retired CMS rails and synthetic IDs in both portals, but keeps new CMS rails', () => {
+  const tamil = { ...movie, id: 21, originalLanguageCode: 'ta' };
+  const sections = [
+    { id: 11, slug: 'top-10-most-watched-9086', title: 'Top 10 Most Watched', sectionType: 'TOP_10', videoType: 1, data: [movie, tamil] },
+    { id: 14, slug: 'latest-releases-kannada-9957', title: 'Latest Releases Kannada', videoType: 1, data: [movie] },
+    { id: 15, slug: 'latest-releases-all-indian-languages-9980', title: 'Latest Releases All Indian Languages', videoType: 1, data: [tamil] },
+    { id: -1, title: 'Synthetic fallback', videoType: 1, data: [movie, tamil] },
+    { id: 16, title: 'Kannada Movies', portalScope: 'KANNADA', videoType: 1, data: [movie] },
+    { id: 22, title: 'Tamil Movies', portalScope: 'ALL_INDIAN', videoType: 1, data: [tamil] },
+    { id: 23, title: 'Empty', videoType: 1, data: [] },
+    { id: 24, slug: 'new-top-10', title: 'New Top 10', sectionType: 'TOP_10', videoType: 1, data: [movie, tamil] },
+  ];
+  expect(selectHomeRails(makeState({ sections }), false).map(r => r.title)).toEqual(['Kannada Movies', 'New Top 10']);
+  expect(selectHomeRails(makeState({ sections, portalMode: 'all_indian' }), false).map(r => r.title)).toEqual(['Tamil Movies', 'New Top 10']);
+});
+
+test('uses only CMS-authorized dynamic rows in CMS order and with CMS titles', () => {
+  const state = makeState();
+  state.engagement.continueWatching = [movie];
+  expect(selectHomeRails(state, false)).toEqual([]);
+  const configured = makeState({ sections: [
+    { id: 30, title: 'Picks', videoType: 1, data: [short] },
+    { id: 31, title: 'Channels', sectionType: 'LIVE_TV', videoType: 1, data: [] },
+    { id: 32, title: 'Resume', sectionType: 'CONTINUE_WATCHING', targetAudience: 'SUBSCRIBERS_ONLY', videoType: 1, data: [] },
+  ] });
+  configured.engagement.continueWatching = [movie];
+  expect(selectHomeRails(configured, false).map(r => r.title)).toEqual(['Picks', 'Channels']);
+  expect(selectHomeRails(configured, true)).toMatchObject([
+    { title: 'Picks' }, { title: 'Channels', live: true }, { title: 'Resume', showProgress: true, items: [movie] },
+  ]);
+});
+
+
+test('restores hero from CMS rows without generating extra rails or crossing portals', () => {
+  const tamil = { ...movie, id: 21, originalLanguageCode: 'ta', landscape: 'tamil.jpg' };
+  const sections = [
+    { id: 31, title: 'Kannada Picks', portalScope: 'KANNADA', videoType: 1, data: [movie, movie] },
+    { id: 32, title: 'Tamil Picks', portalScope: 'ALL_INDIAN', videoType: 1, data: [tamil] },
+  ];
+  const kn = makeState({ sections, latest: [movie, short, tamil] });
+  expect(selectHeroBanners(kn, false)).toEqual([movie]);
+  expect(selectHomeRails(kn, false).map(r => r.title)).toEqual(['Kannada Picks']);
+  const indian = makeState({ ...kn.catalog, portalMode: 'all_indian' });
+  expect(selectHeroBanners(indian, false)).toEqual([tamil]);
+  expect(selectHomeRails(indian, false).map(r => r.title)).toEqual(['Tamil Picks']);
 });

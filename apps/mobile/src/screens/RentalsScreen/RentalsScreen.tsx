@@ -153,7 +153,7 @@ export const RentalsScreen: React.FC = () => {
                   ) : (
                     <View style={styles.rentCardFlag}>
                       <ShoppingBag size={11} color="#0F172A" />
-                      <Text style={styles.rentCardFlagText}>{offer?.priceLabel ?? 'RENT'}</Text>
+                      <Text style={styles.rentCardFlagText}>{offer?.priceLabel ?? (item.contentType === 'SERIES' && item.rentPrice === 0 ? 'EPISODES' : 'RENT')}</Text>
                     </View>
                   );
                 })()}

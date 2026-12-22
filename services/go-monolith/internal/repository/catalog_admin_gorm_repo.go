@@ -910,6 +910,161 @@ func (r *catalogAdminGormRepo) resolveSeriesStorageID(ctx context.Context, db *g
 var ErrSeriesMappingConflict = errors.New("series content mapping conflicts with an existing title")
 var ErrSeasonNumberConflict = errors.New("season number already exists")
 
+// ErrSeriesMetadataInvalid is returned instead of silently dropping unknown links.
+var ErrSeriesMetadataInvalid = errors.New("invalid series category, genre or producer selection")
+
+func seriesTaxonomyValues(raw interface{}) ([]string, error) {
+	var values []interface{}
+	switch v := raw.(type) {
+	case []interface{}:
+		values = v
+	case []string:
+		for _, value := range v {
+			values = append(values, value)
+		}
+	case string:
+		for _, value := range strings.Split(v, ",") {
+			values = append(values, value)
+		}
+	default:
+		return nil, ErrSeriesMetadataInvalid
+	}
+	names := make([]string, 0, len(values))
+	for _, val := range values {
+		if obj, ok := val.(map[string]interface{}); ok {
+			val = FirstNonNil(obj["id"], obj["name"], obj["title"], obj["slug"])
+		}
+		name := strings.TrimSpace(fmt.Sprint(val))
+		if name == "" || name == "<nil>" {
+			return nil, ErrSeriesMetadataInvalid
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+func deleteSeriesLinkFields(body map[string]interface{}) {
+	for _, key := range []string{"categories", "category", "genres", "genre", "producer"} {
+		delete(body, key)
+	}
+}
+
+func syncSeriesTaxonomy(tx *gorm.DB, id int64, body map[string]interface{}) error {
+	for _, spec := range []struct{ plural, singular, join, fk string }{
+		{"categories", "category", "content_categories", "category_id"},
+		{"genres", "genre", "content_genres", "genre_id"},
+	} {
+		raw, ok := body[spec.plural]
+		if !ok {
+			raw, ok = body[spec.singular]
+		}
+		if !ok || raw == nil {
+			continue
+		}
+		names, err := seriesTaxonomyValues(raw)
+		if err != nil {
+			return err
+		}
+		ids := make(map[int64]bool)
+		// Resolve every selection before changing any links; transaction rollback also
+		// protects existing links if a later insert or another field fails.
+		for _, name := range names {
+			var found []int64
+			if err := tx.Table(spec.plural).Where("id::text = ? OR LOWER(name) = LOWER(?) OR LOWER(COALESCE(to_jsonb("+spec.plural+")->>'slug','')) = LOWER(?)", name, name, name).Limit(2).Pluck("id", &found).Error; err != nil {
+				return err
+			}
+			if len(found) != 1 {
+				return ErrSeriesMetadataInvalid
+			}
+			ids[found[0]] = true
+		}
+		selected := make([]int64, 0, len(ids))
+		for selection := range ids {
+			selected = append(selected, selection)
+		}
+		remove := tx.Table(spec.join).Where("content_id = ?", id)
+		if len(selected) > 0 {
+			remove = remove.Where(spec.fk+" NOT IN ?", selected)
+		}
+		if err := remove.Delete(nil).Error; err != nil {
+			return err
+		}
+		for selection := range ids {
+			if err := tx.Exec("INSERT INTO "+spec.join+" (content_id, "+spec.fk+") VALUES (?, ?) ON CONFLICT DO NOTHING", id, selection).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Resolve a producer name to a profile without inventing a profile for legacy
+// producer-only user accounts. A production name is retained even if no profile exists.
+func resolveSeriesProducer(tx *gorm.DB, body map[string]interface{}) error {
+	name := ""
+	provided := false
+	for _, k := range []string{"producer", "productionHouse", "producerName", "production_name"} {
+		if v, ok := body[k]; ok && v != nil {
+			provided = true
+			name = strings.TrimSpace(fmt.Sprint(v))
+			if name != "" {
+				break
+			}
+		}
+	}
+	if !provided {
+		return nil
+	}
+	if name == "" || name == "<nil>" {
+		return ErrSeriesMetadataInvalid
+	}
+	body["production_name"] = name
+	if ToInt64(body["producer_id"]) > 0 {
+		return nil
+	}
+	var ids []int64
+	if err := tx.Table("producer_profiles p").Where(`LOWER(COALESCE(to_jsonb(p)->>'studio_name','')) = LOWER(?) OR LOWER(COALESCE(to_jsonb(p)->>'company_name','')) = LOWER(?) OR LOWER(COALESCE(to_jsonb(p)->>'contact_person','')) = LOWER(?) OR LOWER(COALESCE(to_jsonb(p)->>'name','')) = LOWER(?)`, name, name, name, name).Limit(2).Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	if len(ids) == 1 {
+		body["producer_id"] = ids[0]
+	} else if len(ids) > 1 {
+		return ErrSeriesMetadataInvalid
+	} else {
+		body["producer_id"] = nil
+	}
+	return nil
+}
+
+func readSeriesMetadata(db *gorm.DB, id int64, row map[string]interface{}) (map[string]interface{}, error) {
+	out := NormalizeRow(row)
+	for _, spec := range []struct{ plural, join, fk string }{
+		{"categories", "content_categories", "category_id"}, {"genres", "content_genres", "genre_id"},
+	} {
+		names := make([]string, 0)
+		if err := db.Table(spec.join+" link").Joins("LEFT JOIN "+spec.plural+" t ON t.id=link."+spec.fk).Where("link.content_id = ?", id).Order("link."+spec.fk).Pluck("COALESCE(NULLIF(t.name,''), link."+spec.fk+"::text)", &names).Error; err != nil {
+			return nil, err
+		}
+		out[spec.plural] = names
+	}
+	out["category"] = out["categories"]
+	name := StrVal(out, "production_name")
+	if pid := ToInt64(out["producer_id"]); pid > 0 {
+		var profile map[string]interface{}
+		err := db.Table("producer_profiles").Where("id = ?", pid).Take(&profile).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		if err == nil {
+			name = FirstNonEmpty(StrVal(profile, "studio_name"), StrVal(profile, "company_name"), StrVal(profile, "contact_person"), StrVal(profile, "name"), name)
+		}
+	}
+	if name != "" {
+		out["producer"], out["producerName"], out["productionHouse"], out["productionName"] = name, name, name, name
+	}
+	return out, nil
+}
+
 func (r *catalogAdminGormRepo) CreateSeries(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
 	r.ensureSlug(ctx, body)
 	body["content_type"] = "SERIES"
@@ -923,9 +1078,14 @@ func (r *catalogAdminGormRepo) CreateSeries(ctx context.Context, body map[string
 		body["created_at"] = now
 	}
 	body["updated_at"] = now
-	clean := r.schema.FilterColumns("contents", body)
-	delete(clean, "id")
+	var clean map[string]interface{}
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := resolveSeriesProducer(tx, body); err != nil {
+			return err
+		}
+		clean = r.schema.FilterColumns("contents", body)
+		deleteSeriesLinkFields(clean)
+		delete(clean, "id")
 		if err := tx.Table("contents").Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}}}).Create(&clean).Error; err != nil {
 			return err
 		}
@@ -933,8 +1093,10 @@ func (r *catalogAdminGormRepo) CreateSeries(ctx context.Context, body map[string
 		if createdID <= 0 {
 			return fmt.Errorf("series creation did not return a content ID")
 		}
-		_, err := r.resolveSeriesStorageID(ctx, tx, createdID, true)
-		return err
+		if _, err := r.resolveSeriesStorageID(ctx, tx, createdID, true); err != nil {
+			return err
+		}
+		return syncSeriesTaxonomy(tx, createdID, body)
 	})
 	if err != nil {
 		return nil, err
@@ -947,25 +1109,28 @@ func (r *catalogAdminGormRepo) GetSeries(ctx context.Context, id int64) (map[str
 	if err := r.db.WithContext(ctx).Table("contents").Select(seriesProjection("contents")).Where("id = ? AND "+seriesPredicate("contents"), id).First(&row).Error; err != nil {
 		return nil, err
 	}
-	return NormalizeRow(row), nil
+	return readSeriesMetadata(r.db.WithContext(ctx), id, row)
 }
 
 func (r *catalogAdminGormRepo) UpdateSeries(ctx context.Context, id int64, body map[string]interface{}) error {
 	body["content_type"], body["type"] = "SERIES", "SERIES"
 	r.alignSeriesTaxonomy(ctx, body)
 	body["updated_at"] = time.Now().UTC()
-	clean := r.schema.FilterColumns("contents", body)
-	if len(clean) == 0 {
-		return nil
-	}
-	res := r.db.WithContext(ctx).Table("contents").Where("id = ? AND "+seriesPredicate("contents"), id).Updates(clean)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := resolveSeriesProducer(tx, body); err != nil {
+			return err
+		}
+		clean := r.schema.FilterColumns("contents", body)
+		deleteSeriesLinkFields(clean)
+		res := tx.Table("contents").Where("id = ? AND "+seriesPredicate("contents"), id).Updates(clean)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return syncSeriesTaxonomy(tx, id, body)
+	})
 }
 
 func (r *catalogAdminGormRepo) DeleteSeriesCascade(ctx context.Context, id int64) error {

@@ -51,3 +51,20 @@ func TestExistingTVODRentalBlocksNewCheckout(t *testing.T) {
 		t.Fatalf("checkout continued after a rental lookup failure: %v", err)
 	}
 }
+
+// Zero whole-series pricing is not a free entitlement and must never reach payment creation.
+type episodeOnlyRentalTestRepo struct{ tvodRentalTestRepo }
+
+func (*episodeOnlyRentalTestRepo) GetTVODOffer(context.Context, int64) (map[string]interface{}, error) {
+	return map[string]interface{}{"price": float64(0), "validityHours": 0}, nil
+}
+func TestEpisodeOnlySeriesBlocksWholeSeriesCheckout(t *testing.T) {
+	svc := &CommerceDomainService{repo: &episodeOnlyRentalTestRepo{}}
+	_, err := svc.CreatePaymentOrder(context.Background(), 43, map[string]interface{}{"transaction_type": "rent", "content_id": 7})
+	if err == nil {
+		t.Fatal("zero-price full series created an order")
+	}
+	if status, _, _ := ExtractServiceError(err); status != http.StatusBadRequest {
+		t.Fatalf("unexpected error %v", err)
+	}
+}

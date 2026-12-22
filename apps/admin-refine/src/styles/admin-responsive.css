@@ -1,0 +1,258 @@
+/* The desktop console keeps its permanent navigation. On smaller viewports the
+   same menu lives in an accessible modal drawer; content remains full width. */
+.admin-shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: #0a0b0e;
+}
+.admin-desktop-sider.ant-layout-sider {
+  background: #0e1017;
+  border-right: 1px solid #1e2230;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+.admin-navigation {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: #0e1017;
+}
+.admin-navigation-menu { flex: 1; min-height: 0; }
+.admin-sidebar-scroll { min-height: 0; overscroll-behavior-y: contain; }
+.admin-main-layout { background: #0a0b0e !important; min-width: 0; }
+.admin-header.ant-layout-header {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 56px;
+  padding: 0 24px;
+  background: #12151c;
+  border-bottom: 1px solid #1e2230;
+}
+.admin-account-trigger.ant-btn {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.admin-account-trigger .ant-avatar { flex-shrink: 0; }
+.admin-content.ant-layout-content { padding: 24px; min-width: 0; overflow: auto; }
+.admin-login { padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); min-height: 100dvh !important; box-sizing: border-box; }
+.admin-login-card { max-width: 100%; }
+.admin-login-card img { max-width: 100%; }
+
+@media (max-width: 1023px) {
+  .admin-shell { width: 100%; max-width: 100%; }
+  .admin-header.ant-layout-header {
+    position: sticky;
+    top: 0;
+    z-index: 90;
+    justify-content: space-between;
+    height: auto;
+    min-height: calc(56px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) max(12px, env(safe-area-inset-right, 0px)) 0 max(12px, env(safe-area-inset-left, 0px));
+    line-height: normal;
+  }
+  .admin-mobile-header, .admin-mobile-brand { display: flex; align-items: center; min-width: 0; gap: 10px; }
+  .admin-mobile-brand { color: #fff; font-size: 16px; font-weight: 700; }
+  .admin-mobile-brand img { max-width: min(140px, 36vw); max-height: 30px; object-fit: contain; }
+  .admin-mobile-label { color: #a4a8b4; font-size: 12px; font-weight: 500; }
+  .admin-menu-trigger.ant-btn {
+    color: #fff;
+    display: grid;
+    place-items: center;
+    font-size: 21px;
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+    padding: 0;
+  }
+  .admin-content.ant-layout-content {
+    padding: 16px max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+    overflow: visible;
+  }
+  .admin-mobile-nav .ant-drawer-section { background: #0e1017; }
+  .admin-mobile-nav .ant-drawer-header { padding-top: max(16px, env(safe-area-inset-top, 0px)); }
+  .admin-mobile-nav .ant-drawer-title, .admin-mobile-nav .ant-drawer-close { color: #fff; }
+  .admin-mobile-nav .ant-drawer-body { display: flex; flex-direction: column; }
+  .admin-mobile-nav .admin-navigation { min-height: 0; flex: 1; }
+  .admin-mobile-nav .admin-sidebar { padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .admin-mobile-nav .ant-menu-item, .admin-mobile-nav .ant-menu-submenu-title { min-height: 44px; line-height: 44px; }
+
+  /* Keep wide business data accessible: scroll tables, not the entire shell. */
+  .admin-console .ant-table-wrapper, .admin-console .ant-table, .admin-console .ant-table-container { min-width: 0; max-width: 100%; }
+  .admin-console .ant-table-content, .admin-console .ant-table-body {
+    overflow-x: auto !important;
+    overscroll-behavior-inline: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .admin-console .ant-table-content > table:has(th:nth-child(4)) { min-width: 600px; }
+  .admin-console .ant-table-content > table:has(th:nth-child(7)) { min-width: 820px; }
+  .admin-console .ant-table-pagination { flex-wrap: wrap; row-gap: 8px; }
+  .admin-console .ant-card, .admin-console .ant-col, .admin-console .ant-form-item-control, .admin-console .ant-space-item { min-width: 0; }
+  .admin-console .ant-card-head-wrapper { flex-wrap: wrap; align-items: center; gap: 8px; }
+  .admin-console .ant-card-head-title { white-space: normal; overflow-wrap: anywhere; }
+  .admin-console .ant-card-extra { max-width: 100%; margin-inline-start: 0; }
+  .admin-console .ant-tabs-nav { max-width: 100%; }
+  .admin-console .ant-tabs-content, .admin-console .ant-tabs-tabpane { min-width: 0; }
+  .admin-console .ant-drawer-content-wrapper { max-width: 100vw !important; }
+  .admin-console .ant-modal { max-width: calc(100vw - 24px) !important; }
+  .admin-console .ant-modal-body, .admin-console .ant-drawer-body { min-width: 0; overflow-wrap: anywhere; }
+  .admin-console .ant-drawer-body { overscroll-behavior-y: contain; }
+  .admin-console .ant-select, .admin-console .ant-picker, .admin-console .ant-input, .admin-console .ant-input-affix-wrapper, .admin-console .ant-input-number {
+    max-width: 100% !important;
+    min-width: 0;
+  }
+  .admin-console .ant-descriptions-view { overflow-x: auto; }
+  .admin-console .ant-descriptions-item-content { overflow-wrap: anywhere; word-break: break-word; }
+}
+
+@media (max-width: 599px) {
+  .admin-content.ant-layout-content {
+    padding: 12px max(12px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+  }
+  .admin-console .ant-card-body { padding: 12px !important; }
+  .admin-console .ant-card-head { padding-inline: 12px !important; }
+  .admin-console .ant-typography h1, .admin-console h1.ant-typography { font-size: 24px; }
+  .admin-console h2.ant-typography { font-size: 22px; }
+  .admin-console h3.ant-typography { font-size: 20px; }
+  .admin-console .ant-space-horizontal:not(.ant-space-compact) { flex-wrap: wrap; max-width: 100%; }
+  .admin-console .ant-space-compact { max-width: 100%; }
+  .admin-console .ant-table .ant-space-horizontal { flex-wrap: nowrap; }
+  .admin-console .ant-tag { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .admin-console .ant-table .ant-tag { white-space: nowrap; }
+  /* Legacy form grids use fixed desktop spans. Keep their fields readable and
+     full-width on phones; Ant's responsive KPI grid remains independent. */
+  .admin-console .ant-form .ant-row:not(.ant-form-item-row) > .ant-col {
+    flex: 0 0 100% !important;
+    max-width: 100% !important;
+  }
+  .admin-console .ant-input, .admin-console .ant-input-number-input, .admin-console .ant-picker-input > input,
+  .admin-console .ant-select-selection-search-input, .admin-login input { font-size: 16px; }
+  .admin-console .ant-form-item { margin-bottom: 16px; }
+  .admin-console .ant-form-item .ant-select, .admin-console .ant-form-item .ant-picker { width: 100% !important; }
+  .admin-console .ant-modal { top: 12px; margin-block: 0 12px; padding-bottom: 0; }
+  .admin-console .ant-modal-content { padding: 16px; }
+  .admin-console .ant-modal-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .admin-console .ant-drawer:not(.admin-mobile-nav) .ant-drawer-body { padding: 14px; }
+  .admin-console .ant-drawer-header { padding-inline: 14px; }
+  /* Existing inline page toolbars: wrap the actions below the heading rather
+     than forcing horizontal page scrolling. */
+  .admin-console .admin-content div[style*="justify-content: space-between"] { flex-wrap: wrap; gap: 8px; }
+  .admin-console .admin-content div[style*="display: flex"] > div { min-width: 0; }
+  .admin-console .admin-content .ant-btn { max-width: 100%; }
+  .admin-console .admin-content .ant-btn:not(.ant-btn-icon-only) { white-space: normal; height: auto; min-height: 32px; }
+  .admin-console .ant-table .ant-btn:not(.ant-btn-icon-only) { white-space: nowrap; }
+  .admin-console .ant-form .ant-btn, .admin-console .ant-modal-footer .ant-btn,
+  .admin-console .ant-drawer-footer .ant-btn { min-height: 40px; }
+  .admin-login-card .ant-card-body { padding: 24px !important; }
+}
+
+
+/* Route-wide responsive primitives, including pages that render their own
+   cards, filters, grids, upload previews, and portal-mounted dialogs. */
+@media (max-width: 1023px) {
+  .admin-console .admin-content,
+  .admin-producer-dashboard { min-width: 0; max-width: 100%; }
+  .admin-console .ant-card-head-title,
+  .admin-console .ant-card-extra,
+  .admin-console .ant-space-item,
+  .admin-console .ant-form-item-control-input-content,
+  .admin-console .ant-statistic,
+  .admin-console .recharts-responsive-container { min-width: 0; max-width: 100%; }
+  .admin-console .ant-select,
+  .admin-console .ant-picker,
+  .admin-console .ant-input-number { min-width: 0 !important; }
+  .admin-console .ant-statistic-title,
+  .admin-console .ant-statistic-content,
+  .admin-console .ant-alert-message,
+  .admin-console .ant-alert-description,
+  .admin-console .ant-descriptions-item-label,
+  .admin-console .ant-typography { overflow-wrap: anywhere; }
+  .admin-console .ant-table .ant-typography { overflow-wrap: normal; }
+  .admin-console .ant-card-extra > *,
+  .admin-console .ant-form-item-control-input-content > *,
+  .admin-console .ant-upload-wrapper,
+  .admin-console .ant-upload-drag { max-width: 100%; min-width: 0; }
+  .admin-console .ant-space-horizontal:not(.ant-space-compact) { flex-wrap: wrap; max-width: 100%; }
+  .admin-console .ant-table .ant-space-horizontal,
+  .admin-console .ant-picker .ant-space-horizontal { flex-wrap: nowrap; max-width: none; }
+  .admin-console .ant-table-cell { overflow-wrap: anywhere; }
+  .admin-console .ant-table-cell .ant-btn { flex-shrink: 0; }
+  .admin-console .ant-table-content > table { min-width: 100%; }
+  .admin-console .ant-table-content > table:has(th:nth-child(2)) { min-width: 360px; }
+  .admin-console .ant-table-content > table:has(th:nth-child(4)) { min-width: 600px; }
+  .admin-console .ant-table-content > table:has(th:nth-child(7)) { min-width: 820px; }
+  .admin-console .ant-card-body > pre,
+  .admin-console .ant-modal-body pre,
+  .admin-console .admin-content pre { max-width: 100%; overflow-x: auto; }
+  .admin-console .ant-image, .admin-console .ant-image-img,
+  .admin-console video, .admin-console iframe { max-width: 100%; }
+  .admin-console .ant-modal-wrap, .admin-console .ant-drawer-body { overscroll-behavior: contain; }
+  .admin-console .ant-modal-body .ant-row,
+  .admin-console .ant-drawer-body .ant-row { min-width: 0; }
+  /* A calendar/time popup can otherwise overflow narrow WebViews. Preserve
+     the complete picker by allowing its panel(s) to scroll locally. */
+  .admin-console .ant-picker-dropdown { max-width: calc(100vw - 16px); }
+  .admin-console .ant-picker-dropdown .ant-picker-panel-container { max-width: calc(100vw - 16px); overflow: auto; }
+  .admin-console .ant-select-dropdown { max-width: calc(100vw - 16px); }
+  .admin-console .ant-dropdown-menu { max-width: calc(100vw - 16px); }
+  .admin-console .ant-popover { max-width: calc(100vw - 16px); }
+  .admin-producer-dashboard { padding: 16px !important; min-height: 100dvh !important; }
+}
+@media (max-width: 599px) {
+  .admin-console .ant-card-head-wrapper > .ant-card-extra { flex: 0 1 auto; }
+  .admin-console .ant-card-extra .ant-space-item,
+  .admin-console .ant-form-item-control-input-content .ant-space-item { max-width: 100%; }
+  .admin-console .ant-form :not(.ant-table) > .ant-row > .ant-col { min-width: 0; }
+  .admin-console .ant-modal-body .ant-form .ant-row:not(.ant-form-item-row) > .ant-col,
+  .admin-console .ant-drawer-body .ant-form .ant-row:not(.ant-form-item-row) > .ant-col { flex: 0 0 100% !important; max-width: 100% !important; }
+  .admin-console .ant-form-horizontal .ant-form-item-row { flex-direction: column; align-items: stretch; }
+  .admin-console .ant-form-horizontal .ant-form-item-label,
+  .admin-console .ant-form-horizontal .ant-form-item-control { flex: 0 0 auto; max-width: 100%; text-align: start; }
+  .admin-console .ant-tabs-extra-content { max-width: 45%; }
+  .admin-console .ant-tabs-extra-content .ant-btn { max-width: 100%; white-space: normal; height: auto; }
+  .admin-console .ant-statistic-content { font-size: clamp(18px, 5vw, 24px); }
+  .admin-console .ant-picker-dropdown .ant-picker-panels { flex-direction: column; }
+  .admin-console .ant-picker-dropdown .ant-picker-panel-container { max-height: min(75dvh, 520px); }
+  .admin-console .ant-modal-wrap { padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
+  .admin-console .ant-drawer-content-wrapper { max-width: 100% !important; }
+  .admin-console .ant-drawer-footer { padding-bottom: max(12px, env(safe-area-inset-bottom, 0px)); }
+  .admin-console .ant-modal-body .ant-btn:not(.ant-btn-icon-only),
+  .admin-console .ant-drawer-body .ant-btn:not(.ant-btn-icon-only) { max-width: 100%; white-space: normal; height: auto; min-height: 32px; }
+  .admin-console .ant-table .ant-btn:not(.ant-btn-icon-only) { white-space: nowrap; }
+  .admin-producer-dashboard { padding: 12px !important; }
+}
+
+/* Long period/status selectors retain every option on compact screens. */
+@media (max-width: 1023px) {
+  .admin-console .ant-segmented {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .admin-console .ant-segmented-group { width: max-content; min-width: 100%; }
+  .admin-console .ant-segmented-item { flex-shrink: 0; }
+}
+
+@media (max-width: 599px) {
+  /* Long editor and settings section captions must wrap instead of pushing
+     the document past a narrow WebView's right edge. */
+  .admin-console .ant-divider-horizontal.ant-divider-with-text { white-space: normal; }
+  .admin-console .ant-divider-inner-text {
+    min-width: 0;
+    max-width: 100%;
+    padding-inline: 8px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}

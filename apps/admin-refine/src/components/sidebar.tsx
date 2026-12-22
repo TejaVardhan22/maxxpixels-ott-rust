@@ -45,7 +45,7 @@ const getUser = () => {
   }
 };
 
-export const Sidebar: React.FC = () => {
+export const Sidebar: React.FC<{ onNavigate?: () => void }> = ({ onNavigate }) => {
   const location = useLocation();
   const navigate = useNavigate();
   const user = getUser();
@@ -74,6 +74,7 @@ export const Sidebar: React.FC = () => {
 
   const handleLogout = () => {
     void clearPortalSession();
+    onNavigate?.();
     navigate("/login");
   };
 
@@ -134,14 +135,17 @@ export const Sidebar: React.FC = () => {
   ];
 
   return (
-    <div style={{ height: "100%", display: "flex", flexDirection: "column", background: "#0e1017", borderRight: "1px solid #1e2230" }}>
-      <div style={{ flex: 1, overflowY: "auto", paddingTop: 6 }}>
+    <div className="admin-sidebar" style={{ height: "100%", display: "flex", flexDirection: "column", background: "#0e1017", borderRight: "1px solid #1e2230" }}>
+      <div className="admin-sidebar-scroll" style={{ flex: 1, overflowY: "auto", paddingTop: 6 }}>
         <Menu
           mode="inline"
           theme="dark"
           selectedKeys={[currentKey, location.pathname]}
           onClick={({ key }) => {
-            if (key.startsWith("/")) navigate(key);
+            if (key.startsWith("/")) {
+              navigate(key);
+              onNavigate?.();
+            }
           }}
           items={menuItems}
           style={{ background: "transparent", borderInlineEnd: 0 }}

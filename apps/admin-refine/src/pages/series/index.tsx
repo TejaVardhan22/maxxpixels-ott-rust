@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import {
   Table,
@@ -61,6 +61,14 @@ function secondsToHMS(secs?: number | null): string {
   return [h, m, s].map((n) => String(n).padStart(2, "0")).join(":");
 }
 
+function metadataNames(raw: any): string[] {
+  const values = Array.isArray(raw) ? raw : raw == null ? [] : [raw];
+  return [...new Set(values.map(v => typeof v === "object" && v ? (v.name || v.title || v.id || "") : String(v ?? "")).filter(Boolean))];
+}
+function metadataOptions(available: string[], selected: string[]) {
+  return [...new Set([...available, ...selected])].map(value => ({ value, label: value }));
+}
+
 export const SeriesPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -86,10 +94,15 @@ export const SeriesPage: React.FC = () => {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState<any>(null);
   const [saving, setSaving] = useState(false);
+  const [editLoading, setEditLoading] = useState(false);
+  const editRequest = useRef(0);
   const [form] = Form.useForm();
   const watchedStatus = Form.useWatch("status", form) || "PUBLISHED";
   const watchedPoster = Form.useWatch("posterUrl", form) || "";
   const watchedBanner = Form.useWatch("bannerUrl", form) || "";
+  const watchedCategories = metadataNames(Form.useWatch("categories", form));
+  const watchedGenres = metadataNames(Form.useWatch("genres", form));
+  const watchedProducer = metadataNames(Form.useWatch("producer", form));
 
   // View Series Drawer
   const [viewOpen, setViewOpen] = useState(false);
@@ -127,7 +140,7 @@ export const SeriesPage: React.FC = () => {
       setCategories(extractArray(catRes).map((c: any) => c.name || c).filter(Boolean));
       setGenres(extractArray(genRes).map((g: any) => g.name || g).filter(Boolean));
       setLanguages(extractArray(langRes).map((l: any) => l.name || l).filter(Boolean));
-      setProducers(extractArray(prodRes).map((p: any) => p.studioName || p.companyName || p.name).filter(Boolean));
+      setProducers(extractArray(prodRes).map((p: any) => p.studioName || p.companyName || p.producerName || p.contactPerson || p.name).filter(Boolean));
     } catch {}
   };
 
@@ -149,6 +162,8 @@ export const SeriesPage: React.FC = () => {
   }, []);
 
   const openCreateSeries = () => {
+    editRequest.current++;
+    setEditLoading(false);
     setEditing(null);
     form.resetFields();
     form.setFieldsValue({
@@ -156,47 +171,57 @@ export const SeriesPage: React.FC = () => {
       monetization: "SVOD",
       ageRating: "UA_13+",
       isPremium: true,
+      rentPrice: 0,
       validityHours: 48,
     });
     setDrawerOpen(true);
   };
 
   const openEditSeries = async (rec: any) => {
+    const request = ++editRequest.current;
+    setEditLoading(true);
     setEditing(rec);
     form.resetFields();
     setDrawerOpen(true);
-    try {
-      const detail = await apiGet<any>(`/admin/series/${rec.id}`);
-      const d = detail || rec;
+    const applyDetail = (d: any) => {
+      const banner = (item: any) => item?.landscapeImageUrl || item?.bannerImageUrl || item?.backdropUrl || item?.bannerUrl || item?.landscapeUrl || item?.landscape_image_url || item?.banner_image_url || item?.backdrop_url;
       form.setFieldsValue({
         title: d.title,
         description: d.description || "",
         language: d.originalLanguage || d.language || d.originalLanguageCode || "",
-        categories: Array.isArray(d.categories) ? d.categories : [],
-        genres: Array.isArray(d.genres) ? d.genres : [],
-        producer: d.producer || d.productionHouse || "",
+        categories: metadataNames(d.categories ?? d.category),
+        genres: metadataNames(d.genres ?? d.genre),
+        producer: d.producer || d.productionHouse || d.productionName || d.producerName || d.production_name || "",
         ageRating: d.ageRating || "UA_13+",
         releaseDate: d.releaseDate ? String(d.releaseDate).slice(0, 10) : d.releaseYear ? `${d.releaseYear}-01-01` : "",
         monetization: d.monetization || d.accessType || "SVOD",
-        rentPrice: d.rentPrice ?? 0,
+        rentPrice: Number(d.rentPrice ?? d.rent_price ?? 0),
         validityHours: Number(d.validityHours ?? d.validity_hours) || undefined,
         scheduledPublishAt: d.scheduledPublishAt,
         expiresAt: d.expiresAt,
         status: d.status || "PUBLISHED",
         isPremium: d.monetization !== "AVOD" && d.monetization !== "FREE",
         posterUrl: d.posterUrl || "",
-        bannerUrl: d.bannerUrl || d.landscapeImageUrl || d.landscapeUrl || d.backdropUrl || "",
+        bannerUrl: banner(d) || banner(rec) || "",
         trailerUrl: d.trailerUrl || "",
       });
+    };
+    applyDetail(rec);
+    try {
+      const detail = await apiGet<any>(`/admin/series/${rec.id}`);
+      if (request === editRequest.current && detail) applyDetail(detail);
     } catch {
-      form.setFieldsValue(rec);
+      if (request === editRequest.current) message.warning("Could not refresh series details. Reopen the editor before saving.");
+      return;
     }
+    if (request === editRequest.current) setEditLoading(false);
   };
 
   const handleSaveSeries = async (values: any) => {
+    if (editLoading) return;
     if (seriesUploading) { message.warning("Wait for the media upload to finish."); return; }
-    if (values.monetization === "TVOD" && (!Number.isFinite(values.rentPrice) || values.rentPrice < 1 || !Number.isSafeInteger(values.validityHours) || values.validityHours <= 0)) {
-      message.error("Enter both the full-series rental price and rental duration in hours.");
+    if (values.monetization === "TVOD" && (!Number.isFinite(values.rentPrice) || values.rentPrice < 0 || (values.rentPrice > 0 && (values.rentPrice < 1 || !Number.isSafeInteger(values.validityHours) || values.validityHours <= 0)))) {
+      message.error("Enter ₹0 for episode-only rentals, or a price of at least ₹1 and a valid duration.");
       return;
     }
     if (values.status === "SCHEDULED" && !values.scheduledPublishAt) {
@@ -217,6 +242,9 @@ export const SeriesPage: React.FC = () => {
         backdropUrl: values.bannerUrl,
         bannerUrl: values.bannerUrl,
         landscapeUrl: values.bannerUrl,
+        bannerImageUrl: values.bannerUrl,
+        landscapeImageUrl: values.bannerUrl,
+        ...(values.monetization === "TVOD" && values.rentPrice === 0 ? { validityHours: 0 } : {}),
         accessType: values.monetization,
         isPremium: values.monetization !== "AVOD" && values.monetization !== "FREE",
       };
@@ -484,7 +512,7 @@ export const SeriesPage: React.FC = () => {
             dataIndex: "monetization",
             width: 110,
             render: (v, r) => (
-              <Space direction="vertical" size={2}><Tag color={v === "TVOD" ? "gold" : v === "SVOD" ? "purple" : "green"}>{v || r.accessType || "SVOD"}</Tag>{(v || r.accessType) === "TVOD" && <Text>Series: ₹{Number(r.rentPrice || 0)}</Text>}</Space>
+              <Space direction="vertical" size={2}><Tag color={v === "TVOD" ? "gold" : v === "SVOD" ? "purple" : "green"}>{v || r.accessType || "SVOD"}</Tag>{(v || r.accessType) === "TVOD" && <Text>{Number(r.rentPrice || 0) === 0 ? "Episode-only rental" : `Series: ₹${r.rentPrice}`}</Text>}</Space>
             ),
           },
           {
@@ -545,13 +573,13 @@ export const SeriesPage: React.FC = () => {
         extra={
           <Space>
             <Button onClick={() => setDrawerOpen(false)}>Cancel</Button>
-            <Button type="primary" loading={saving} disabled={seriesUploading} onClick={() => form.submit()}>
+            <Button type="primary" loading={saving} disabled={seriesUploading || editLoading} onClick={() => form.submit()}>
               {editing ? "Save Changes" : "Create & Add Episodes"}
             </Button>
           </Space>
         }
       >
-        <Form form={form} layout="vertical" onFinish={handleSaveSeries}>
+        <Form form={form} layout="vertical" onFinish={handleSaveSeries} disabled={editLoading}>
           <Form.Item name="title" label="Series Title" rules={[{ required: true, message: "Title is required" }]}>
             <Input size="large" placeholder="e.g. Mirzapur / Panchayat" />
           </Form.Item>
@@ -574,17 +602,17 @@ export const SeriesPage: React.FC = () => {
             </Col>
             <Col xs={24} md={12}>
               <Form.Item name="categories" label="Categories" rules={[{ required: true, message: "Select at least one category" }]}>
-                <Select mode="tags" options={categories.map((c) => ({ value: c, label: c }))} placeholder="Select categories" />
+                <Select mode="multiple" options={metadataOptions(categories, watchedCategories)} placeholder="Select categories" />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
               <Form.Item name="genres" label="Genres" rules={[{ required: true, message: "Select at least one genre" }]}>
-                <Select mode="tags" options={genres.map((g) => ({ value: g, label: g }))} placeholder="Select genres" />
+                <Select mode="multiple" options={metadataOptions(genres, watchedGenres)} placeholder="Select genres" />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
               <Form.Item name="producer" label="Producer / Production House" rules={[{ required: true, message: "Producer is required" }]}>
-                <Select allowClear showSearch options={producers.map((p) => ({ value: p, label: p }))} placeholder="Select producer" />
+                <Select allowClear showSearch options={metadataOptions(producers, watchedProducer)} placeholder="Select producer" />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
@@ -611,20 +639,20 @@ export const SeriesPage: React.FC = () => {
               </Form.Item>
             </Col>
           </Row>
-          <Form.Item noStyle shouldUpdate={(prev, next) => prev.monetization !== next.monetization}>
+          <Form.Item noStyle shouldUpdate={(prev, next) => prev.monetization !== next.monetization || prev.rentPrice !== next.rentPrice}>
             {({ getFieldValue }) => getFieldValue("monetization") === "TVOD" ? (
               <Card size="small" title="TVOD rental settings" style={{ marginBottom: 16 }}>
                 <Row gutter={16}>
                   <Col xs={24} sm={12}>
-                    <Form.Item name="rentPrice" label="Complete series price (₹)" rules={[{ required: true, type: "number", min: 1, message: "Enter at least ₹1" }]} extra="Unlocks every episode for the rental duration.">
-                      <InputNumber min={1} precision={2} style={{ width: "100%" }} />
+                    <Form.Item name="rentPrice" label="Complete series price (₹)" rules={[{ required: true, type: "number", min: 0 }, { validator: (_, value) => value === 0 || value >= 1 ? Promise.resolve() : Promise.reject(new Error("Enter ₹0 or at least ₹1")) }]} extra="₹0 disables complete-series rentals; set prices on individual episodes.">
+                      <InputNumber min={0} precision={2} style={{ width: "100%" }} />
                     </Form.Item>
                   </Col>
-                  <Col xs={24} sm={12}>
+                  {Number(getFieldValue("rentPrice")) > 0 && <Col xs={24} sm={12}>
                     <Form.Item name="validityHours" label="Rental duration (hours)" rules={[{ required: true, type: "integer", min: 1, message: "Enter the number of hours." }]} extra="24 = 1 day; 48 = 2 days; 168 = 7 days.">
                       <InputNumber min={1} precision={0} style={{ width: "100%" }} placeholder="e.g. 48" />
                     </Form.Item>
-                  </Col>
+                  </Col>}
                 </Row>
               </Card>
             ) : null}
@@ -913,7 +941,7 @@ export const SeriesPage: React.FC = () => {
           {(activeSeries?.monetization || activeSeries?.accessType) === "TVOD" && (
             <Row gutter={12}>
               <Col xs={24} sm={12}>
-                <Form.Item name="rentPrice" label="Individual episode price (₹)" extra="0 = complete series rental only." rules={[{ type: "number", min: 0 }, { validator: (_, value) => value == null || value === 0 || value >= 1 ? Promise.resolve() : Promise.reject(new Error("Minimum episode price is ₹1")) }]}>
+                <Form.Item name="rentPrice" label="Individual episode price (₹)" extra="0 = not sold individually. Requires an existing or available complete-series rental." rules={[{ type: "number", min: 0 }, { validator: (_, value) => value == null || value === 0 || value >= 1 ? Promise.resolve() : Promise.reject(new Error("Minimum episode price is ₹1")) }]}>
                   <InputNumber min={0} precision={2} style={{ width: "100%" }} />
                 </Form.Item>
               </Col>
@@ -955,9 +983,9 @@ export const SeriesPage: React.FC = () => {
           <div>
             <Space align="start" size={14} style={{ marginBottom: 16 }}>
               {viewItem.posterUrl && <Image src={viewItem.posterUrl} width={100} height={140} style={{ objectFit: "cover", borderRadius: 6 }} />}
-              {(viewItem.bannerUrl || viewItem.landscapeImageUrl || viewItem.landscapeUrl || viewItem.backdropUrl) && (
+              {(viewItem.landscapeImageUrl || viewItem.bannerImageUrl || viewItem.backdropUrl || viewItem.bannerUrl || viewItem.landscapeUrl) && (
                 <Image
-                  src={viewItem.bannerUrl || viewItem.landscapeImageUrl || viewItem.landscapeUrl || viewItem.backdropUrl}
+                  src={viewItem.landscapeImageUrl || viewItem.bannerImageUrl || viewItem.backdropUrl || viewItem.bannerUrl || viewItem.landscapeUrl}
                   width={240}
                   height={140}
                   style={{ objectFit: "cover", borderRadius: 6 }}
@@ -969,10 +997,12 @@ export const SeriesPage: React.FC = () => {
               <Descriptions.Item label="Status"><Tag color="blue">{viewItem.status || "DRAFT"}</Tag></Descriptions.Item>
               <Descriptions.Item label="Language">{viewItem.originalLanguage || viewItem.language || "-"}</Descriptions.Item>
               <Descriptions.Item label="Access"><Tag color="purple">{viewItem.monetization || "SVOD"}</Tag></Descriptions.Item>
-              {(viewItem.monetization || viewItem.accessType) === "TVOD" && <Descriptions.Item label="Complete series rental">₹{viewItem.rentPrice || 0} / {viewItem.validityHours || "?"}h</Descriptions.Item>}
+              {(viewItem.monetization || viewItem.accessType) === "TVOD" && <Descriptions.Item label="Complete series rental">{Number(viewItem.rentPrice || 0) === 0 ? "Episode-only rental" : `₹${viewItem.rentPrice} / ${viewItem.validityHours || "?"}h`}</Descriptions.Item>}
               <Descriptions.Item label="Age Rating">{viewItem.ageRating || "-"}</Descriptions.Item>
               <Descriptions.Item label="Release Date">{viewItem.releaseDate ? String(viewItem.releaseDate).slice(0, 10) : "-"}</Descriptions.Item>
-              <Descriptions.Item label="Producer" span={{ xs: 1, sm: 2 }}>{viewItem.producer || viewItem.productionHouse || "-"}</Descriptions.Item>
+              <Descriptions.Item label="Producer" span={{ xs: 1, sm: 2 }}>{viewItem.producer || viewItem.productionHouse || viewItem.productionName || "-"}</Descriptions.Item>
+              <Descriptions.Item label="Categories">{metadataNames(viewItem.categories).join(", ") || "-"}</Descriptions.Item>
+              <Descriptions.Item label="Genres">{metadataNames(viewItem.genres).join(", ") || "-"}</Descriptions.Item>
             </Descriptions>
             {viewItem.description && (
               <>

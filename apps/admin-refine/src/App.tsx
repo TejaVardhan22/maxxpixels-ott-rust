@@ -3,16 +3,17 @@ import { Refine } from "@refinedev/core";
 import { RefineKbar, RefineKbarProvider } from "@refinedev/kbar";
 import "@refinedev/antd/dist/reset.css";
 
-import { App as AntdApp, Button, Layout, Dropdown, Avatar, Result, Spin, Typography } from "antd";
-import { BrowserRouter, Route, Routes, Outlet, Navigate, useNavigate } from "react-router";
+import { App as AntdApp, Button, Layout, Dropdown, Avatar, Drawer, Result, Spin, Typography } from "antd";
+import { BrowserRouter, Route, Routes, Outlet, Navigate, useNavigate, useLocation } from "react-router";
 import routerProvider, { UnsavedChangesNotifier, DocumentTitleHandler } from "@refinedev/react-router";
-import { LogoutOutlined, SettingOutlined } from "@ant-design/icons";
+import { LogoutOutlined, SettingOutlined, MenuOutlined } from "@ant-design/icons";
 
 import { ColorModeContextProvider } from "./contexts/color-mode";
 import { dataProvider } from "./providers/data";
 import { authProvider, hasAdminSession } from "./providers/auth";
 import { getPublicSettings, hasPortalSession, clearPortalSession, USER_KEY } from "./providers/api";
 import Sidebar from "./components/sidebar";
+import "./styles/admin-responsive.css";
 
 import LoginPage from "./pages/login";
 const DashboardPage = lazy(() => import("./pages/dashboard"));
@@ -168,8 +169,32 @@ function AdminLayoutGate() {
   return <MainLayout />;
 }
 
+const MOBILE_NAV_QUERY = "(max-width: 1023px)";
+
 const MainLayout: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const [compact, setCompact] = useState(() => window.matchMedia(MOBILE_NAV_QUERY).matches);
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    const media = window.matchMedia(MOBILE_NAV_QUERY);
+    const update = () => {
+      setCompact(media.matches);
+      if (!media.matches) setMenuOpen(false);
+    };
+    update();
+    media.addEventListener("change", update);
+    document.body.classList.add("admin-console");
+    return () => {
+      media.removeEventListener("change", update);
+      document.body.classList.remove("admin-console");
+    };
+  }, []);
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [location.pathname, location.search]);
   const token = hasPortalSession();
   const user = getUser();
   const [brandLogo, setBrandLogo] = useState<string>("");
@@ -210,20 +235,8 @@ const MainLayout: React.FC = () => {
     if (key === "settings") navigate("/admin/settings");
   };
 
-  return (
-    <Layout style={{ minHeight: "100vh", background: "#0a0b0e" }}>
-      <Sider
-        width={260}
-        style={{
-          background: "#0e1017",
-          borderRight: "1px solid #1e2230",
-          position: "sticky",
-          top: 0,
-          height: "100vh",
-          overflow: "hidden",
-        }}
-      >
-        <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+  const navigation = (
+    <div className="admin-navigation">
           <div
             style={{
               padding: "16px 20px",
@@ -233,7 +246,7 @@ const MainLayout: React.FC = () => {
               borderBottom: "1px solid #1e2230",
               cursor: "pointer",
             }}
-            onClick={() => navigate("/admin/dashboard")}
+            onClick={() => { setMenuOpen(false); navigate("/admin/dashboard"); }}
           >
             {brandLogo && !logoFailed ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -271,24 +284,55 @@ const MainLayout: React.FC = () => {
               </>
             )}
           </div>
-          <div style={{ flex: 1, minHeight: 0 }}>
-            <Sidebar />
-          </div>
-        </div>
-      </Sider>
-      <Layout style={{ background: "#0a0b0e" }}>
-        <Header
-          style={{
-            display: "flex",
-            justifyContent: "flex-end",
-            alignItems: "center",
-            height: 56,
-            padding: "0 24px",
-            background: "#12151c",
-            borderBottom: "1px solid #1e2230",
-          }}
+      <div className="admin-navigation-menu">
+        <Sidebar onNavigate={() => setMenuOpen(false)} />
+      </div>
+    </div>
+  );
+
+  return (
+    <Layout className="admin-shell">
+      {compact ? (
+        <Drawer
+          title="Admin navigation"
+          placement="left"
+          open={menuOpen}
+          onClose={() => setMenuOpen(false)}
+          width={300}
+          rootClassName="admin-mobile-nav"
+          styles={{ body: { padding: 0, minHeight: 0 }, header: { background: "#0e1017" } }}
         >
+          {navigation}
+        </Drawer>
+      ) : (
+        <Sider width={260} className="admin-desktop-sider">
+          {navigation}
+        </Sider>
+      )}
+      <Layout className="admin-main-layout">
+        <Header className="admin-header">
+          {compact && (
+            <div className="admin-mobile-header">
+              <Button
+                type="text"
+                icon={<MenuOutlined />}
+                aria-label="Open navigation"
+                aria-expanded={menuOpen}
+                onClick={() => setMenuOpen(true)}
+                className="admin-menu-trigger"
+              />
+              <div className="admin-mobile-brand">
+                {brandLogo && !logoFailed ? (
+                  <img src={brandLogo} alt={brandName} onError={() => setLogoFailed(true)} />
+                ) : (
+                  <span>{brandName}</span>
+                )}
+                <span className="admin-mobile-label">Admin</span>
+              </div>
+            </div>
+          )}
           <Dropdown
+            trigger={["click"]}
             menu={{
               items: [
                 { label: "System Settings", key: "settings", icon: <SettingOutlined /> },
@@ -298,12 +342,14 @@ const MainLayout: React.FC = () => {
               onClick: menuClickHandler,
             }}
           >
-            <Avatar style={{ width: 32, height: 32, backgroundColor: "#e50914", cursor: "pointer" }}>
-              {(user?.fullName || user?.name || user?.email || "A").charAt(0).toUpperCase()}
-            </Avatar>
+            <Button type="text" className="admin-account-trigger" aria-label="Account menu">
+              <Avatar style={{ width: 32, height: 32, backgroundColor: "#e50914" }}>
+                {(user?.fullName || user?.name || user?.email || "A").charAt(0).toUpperCase()}
+              </Avatar>
+            </Button>
           </Dropdown>
         </Header>
-        <Content style={{ padding: 24, overflow: "auto" }}>
+        <Content className="admin-content">
           <Suspense fallback={<div style={{ display: "grid", placeItems: "center", minHeight: 180 }}><Spin /></div>}><Outlet /></Suspense>
         </Content>
       </Layout>

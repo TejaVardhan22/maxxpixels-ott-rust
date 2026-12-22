@@ -113,7 +113,6 @@ fun HomeScreen(
     var banners by remember { mutableStateOf<List<CatalogItem>>(emptyList()) }
     var sections by remember { mutableStateOf<List<HomeSection>>(emptyList()) }
     var types by remember { mutableStateOf<List<ContentTypeItem>>(emptyList()) }
-    var continueWatching by remember { mutableStateOf<List<CatalogItem>>(emptyList()) }
 
     fun load(typeId: Int = selectedTypeId, lang: String = selectedLanguage) {
         loading = banners.isEmpty() && sections.isEmpty()
@@ -125,7 +124,6 @@ fun HomeScreen(
                     banners = res.data.banners
                     sections = res.data.sections
                     types = res.data.contentTypes
-                    continueWatching = res.data.continueWatching
                 }
                 is ApiResult.Error -> {
                     if (sections.isEmpty()) errorMsg = res.message
@@ -414,27 +412,7 @@ fun HomeScreen(
                 }
             }
 
-            // 4. Continue Watching Rail
-            if (continueWatching.isNotEmpty()) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HomeSectionRowHeader(title = "Continue Watching", actionLabel = null, onAction = {})
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 18.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            items(continueWatching, key = { "cw_${it.id}" }) { cwItem ->
-                                ContinueWatchingCard(
-                                    item = cwItem,
-                                    onPlay = { onPlayItem(cwItem.id, cwItem.title) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 5. Dynamic Catalog Rails ("MaxxPixels Picks", Movies, Web Series, etc.)
+            // Render active CMS rows in the supplied order.
             if (loading && sections.isEmpty()) {
                 items(2) {
                     Column(
@@ -457,7 +435,7 @@ fun HomeScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         HomeSectionRowHeader(
                             title = section.title,
-                            actionLabel = "See All",
+                            actionLabel = if (section.isResume) null else "See All",
                             onAction = { onOpenCategory(section.title, selectedTypeId, selectedLanguage) }
                         )
                         LazyRow(
@@ -465,7 +443,9 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(section.items, key = { "${section.id}_${it.id}" }) { item ->
-                                PortraitPosterCard(
+                                if (section.isResume) {
+                                    ContinueWatchingCard(item = item, onPlay = { onPlayItem(item.id, item.title) })
+                                } else PortraitPosterCard(
                                     item = item,
                                     onClick = { onOpenDetails(item.id) }
                                 )

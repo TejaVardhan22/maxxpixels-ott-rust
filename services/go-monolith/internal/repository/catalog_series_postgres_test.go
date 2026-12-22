@@ -26,7 +26,15 @@ func TestSeriesSeasonParentPostgres(t *testing.T) {
 	}
 	t.Cleanup(func() { tx.Rollback() })
 	for _, stmt := range []string{
-		`CREATE TEMP TABLE contents (id bigserial PRIMARY KEY, title text, slug text UNIQUE, content_type text, type text, content_type_id bigint, status text, created_at timestamptz, updated_at timestamptz) ON COMMIT DROP`,
+		`CREATE TEMP TABLE contents (id bigserial PRIMARY KEY, title text, slug text UNIQUE, content_type text, type text, content_type_id bigint, status text, created_at timestamptz, updated_at timestamptz, producer_id bigint, production_name text) ON COMMIT DROP`,
+		`CREATE TEMP TABLE categories (id bigint PRIMARY KEY, name text, slug text) ON COMMIT DROP`,
+		`CREATE TEMP TABLE genres (id bigint PRIMARY KEY, name text, slug text) ON COMMIT DROP`,
+		`CREATE TEMP TABLE content_categories (content_id bigint, category_id bigint, PRIMARY KEY(content_id, category_id)) ON COMMIT DROP`,
+		`CREATE TEMP TABLE content_genres (content_id bigint, genre_id bigint, PRIMARY KEY(content_id, genre_id)) ON COMMIT DROP`,
+		`CREATE TEMP TABLE producer_profiles (id bigint PRIMARY KEY, studio_name text, company_name text) ON COMMIT DROP`,
+		`INSERT INTO categories VALUES (1,'Kids','kids'), (2,'Family','family')`,
+		`INSERT INTO genres VALUES (1,'Comedy','comedy'), (2,'Drama','drama')`,
+		`INSERT INTO producer_profiles VALUES (3,'Test Studio','Test Company')`,
 		`CREATE TEMP TABLE content_types (id bigint PRIMARY KEY, slug text, name text, title text) ON COMMIT DROP`,
 		`INSERT INTO content_types VALUES (20, 'web-series', 'Web Series', 'Web Series')`,
 		`CREATE TEMP TABLE series (id bigint PRIMARY KEY, content_id bigint UNIQUE REFERENCES contents(id), total_seasons int, total_episodes int, is_ongoing bool) ON COMMIT DROP`,
@@ -43,7 +51,7 @@ func TestSeriesSeasonParentPostgres(t *testing.T) {
 	schema := NewSchemaHelper(tx)
 	// The production helper reads public schema metadata; inject known temporary table schemas.
 	schema.tableCols = map[string]map[string]bool{
-		"contents": {"id": true, "title": true, "slug": true, "content_type": true, "type": true, "content_type_id": true, "status": true, "created_at": true, "updated_at": true},
+		"contents": {"id": true, "title": true, "slug": true, "content_type": true, "type": true, "content_type_id": true, "status": true, "created_at": true, "updated_at": true, "producer_id": true, "production_name": true},
 		"series":   {"id": true, "content_id": true, "total_seasons": true, "total_episodes": true, "is_ongoing": true},
 		"seasons":  {"id": true, "series_id": true, "season_number": true, "title": true, "release_date": true, "created_at": true, "updated_at": true},
 		"episodes": {"id": true, "season_id": true, "episode_number": true, "title": true, "release_date": true, "created_at": true, "updated_at": true},
@@ -90,7 +98,7 @@ func TestSeriesSeasonParentPostgres(t *testing.T) {
 	if err != nil || ToInt64(ep["id"]) == 0 {
 		t.Fatalf("episode insert: %v %v", ep, err)
 	}
-	created, err := repo.CreateSeries(ctx, map[string]interface{}{"title": "New series"})
+	created, err := repo.CreateSeries(ctx, map[string]interface{}{"title": "New series", "categories": []string{"Kids"}, "genres": []string{"Comedy"}, "producer": "Test Studio"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,4 +109,30 @@ func TestSeriesSeasonParentPostgres(t *testing.T) {
 	if err := tx.Table("series").Where("id = ? AND content_id = ?", id, id).Count(&count).Error; err != nil || count != 1 {
 		t.Fatalf("new series parent: %d %v", count, err)
 	}
+	verify := func(expectedCategory string) {
+		t.Helper()
+		row, err := repo.GetSeries(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cats, _ := row["categories"].([]string)
+		gens, _ := row["genres"].([]string)
+		if len(cats) != 1 || cats[0] != expectedCategory || len(gens) != 1 || gens[0] != "Comedy" || row["producer"] != "Test Studio" || ToInt64(row["producerId"]) != 3 {
+			t.Fatalf("missing series metadata: %v", row)
+		}
+	}
+	verify("Kids")
+	if err := repo.UpdateSeries(ctx, id, map[string]interface{}{"title": "Updated title"}); err != nil {
+		t.Fatal(err)
+	}
+	verify("Kids")
+	if err := repo.UpdateSeries(ctx, id, map[string]interface{}{"categories": []string{"Family"}}); err != nil {
+		t.Fatal(err)
+	}
+	verify("Family")
+	if err := repo.UpdateSeries(ctx, id, map[string]interface{}{"categories": []string{"Unknown"}}); !errors.Is(err, ErrSeriesMetadataInvalid) {
+		t.Fatalf("unknown taxonomy: %v", err)
+	}
+	verify("Family")
+
 }

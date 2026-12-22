@@ -83,43 +83,34 @@ export class CatalogService {
     const errors: string[] = [];
     // A failed CMS request is not an empty catalog and must not fabricate a rail.
     const sectionRows = await this.readHomeRows('cms/sections', lang);
-    const isContinueWatchingSection = (s: any) => {
-      const title = String(s.title || s.name || '').toLowerCase();
-      const type = String(s.sectionType || s.section_type || s.type || '').toUpperCase();
-      return (
-        title.includes('continue watching') ||
-        title.includes('continue listening') ||
-        type === 'CONTINUE_WATCHING' ||
-        s.id === 999
-      );
-    };
-
     const sections: HomeSection[] = sectionRows
-      .filter((s: any) => s && s.isActive !== false && s.is_active !== false)
-      .map((section: any, index: number) => {
-        const resume = isContinueWatchingSection(section);
-        const rawItems = resume ? [] : Array.isArray(section.items)
+      .filter((s: any) => s && Number.isSafeInteger(Number(s.id)) && Number(s.id) > 0 &&
+        s.active !== false && s.isActive !== false && s.is_active !== false)
+      .map((section: any) => {
+        const sectionType = String(section.sectionType ?? section.section_type ?? section.type ?? '').trim().toUpperCase();
+        const dynamic = sectionType === 'CONTINUE_WATCHING' || sectionType === 'LIVE_TV';
+        const rawItems = dynamic ? [] : Array.isArray(section.items)
           ? section.items
           : Array.isArray(section.data)
           ? section.data
           : [];
         const layout = String(section.layout ?? section.screenLayout ?? section.screen_layout ?? '').trim().toUpperCase();
         return {
-          id: Number(section.id || index + 1),
+          id: Number(section.id),
           slug: String(section.slug ?? ''),
           portalScope: String(section.portalScope ?? section.portal_scope ?? '').toUpperCase(),
           videoType: Number(section.videoType || 1),
           title: String(section.title || section.name || '').trim(),
           landscape: ['HORIZONTAL', 'LANDSCAPE', 'BANNER'].includes(layout),
           square: layout === 'SQUARE',
-          sectionType: resume ? 'CONTINUE_WATCHING' : String(section.sectionType ?? section.section_type ?? section.type ?? '').trim().toUpperCase(),
+          sectionType,
           targetAudience: String(section.targetAudience ?? section.target_audience ?? '').trim().toUpperCase(),
           data: rawItems
             .map((item: any) => this.mapContentToCatalogItem(item))
             .filter((item: CatalogItem) => Boolean(item.id && item.name)),
         };
       })
-      .filter((section) => section.title && (section.sectionType === 'CONTINUE_WATCHING' || section.data.length > 0));
+      .filter((section) => section.title && (section.sectionType === 'CONTINUE_WATCHING' || section.sectionType === 'LIVE_TV' || section.data.length > 0));
 
     // Latest content: prefer sections with "recent" or "new" in title,
     // fallback to first section with data, then try "latest" or "trending"

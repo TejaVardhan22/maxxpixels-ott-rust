@@ -195,3 +195,27 @@ func TestSeriesTypeNormalization(t *testing.T) {
 		t.Fatal("mapped series not classified")
 	}
 }
+
+func TestSeriesBannerAliases(t *testing.T) {
+	const banner = "https://cdn.example.com/banner.jpg"
+	row := NormalizeRow(map[string]interface{}{"content_type": "SERIES", "banner_image_url": banner, "landscape_image_url": ""})
+	for _, key := range []string{"bannerUrl", "landscapeImageUrl", "backdropUrl", "bannerImageUrl"} {
+		if row[key] != banner {
+			t.Fatalf("%s = %v", key, row[key])
+		}
+	}
+	body := NormalizeContentWriteBody(map[string]interface{}{"bannerImageUrl": banner})
+	NormalizeSeriesBanner(body)
+	for _, key := range []string{"banner_image_url", "landscape_image_url", "backdrop_url"} {
+		if body[key] != banner {
+			t.Fatalf("%s = %v", key, body[key])
+		}
+	}
+	body = NormalizeContentWriteBody(map[string]interface{}{"title": "Updated", "bannerUrl": "", "backdropUrl": nil})
+	NormalizeSeriesBanner(body)
+	for _, key := range []string{"banner_image_url", "landscape_image_url", "backdrop_url"} {
+		if _, ok := body[key]; ok {
+			t.Fatalf("blank update retained %s", key)
+		}
+	}
+}

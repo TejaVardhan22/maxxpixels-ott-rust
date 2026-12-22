@@ -4,6 +4,7 @@ import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
 import { Link } from "react-router";
 import dayjs from "dayjs";
 import { apiGet, apiGetBlob } from "../../providers/api";
+import { saveAdminReport } from "../../providers/adminMobile";
 
 type Purchase = {
   id: number;
@@ -66,14 +67,7 @@ export const TVODPurchasesPage: React.FC = () => {
     try {
       const params = new URLSearchParams({ search, title, productionHouse, producerName, from, to });
       const blob = await apiGetBlob(`/admin/payments/tvod/export?${params}`);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `tvod-purchases-${from}-to-${to}.xlsx`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      await saveAdminReport(blob, `tvod-purchases-${from}-to-${to}.xlsx`);
     } catch (err: unknown) {
       setExportError(err instanceof Error ? err.message : "Could not download TVOD purchases.");
     } finally {

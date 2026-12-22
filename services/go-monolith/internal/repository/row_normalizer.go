@@ -50,6 +50,12 @@ func NormalizeRow(row map[string]interface{}) map[string]interface{} {
 		if IsSeriesType(out["content_type"]) || IsSeriesType(out["type"]) || out["catalog_is_series"] == true {
 			out["contentType"], out["content_type"], out["type"] = "SERIES", "SERIES", "SERIES"
 			out["isSeries"], out["is_series"] = true, true
+			if banner := FirstNonEmpty(StrVal(out, "landscape_image_url"), StrVal(out, "banner_image_url"), StrVal(out, "backdrop_url")); banner != "" {
+				out["bannerUrl"] = banner
+				out["landscapeImageUrl"], out["landscape_image_url"] = banner, banner
+				out["bannerImageUrl"], out["banner_image_url"] = banner, banner
+				out["backdropUrl"], out["backdrop_url"] = banner, banner
+			}
 		}
 	}
 	delete(out, "catalog_is_series")
@@ -692,4 +698,18 @@ func MustJSON(v interface{}) string {
 		return "{}"
 	}
 	return string(b)
+}
+
+// NormalizeSeriesBanner keeps all supported storage aliases in sync. Blank or
+// omitted artwork on a partial edit must never erase a previously stored banner.
+func NormalizeSeriesBanner(body map[string]interface{}) {
+	cols := []string{"landscape_image_url", "banner_image_url", "backdrop_url"}
+	banner := FirstNonEmpty(StrVal(body, cols[0]), StrVal(body, cols[1]), StrVal(body, cols[2]))
+	for _, col := range cols {
+		if banner != "" {
+			body[col] = banner
+		} else {
+			delete(body, col)
+		}
+	}
 }

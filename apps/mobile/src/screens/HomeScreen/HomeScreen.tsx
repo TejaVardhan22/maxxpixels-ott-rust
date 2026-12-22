@@ -59,8 +59,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     activePillId,
     handlePillSelect,
     heroBanners,
-    filteredContinueWatching,
-    continueWatchingSection,
     loading,
     refreshing,
     error,
@@ -68,20 +66,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     onRefresh,
     toggleWatchlist,
   } = useHomeCatalog(initialTypeId, initialLang);
-  const resumeTitle = continueWatchingSection?.title || (selectedTypeId === MAIN_TYPE_IDS.PODCASTS ? 'Continue Listening' : 'Continue Watching');
-
+  const hasLiveRail = homeRails.some(rail => rail.live);
   const [liveChannels, setLiveChannels] = useState<LiveChannel[]>([]);
   const [liveRefresh, setLiveRefresh] = useState(0);
   useFocusEffect(useCallback(() => {
+    if (!hasLiveRail) return;
     let active = true;
     void listLiveChannels().then(channels => {
       if (active) setLiveChannels(channels);
     }).catch(() => {});
     return () => { active = false; };
-  }, [liveRefresh]));
+  }, [hasLiveRail, liveRefresh]));
   const portalLiveChannels = liveChannels
     .filter(channel => isKannadaLiveChannel(channel) === (portalMode === 'kannada'))
     .sort((a, b) => Number(b.isLive) - Number(a.isLive));
+
+  const visibleRails = homeRails.filter(rail => !rail.live || portalLiveChannels.length > 0);
 
   const featuredTitle = useMemo((): string => {
     const typeName = activeHomeType.label;
@@ -158,44 +158,35 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           autoPlayIntervalMs={isFocused ? 5000 : 0}
         />
 
-        {filteredContinueWatching.length > 0 && (
-          <ContentRail
-            title={resumeTitle}
-            items={filteredContinueWatching}
-            isLandscape={continueWatchingSection?.landscape}
-            showProgress
-            onItemPress={(item) => navigation.navigate('Details', { movie: item })}
-            onSeeAllPress={() => navigation.navigate('CategoryContent', { title: resumeTitle, initialItems: filteredContinueWatching })}
-          />
-        )}
-
         {/* Top AdMob Banner below Hero Carousel */}
         <AdMobBanner style={{ marginVertical: 8 }} />
 
-        <LiveChannelRail
-          title={portalMode === 'kannada' ? 'Kannada Live TV' : 'All Indian Languages Live TV'}
-          channels={portalLiveChannels}
-          onWatch={channelId => navigation.navigate('LiveTV', { section: portalMode, channelId })}
-          onSeeAll={() => navigation.navigate('LiveTV', { section: portalMode })}
-        />
-
         {/* 4. RAILS CONTENT SECTION */}
-        {loading && homeRails.length === 0 ? (
+        {loading && visibleRails.length === 0 ? (
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="large" color="#E50914" />
           </View>
-        ) : homeRails.length === 0 ? (
+        ) : visibleRails.length === 0 ? (
           <EmptyStateView
             title={error ? 'Unable to load the catalog' : `No ${featuredTitle} collections available`}
             subtitle={error ? 'Pull down to try again.' : 'Check back for new collections.'}
           />
         ) : (
           <>
-            {homeRails.map((rail) => (
+            {visibleRails.map((rail) => rail.live ? (
+              <LiveChannelRail
+                key={rail.key}
+                title={rail.title}
+                channels={portalLiveChannels}
+                onWatch={channelId => navigation.navigate('LiveTV', { section: portalMode, channelId })}
+                onSeeAll={() => navigation.navigate('LiveTV', { section: portalMode })}
+              />
+            ) : (
               <ContentRail
                 key={rail.key}
                 title={rail.title}
                 items={rail.items}
+                showProgress={rail.showProgress}
                 isLandscape={rail.landscape}
                 isSquare={rail.square}
                 variant={rail.ranked ? RailVariant.ranked : RailVariant.standard}

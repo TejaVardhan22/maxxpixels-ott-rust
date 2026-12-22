@@ -455,8 +455,11 @@ function ContentDetailInner({
     }
   };
 
+  const episodeOnly = isSeries && isTvodContent && Number(content?.rentPrice ?? content?.rent_price) === 0;
   const primaryAction = isTvodContent && !rented ? (
-    user?.id && (rentalQuery.isFetching || !rentalQuery.data || rentalQuery.isError) ? (
+    episodeOnly ? (
+      <button type="button" onClick={() => document.getElementById("series-episodes")?.scrollIntoView({ behavior: "smooth" })} className="inline-flex h-11 items-center rounded-md bg-orange-600 px-5 text-sm font-bold text-white">Choose an episode</button>
+    ) : user?.id && (rentalQuery.isFetching || !rentalQuery.data || rentalQuery.isError) ? (
       <button type="button" disabled={rentalQuery.isFetching} onClick={() => void rentalQuery.refetch()}
         className="inline-flex h-11 items-center rounded-md bg-white/15 px-5 text-sm font-bold text-white disabled:opacity-60">
         {rentalQuery.isFetching ? 'Checking rental…' : 'Retry rental check'}
@@ -1014,6 +1017,7 @@ function ContentDetailInner({
             showId={effectiveVid}
             isTvod={isTvodContent}
             seriesRented={rented}
+            episodeOnly={episodeOnly}
             session={user?.id ? { userId: user.id, deviceId: 'web' } : undefined}
             user={user}
             onPlayEpisode={startEpisodePlayback}

@@ -46,6 +46,7 @@ import {
   Legend,
 } from "recharts";
 import { apiGet } from "../../providers/api";
+import { saveAdminReport, printAdminReport, isAdminMobile } from "../../providers/adminMobile";
 
 const { Title, Text } = Typography;
 
@@ -158,7 +159,7 @@ export const AnalyticsPage: React.FC = () => {
   const concurrentStreams = realtime?.concurrentStreams ?? analytics?.concurrentStreams ?? activeStreams.length;
   const uniqueViews24h = realtime?.uniqueViews24h ?? analytics?.uniqueViews24h ?? 0;
 
-  const exportCsv = () => {
+  const exportCsv = async () => {
     const a = analytics || {};
     const rows: string[][] = [];
     const push = (sec: string, k: string, v: unknown) => rows.push([sec, k, String(v ?? "")]);
@@ -207,18 +208,15 @@ export const AnalyticsPage: React.FC = () => {
 
     const csv = rows.map((r) => r.map(escapeCsv).join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `maxxpixels-analytics-${timeframe}-${Date.now()}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    message.success("CSV analytics report downloaded");
+    try {
+      await saveAdminReport(blob, `maxxpixels-analytics-${timeframe}-${Date.now()}.csv`);
+      message.success("CSV analytics report downloaded");
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : "Could not save analytics report.");
+    }
   };
 
-  const exportPrintablePdf = () => {
+  const exportPrintablePdf = async () => {
     const a = analytics || {};
     const trendRows = chartPoints
       .map(
@@ -259,6 +257,8 @@ export const AnalyticsPage: React.FC = () => {
       <script>window.onload=()=>window.print();</script>
       </body></html>`;
 
+    try { if (isAdminMobile() && await printAdminReport(html)) return; }
+    catch (err) { message.error(err instanceof Error ? err.message : "Could not print report."); return; }
     const win = window.open("", "_blank");
     if (!win) {
       message.info("Popup blocked — please allow popups to open the printable PDF report.");

@@ -1,0 +1,23 @@
+# Git and IDE
+.git
+.gitignore
+.idea
+.vscode
+
+# Compiled Go binaries
+*.exe
+*.test
+bin/
+ad-api
+ad-worker
+ad-api.exe
+ad-worker.exe
+
+# Node dependencies and build folders
+**/node_modules/
+**/dist/
+.env
+.env.local
+.env.production
+.env.development
+*.log

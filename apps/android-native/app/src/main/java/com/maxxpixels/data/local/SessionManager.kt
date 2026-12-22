@@ -93,7 +93,7 @@ class SessionManager(context: Context) {
     fun saveCachedHome(banners: List<CatalogItem>, sections: List<HomeSection>) {
         prefs.edit()
             .putString(KEY_CACHE_BANNERS, json.encodeToString(banners))
-            .putString(KEY_CACHE_SECTIONS, json.encodeToString(sections))
+            .putString(KEY_CACHE_SECTIONS + "_cms", json.encodeToString(sections))
             .apply()
     }
 
@@ -103,7 +103,7 @@ class SessionManager(context: Context) {
     }
 
     fun loadCachedSections(): List<HomeSection> {
-        val raw = prefs.getString(KEY_CACHE_SECTIONS, null) ?: return emptyList()
+        val raw = prefs.getString(KEY_CACHE_SECTIONS + "_cms", null) ?: return emptyList()
         return runCatching { json.decodeFromString<List<HomeSection>>(raw) }.getOrDefault(emptyList())
     }
 

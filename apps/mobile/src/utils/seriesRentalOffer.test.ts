@@ -17,3 +17,10 @@ it('uses authoritative series rental terms and nested episodes from catalog deta
 it('does not invent a duration if the catalog terms are missing', () => {
   expect(getRentalOffer(parseCatalogItem({ ...detail, validityHours: null }))).toBeNull();
 });
+
+it('preserves explicit zero as episode-only while retaining paid episode terms', () => {
+  const item = parseCatalogItem({...detail, rentPrice: 0, validityHours: 0, seasons: [{id: 3, episodes: [{ id: 1, rentPrice: 10, validityHours: 48 }]}]});
+  expect(item.rentPrice).toBe(0);
+  expect(getRentalOffer(item)).toBeNull();
+  expect(item.seasons?.[0].episodes[0]).toMatchObject({ rentPrice: 10, validityHours: 48 });
+});

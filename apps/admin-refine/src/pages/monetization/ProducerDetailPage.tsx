@@ -216,7 +216,7 @@ export const ProducerDetailPage: React.FC = () => {
           style={{ marginBottom: 16 }}
         >
           {producer && (
-            <Descriptions size="small" column={2} bordered>
+            <Descriptions size="small" column={{ xs: 1, sm: 2 }} bordered>
               <Descriptions.Item label="ID">{producer.id}</Descriptions.Item>
               <Descriptions.Item label="Status">
                 <Tag color={producer.status === "APPROVED" || producer.status === "ACTIVE" ? "green" : "orange"}>
@@ -233,7 +233,7 @@ export const ProducerDetailPage: React.FC = () => {
               <Descriptions.Item label="Phone">
                 {producer.contactPhone || producer.phoneNumber || producer.phone || "—"}
               </Descriptions.Item>
-              <Descriptions.Item label="Portal Login URL" span={2}>
+              <Descriptions.Item label="Portal Login URL" span={{ xs: 1, sm: 2 }}>
                 <a href={PRODUCER_PORTAL_URL} target="_blank" rel="noreferrer">
                   {PRODUCER_PORTAL_URL}
                 </a>
@@ -252,7 +252,7 @@ export const ProducerDetailPage: React.FC = () => {
               <Descriptions.Item label="Bank Account">
                 {producer.hasBankAccount ? "On file" : "—"}
               </Descriptions.Item>
-              <Descriptions.Item label="Documents" span={2}>
+              <Descriptions.Item label="Documents" span={{ xs: 1, sm: 2 }}>
                 <Space wrap>
                   {[
                     ["Aadhaar Doc", producerDocumentUrl(producer.aadharDocUrl) || producerDocumentUrl(producer.aadhaarDocUrl)],

@@ -27,13 +27,14 @@ interface Props {
   showId: number;
   isTvod?: boolean;
   seriesRented?: boolean;
+  episodeOnly?: boolean;
   session?: SessionContext;
   user: LoginUserResult | null;
   onPlayEpisode: (ep: Episode) => void | Promise<void>;
 }
 
-function EpisodeRentalAction({ep, showId, user, seriesRented, onPlayEpisode}: {
-  ep: Episode; showId: number; user: LoginUserResult | null; seriesRented: boolean; onPlayEpisode: Props['onPlayEpisode'];
+function EpisodeRentalAction({ep, showId, user, seriesRented, episodeOnly, onPlayEpisode}: {
+  ep: Episode; showId: number; user: LoginUserResult | null; seriesRented: boolean; episodeOnly: boolean; onPlayEpisode: Props['onPlayEpisode'];
 }) {
   const episodeId = Number(ep.id);
   const offer = getRentalOffer(ep);
@@ -50,11 +51,11 @@ function EpisodeRentalAction({ep, showId, user, seriesRented, onPlayEpisode}: {
   if (user?.id && (rentalQuery.isFetching || !rentalQuery.data || rentalQuery.isError)) {
     return <button type="button" onClick={() => void rentalQuery.refetch()} disabled={rentalQuery.isFetching} className="text-xs text-white">{rentalQuery.isFetching ? 'Checking rental…' : 'Retry rental check'}</button>;
   }
-  if (!offer) return <span className="text-xs text-white/65">Rent complete series</span>;
+  if (!offer) return <span className="text-xs text-white/65">{episodeOnly ? "Episode rental unavailable" : "Rent complete series"}</span>;
   return <RentButton videoId={showId} episodeId={episodeId} rentalLabel="Rent episode" title={firstText(ep.name || ep.title)} offer={offer} />;
 }
 
-export default function EpisodeList({ seasons, showId, session, user, onPlayEpisode, isTvod = false, seriesRented = false }: Props) {
+export default function EpisodeList({ seasons, showId, session, user, onPlayEpisode, isTvod = false, seriesRented = false, episodeOnly = false }: Props) {
   const [active, setActive] = useState(0);
   const seasonId = seasons[active]?.id ?? 0;
   const episodesQ = useEpisodes(seasonId, session, showId);
@@ -146,7 +147,7 @@ export default function EpisodeList({ seasons, showId, session, user, onPlayEpis
             </div>
 
             <div className="flex flex-shrink-0 items-center">
-              {isTvod ? <EpisodeRentalAction ep={ep} showId={showId} user={user} seriesRented={seriesRented} onPlayEpisode={onPlayEpisode} /> : <PlayButtonGuard
+              {isTvod ? <EpisodeRentalAction ep={ep} showId={showId} user={user} seriesRented={seriesRented} episodeOnly={episodeOnly} onPlayEpisode={onPlayEpisode} /> : <PlayButtonGuard
                 user={user}
                 isPremium={ep.is_premium === 1}
                 contentTitle={firstText(ep.name || ep.title)}

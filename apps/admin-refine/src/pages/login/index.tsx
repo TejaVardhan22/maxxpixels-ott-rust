@@ -60,6 +60,7 @@ export const LoginPage: React.FC = () => {
 
   return (
     <div
+      className="admin-login"
       style={{
         display: "flex",
         justifyContent: "center",
@@ -69,6 +70,7 @@ export const LoginPage: React.FC = () => {
       }}
     >
       <Card
+        className="admin-login-card"
         style={{
           width: 400,
           backgroundColor: "#12151c",

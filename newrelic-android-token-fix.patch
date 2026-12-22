@@ -1,0 +1,23 @@
+diff --git a/apps/mobile/android/app/build.gradle b/apps/mobile/android/app/build.gradle
+index c57a4c3..a62ba20 100755
+--- a/apps/mobile/android/app/build.gradle
++++ b/apps/mobile/android/app/build.gradle
+@@ -16,8 +16,8 @@ if (nrLocalToken && nrEnvToken && nrLocalToken != nrEnvToken) {
+     throw new GradleException("Conflicting New Relic Android application tokens; use the same token for crashes and mapping uploads.")
+ }
+ def nrToken = nrEnvToken ?: nrLocalToken
+-if (nrToken && !(nrToken ==~ /[0-9a-fA-F]{42}/)) {
+-    throw new GradleException("Invalid New Relic Android application token; use the 42-character Mobile application token.")
++if (nrToken && !(nrToken ==~ /[0-9a-fA-F]{42}(-NRMA)?/)) {
++    throw new GradleException("Invalid New Relic Android application token; use the Android Mobile application token, including its -NRMA suffix if present.")
+ }
+ def nrNetworkEnabled = (System.getenv("NEWRELIC_ANDROID_NETWORK_ENABLED") ?: "false").equalsIgnoreCase("true")
+ 
+@@ -196,6 +196,7 @@ android {
+ dependencies {
+     // The version of react-native is set by the React Native Gradle Plugin
+     implementation("com.facebook.react:react-android")
++    implementation("com.newrelic.agent.android:android-agent:7.8.6")
+     implementation("com.newrelic.agent.android:agent-ndk:1.1.6")
+     implementation("androidx.activity:activity-ktx:1.9.3")
+ 

@@ -213,7 +213,8 @@ func (s *CommerceDomainService) ListTVODProducts(ctx context.Context) (map[strin
 	for _, n := range rows {
 		price := repository.ToFloat64Any(n["price"])
 		hours := repository.ToInt64(n["validityHours"])
-		if price <= 0 || hours <= 0 {
+		episodeOnly := n["price"] != nil && price == 0 && repository.IsSeriesType(n["contentType"])
+		if !episodeOnly && (price <= 0 || hours <= 0) {
 			continue
 		}
 		cid := repository.ToInt64(n["contentId"])

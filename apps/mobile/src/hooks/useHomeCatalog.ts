@@ -20,8 +20,6 @@ import {
   selectCatalogError,
   selectCatalogLoading,
   selectCatalogRefreshing,
-  selectContinueWatchingSection,
-  selectFilteredContinueWatching,
   selectHeroBanners,
   selectHomeContentTypes,
   selectHomeRails,
@@ -51,8 +49,6 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
   const selectedIndianLanguage = useAppSelector(selectSelectedIndianLanguage);
   const languages = useAppSelector(selectLanguages);
   const heroBanners = useAppSelector((state) => selectHeroBanners(state, isSubscriber));
-  const filteredContinueWatching = useAppSelector(selectFilteredContinueWatching);
-  const continueWatchingSection = useAppSelector(selectContinueWatchingSection);
   const availableMainTypes = useAppSelector(selectAvailableMainTypes);
   const indianLanguagePills = useAppSelector(selectIndianLanguagePills);
   const portalPills = useAppSelector(selectPortalPills);
@@ -169,7 +165,6 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
     selectedTypeId !== MAIN_TYPE_IDS.ALL ? `type_${selectedTypeId}` : 'all';
 
   return {
-    continueWatchingSection,
     portalMode,
     setPortalMode,
     selectedTypeId,
@@ -184,7 +179,6 @@ export function useHomeCatalog(initialTypeId: number = MAIN_TYPE_IDS.ALL, initia
     handlePillSelect,
     languages,
     heroBanners,
-    filteredContinueWatching,
     loading,
     refreshing,
     error,

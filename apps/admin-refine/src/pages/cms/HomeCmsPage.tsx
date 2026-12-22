@@ -50,7 +50,7 @@ const portalOf = (row: any): Portal => {
   return "SHARED";
 };
 const isKannada = (code: string) => ["kn", "kan", "kannada"].includes(code.toLowerCase());
-const isResume = (row: any) => String(row?.sectionType ?? row?.section_type ?? row?.type ?? "").toUpperCase() === "CONTINUE_WATCHING";
+const isDynamic = (row: any) => ["CONTINUE_WATCHING", "LIVE_TV"].includes(String(row?.sectionType ?? row?.section_type ?? row?.type ?? "").toUpperCase());
 
 export const HomeCmsPage: React.FC = () => {
   const [sections, setSections] = useState<any[]>([]);
@@ -387,7 +387,7 @@ export const HomeCmsPage: React.FC = () => {
               width: 150,
               render: (_: any, r: any) => (
                 <Space>
-                  <Button size="small" icon={<AppstoreAddOutlined />} title={isResume(r) ? "Continue Watching is automatic" : "Manage attached titles"} disabled={isResume(r)} onClick={() => openAttachModal(r)} />
+                  <Button size="small" icon={<AppstoreAddOutlined />} title={isDynamic(r) ? "This row is populated automatically" : "Manage attached titles"} disabled={isDynamic(r)} onClick={() => openAttachModal(r)} />
                   <Button size="small" icon={<EditOutlined />} onClick={() => openModal(r)} />
                   <Popconfirm title="Delete home row?" description="Attached titles will remain in the catalog." onConfirm={() => deleteSection(r.id)} disabled={mutatingId !== null}>
                     <Button size="small" danger icon={<DeleteOutlined />} disabled={mutatingId !== null} />
@@ -421,6 +421,7 @@ export const HomeCmsPage: React.FC = () => {
                 { value: "TRENDING_RAIL", label: "Trending Row" },
                 { value: "TOP_10", label: "Top 10 Ranked" },
                 { value: "GENRE_TRAY", label: "Genre / Category Row" },
+                { value: "LIVE_TV", label: "Live TV (mobile)" },
                 { value: "CONTINUE_WATCHING", label: "Continue Watching" },
               ]}
             />

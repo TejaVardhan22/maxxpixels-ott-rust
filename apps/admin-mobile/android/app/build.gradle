@@ -1,0 +1,51 @@
+plugins { id 'com.android.application' }
+
+def signingProperties = new Properties()
+def signingFile = rootProject.file("key.properties")
+if (signingFile.exists()) signingFile.withInputStream { signingProperties.load(it) }
+
+android {
+    namespace 'com.maxxpixels.admin'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.maxxpixels.admin'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+    signingConfigs {
+        if (signingFile.exists()) {
+            release {
+                storeFile rootProject.file(signingProperties.getProperty('storeFile'))
+                storePassword signingProperties.getProperty('storePassword')
+                keyAlias signingProperties.getProperty('keyAlias')
+                keyPassword signingProperties.getProperty('keyPassword')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (signingFile.exists()) signingConfig signingConfigs.release
+            minifyEnabled false
+            debuggable false
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+dependencies {
+    implementation 'androidx.webkit:webkit:1.14.0'
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.0.21'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
+
+    constraints {
+        implementation 'androidx.lifecycle:lifecycle-common:2.6.2'
+        implementation 'androidx.arch.core:core-common:2.2.0'
+        implementation 'androidx.profileinstaller:profileinstaller:1.4.0'
+        implementation 'androidx.collection:collection:1.1.0'
+    }
+}

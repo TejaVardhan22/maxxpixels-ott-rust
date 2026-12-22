@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { KeyRound, Library, Loader2, ShoppingBag } from 'lucide-react';
-import { useRentContent, useUserRentContent, type ContentItem } from '@ott/shared';
+import { useRentContent, useUserRentContent, isSeriesContent, type ContentItem } from '@ott/shared';
 import ContentCard from '@/components/home/ContentCard';
 import { EmptyState, PageHero, PageShell } from '@/components/layout/PageChrome';
 import { useStoredUser } from '@/lib/auth';
@@ -90,7 +90,7 @@ export default function StorePage() {
                   <div className="mt-2 px-1 text-xs">
                     {tab === 'store' ? (
                       <p className="font-bold text-gold">
-                        {offer ? `${offer.priceLabel} · ${formatRentalDuration(offer.hours)}` : 'Rental terms unavailable'}
+                        {offer ? `${offer.priceLabel} · ${formatRentalDuration(offer.hours)}` : isSeriesContent(item) && Number(item.rent_price ?? item.price) === 0 ? 'Rent individual episodes' : 'Rental terms unavailable'}
                       </p>
                     ) : (
                       <p className="truncate text-desc-text">

@@ -1,6 +1,6 @@
 import { createSelector } from '@reduxjs/toolkit';
 import { RootState } from '../index';
-import { CatalogItem } from '../../types';
+import { CatalogItem, getBackgroundUrl } from '../../types';
 import {
   INDIAN_LANGUAGES_EXCLUDING_KANNADA,
   MAIN_TYPES,
@@ -315,8 +315,8 @@ export const selectContinueWatchingSection = createSelector(
 
 const selectSubscriber = (_: RootState, isSubscriber: boolean) => isSubscriber;
 const selectScopedSections = createSelector(
-  [selectSections, selectPortalMode, selectSelectedIndianLanguage, selectLanguages, selectSelectedTypeId, selectHomeContentTypes, selectSubscriber],
-  (sections, portalMode, selectedIndianLanguage, languages, selectedTypeId, types, isSubscriber) =>
+  [selectSections, selectPortalMode, selectSelectedIndianLanguage, selectLanguages, selectSelectedTypeId, selectHomeContentTypes, selectSubscriber, selectFilteredContinueWatching],
+  (sections, portalMode, selectedIndianLanguage, languages, selectedTypeId, types, isSubscriber, progress) =>
     sections
       .filter((section) => {
         if (!sectionMatchesPortal(section, portalMode)) return false;
@@ -326,7 +326,7 @@ const selectScopedSections = createSelector(
       })
       .map((section) => ({
         ...section,
-        data: section.data
+        data: section.sectionType === 'CONTINUE_WATCHING' ? progress : section.data
           .filter((item) =>
             portalMode === 'kannada'
               ? isKannadaCatalogItem(item, languages)
@@ -334,17 +334,29 @@ const selectScopedSections = createSelector(
           )
           .filter((item) => matchesHomeContentType(item, selectedTypeId, types)),
       }))
-      .filter((section) => section.data.length > 0)
+      .filter((section) => section.sectionType === 'LIVE_TV' || section.data.length > 0)
 );
+
+// Retired legacy CMS rails are still active on the server for other clients.
+// Suppress these exact records on mobile; future CMS-authored rails remain eligible.
+const retiredMobileRailSlugs = new Set([
+  'top-10-most-watched-9086',
+  'latest-releases-kannada-9957',
+  'latest-releases-all-indian-languages-9980',
+]);
 
 export const selectFilteredSections = createSelector(
   [selectScopedSections],
-  (sections) => sections.filter((section) => section.sectionType !== 'HERO_BANNER' && section.sectionType !== 'CONTINUE_WATCHING')
+  (sections) => sections.filter((section) =>
+    Number.isSafeInteger(section.id) && section.id > 0 &&
+    section.sectionType !== 'HERO_BANNER' &&
+    !retiredMobileRailSlugs.has(section.slug ?? '')
+  )
 );
 
 export const selectHeroBanners = createSelector(
-  [selectBanners, selectAllRawItems, selectPortalMode, selectSelectedIndianLanguage, selectLanguages, selectActiveHomeType, selectHomeContentTypes, selectFilteredAllItems, selectScopedSections],
-  (banners, catalog, portalMode, selectedIndianLanguage, languages, activeType, types, filteredAllItems, sections): CatalogItem[] => {
+  [selectBanners, selectAllRawItems, selectPortalMode, selectSelectedIndianLanguage, selectLanguages, selectActiveHomeType, selectHomeContentTypes, selectScopedSections, selectFilteredAllItems],
+  (banners, catalog, portalMode, selectedIndianLanguage, languages, activeType, types, sections, filteredAllItems): CatalogItem[] => {
     const byId = new Map(catalog.map((item) => [String(item.id), item]));
     const bySlug = new Map(catalog.filter((item) => item.slug).map((item) => [item.slug, item]));
     const inView = (item: CatalogItem) => portalMode === 'kannada'
@@ -384,9 +396,23 @@ export const selectHeroBanners = createSelector(
       }).slice(0, 8);
     }
 
-    const latest = [...filteredAllItems].sort(sortByLatest);
-    const withArtwork = latest.filter((item) => item.landscape || item.thumbnail || item.image);
-    return (withArtwork.length ? withArtwork : latest).slice(0, 8);
+    // The hero carousel is separate from CMS content rails. Keep it populated
+    // from eligible curated titles first, then published catalog titles when
+    // the CMS has no matching hero or category-specific banner.
+    const curated = sections
+      .filter(section => !['HERO_BANNER', 'CONTINUE_WATCHING', 'LIVE_TV'].includes(section.sectionType ?? '') &&
+        !retiredMobileRailSlugs.has(section.slug ?? ''))
+      .flatMap(section => section.data).filter(item => Boolean(getBackgroundUrl(item)));
+    const explicitBannerIds = new Set(banners.map(banner => String(banner.id)));
+    const fallback = curated.length > 0 ? curated : filteredAllItems.filter(item => !explicitBannerIds.has(String(item.id)));
+    const ordered = [...fallback].sort(sortByLatest).filter(item => Boolean(getBackgroundUrl(item)));
+    const seen = new Set<string>();
+    return ordered.filter(item => {
+      const id = String(item.id);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    }).slice(0, 8);
   }
 );
 
@@ -399,6 +425,8 @@ export const selectHomeRails = createSelector(
     items: section.sectionType === 'TOP_10' ? section.data.slice(0, 10) : section.data,
     landscape: section.landscape,
     square: section.square,
+    live: section.sectionType === 'LIVE_TV',
+    showProgress: section.sectionType === 'CONTINUE_WATCHING',
     ranked: section.sectionType === 'TOP_10',
   }))
 );

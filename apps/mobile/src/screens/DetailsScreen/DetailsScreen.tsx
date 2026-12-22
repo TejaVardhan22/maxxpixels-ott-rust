@@ -69,6 +69,9 @@ export const DetailsScreen: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [inWatchlist, setInWatchlist] = useState(false);
   const rentalCheckoutInProgress = useRef(false);
+  const detailScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const metadataY = useRef(0);
+  const episodesY = useRef(0);
   const [rentalStatus, setRentalStatus] = useState<{ key: string; status: TVODRentalStatus }>();
   const [checkingRental, setCheckingRental] = useState(false);
   const rentalCheckInProgress = useRef(false);
@@ -432,6 +435,7 @@ export const DetailsScreen: React.FC = () => {
   const needsRentalCheck = isTvod && isLoggedIn && !rental;
   const isRentable = isTvod && !isRented && !needsRentalCheck;
   const rentalOffer = isRentable ? getRentalOffer(movie) : null;
+  const episodeOnly = isSeries && isTvod && movie.rentPrice === 0 && !isRented;
 
   // Format duration string
   const formatDuration = (seconds?: number) => {
@@ -482,6 +486,7 @@ export const DetailsScreen: React.FC = () => {
       </View>
 
       <ScrollView
+        ref={detailScroll}
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: insets.bottom + 48 },
@@ -545,7 +550,7 @@ export const DetailsScreen: React.FC = () => {
         </View>
 
         {/* 2. Metadata, Badges & Audio Row */}
-        <View style={styles.metadataSection}>
+        <View style={styles.metadataSection} onLayout={e => { metadataY.current = e.nativeEvent.layout.y; }}>
           <View style={styles.badgeRow}>
             {isRentable ? (
               <View style={[styles.vipBadge, { backgroundColor: 'rgba(251, 191, 36, 0.15)', borderColor: AppTheme.gold }]}>
@@ -599,7 +604,7 @@ export const DetailsScreen: React.FC = () => {
           {/* 3. Primary Watch / Rent Action Button */}
           <TouchableOpacity
             activeOpacity={0.88}
-            onPress={() => void handlePlayOrRent()}
+            onPress={() => episodeOnly ? detailScroll.current?.scrollTo({ y: metadataY.current + episodesY.current, animated: true }) : void handlePlayOrRent()}
             disabled={checkingRental}
             style={[
               styles.primaryWatchButton,
@@ -617,14 +622,14 @@ export const DetailsScreen: React.FC = () => {
                 isRentable && { color: AppTheme.textDark },
               ]}
             >
-              {checkingRental ? 'Checking rental…' : needsRentalCheck ? 'Check Rental Access' : isRentable
+              {episodeOnly ? 'Choose an episode' : checkingRental ? 'Checking rental…' : needsRentalCheck ? 'Check Rental Access' : isRentable
                 ? (rentalOffer ? `${isSeries ? "Rent complete series" : "Rent"} for ${rentalOffer.priceLabel} • ${rentalOffer.durationLabel}` : 'Rental Unavailable')
                 : isSeries ? 'Play episode' : 'Watch Now'}
             </Text>
           </TouchableOpacity>
 
           {isSeries && (
-            <View style={{ marginTop: 20, gap: 12 }}>
+            <View style={{ marginTop: 20, gap: 12 }} onLayout={e => { episodesY.current = e.nativeEvent.layout.y; }}>
               <Text style={{ color: '#FFFFFF', fontSize: 20, fontWeight: '700' }}>Episodes</Text>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
                 {movie.seasons?.map(season => (
@@ -648,7 +653,7 @@ export const DetailsScreen: React.FC = () => {
                     <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>E{ep.episodeNumber} · {ep.title}</Text>
                     {!!ep.durationSeconds && <Text style={{ color: AppTheme.textSecondary, fontSize: 12 }}>{formatDuration(ep.durationSeconds)}</Text>}
                     {!!ep.description && <Text numberOfLines={2} style={{ color: AppTheme.textSecondary, fontSize: 12 }}>{ep.description}</Text>}
-                    {isTvod && !isRented && <Text style={{ color: AppTheme.gold, fontSize: 12 }}>{ep.rentPrice ? `Episode rental ₹${ep.rentPrice} · ${ep.validityHours}h` : 'Included in series rental'}</Text>}
+                    {isTvod && !isRented && <Text style={{ color: AppTheme.gold, fontSize: 12 }}>{ep.rentPrice ? `Episode rental ₹${ep.rentPrice} · ${ep.validityHours}h` : episodeOnly ? 'Episode rental unavailable' : 'Included in series rental'}</Text>}
                   </View>
                 </TouchableOpacity>
               ))}

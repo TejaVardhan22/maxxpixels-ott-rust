@@ -73,6 +73,7 @@ export const ProducerLoginPage: React.FC = () => {
 
   return (
     <div
+      className="admin-login"
       style={{
         display: "flex",
         justifyContent: "center",
@@ -82,6 +83,7 @@ export const ProducerLoginPage: React.FC = () => {
       }}
     >
       <Card
+        className="admin-login-card"
         style={{
           width: 400,
           backgroundColor: "#12151c",

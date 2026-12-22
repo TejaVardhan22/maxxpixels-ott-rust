@@ -90,7 +90,7 @@ export default function ProducerDashboardPage() {
   const selectedTitle = useMemo(() => content.find((c: any) => Number(c.id) === Number(selectedContentId))?.title, [content, selectedContentId]);
 
   return (
-    <div style={{ padding: 24, minHeight: "100vh", background: token.colorBgLayout, color: token.colorText }}>
+    <div className="admin-console admin-producer-dashboard" style={{ padding: 24, minHeight: "100vh", background: token.colorBgLayout, color: token.colorText }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20, gap: 12, flexWrap: "wrap" }}>
         <div>
           <Title level={3} style={{ color: token.colorText, margin: 0 }}>Producer Dashboard</Title>
@@ -128,7 +128,7 @@ export default function ProducerDashboardPage() {
             <Space>
               <Text type="secondary">Select content:</Text>
               <Select
-                style={{ minWidth: 280 }}
+                style={{ width: 280, maxWidth: "100%" }}
                 value={selectedContentId}
                 onChange={onSelectContent}
                 options={content.map((c: any) => ({ value: Number(c.id), label: `${c.title || "Untitled"} (#${c.id})` }))}

@@ -1,0 +1,256 @@
+--- a/services/go-monolith/internal/repository/auth_account_gorm_repo.go
++++ b/services/go-monolith/internal/repository/auth_account_gorm_repo.go
+@@ -23,7 +23,7 @@
+ }
+ 
+ func (r *authAccountGormRepo) EnsureDevicesSchema() {
+-	if r.db == nil {
++	if r.db == nil || !runtimeDDLAllowed() {
+ 		return
+ 	}
+ 	ddls := []string{
+--- a/services/go-monolith/internal/repository/admin_ops_gorm_repo.go
++++ b/services/go-monolith/internal/repository/admin_ops_gorm_repo.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"encoding/json"
+ 	"fmt"
++	"log/slog"
+ 	"strings"
+ 	"time"
+ 
+@@ -11,6 +12,7 @@
+ 	"github.com/maxxpixels/go-monolith/internal/worker"
+ 	"github.com/maxxpixels/go-monolith/pkg/fieldcrypto"
+ 	"gorm.io/gorm"
++	"gorm.io/gorm/clause"
+ )
+ 
+ type adminOpsGormRepo struct {
+@@ -260,12 +262,23 @@
+ 	if r.db == nil {
+ 		return
+ 	}
+-	r.db.Exec(`CREATE TABLE IF NOT EXISTS notification_templates (
++	if runtimeDDLAllowed() {
++		r.db.Exec(`CREATE TABLE IF NOT EXISTS notification_templates (
+ 		id BIGSERIAL PRIMARY KEY, name TEXT, title TEXT, body TEXT, channel TEXT, days_before_expiry INT, is_active BOOLEAN DEFAULT TRUE, created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW()
+ 	)`)
+-	r.db.Exec(`CREATE TABLE IF NOT EXISTS notification_history (
++		r.db.Exec(`CREATE TABLE IF NOT EXISTS notification_history (
+ 		id BIGSERIAL PRIMARY KEY, channel TEXT, target TEXT, title TEXT, body TEXT, status TEXT, response TEXT, created_at TIMESTAMPTZ DEFAULT NOW()
+-	)`)
++		)`)
++	}
++	if r.schema == nil {
++		return
++	}
++	r.schema.InvalidateTable("notification_templates")
++	cols := r.schema.TableColumns("notification_templates")
++	if len(cols) == 0 {
++		slog.Warn("notification template schema unavailable; apply owner migration")
++		return
++	}
+ 	for _, tpl := range []struct {
+ 		name, title, channel string
+ 		days                 int
+@@ -277,18 +290,61 @@
+ 		{"content_published", "Your Content Is Published on MaxxPixels", "EMAIL", 0},
+ 	} {
+ 		var cnt int64
+-		r.db.Table("notification_templates").Where("name = ? AND channel = ?", tpl.name, tpl.channel).Count(&cnt)
++		q := r.db.Table("notification_templates")
++		if cols["code"] {
++			q = q.Where("code = ? OR (name = ? AND channel = ?)", tpl.name, tpl.name, tpl.channel)
++		} else {
++			q = q.Where("name = ? AND channel = ?", tpl.name, tpl.channel)
++		}
++		if err := q.Count(&cnt).Error; err != nil {
++			slog.Warn("unable to check default notification template", "template", tpl.name)
++			continue
++		}
+ 		if cnt == 0 {
+-			r.db.Exec("INSERT INTO notification_templates(name,title,body,channel,days_before_expiry,is_active,created_at,updated_at) VALUES (?,?,?,?,?,TRUE,NOW(),NOW())", tpl.name, tpl.title, "Default themed template managed by system", tpl.channel, tpl.days)
+-		}
+-	}
++			now := time.Now().UTC()
++			row := notificationTemplateFields(cols, map[string]interface{}{"code": tpl.name, "name": tpl.name, "title": tpl.title, "body": "Default themed template managed by system", "channel": tpl.channel, "days_before_expiry": tpl.days, "is_active": true, "created_at": now, "updated_at": now})
++			if err := r.db.Table("notification_templates").Clauses(clause.OnConflict{DoNothing: true}).Create(row).Error; err != nil {
++				slog.Warn("unable to seed default notification template", "template", tpl.name)
++			}
++		}
++	}
++}
++
++// Keep the existing API title/body contract while using the actual production
++// title_template/body_template columns. Never overwrite unrelated metadata.
++func notificationTemplateFields(cols map[string]bool, body map[string]interface{}) map[string]interface{} {
++	out := make(map[string]interface{}, len(body))
++	for key, value := range body {
++		if cols[key] && safeColumnName.MatchString(key) {
++			out[key] = value
++		}
++	}
++	for _, pair := range [][2]string{{"title", "title_template"}, {"body", "body_template"}} {
++		if value, ok := body[pair[0]]; ok && cols[pair[1]] {
++			out[pair[1]] = value
++		}
++		if value, ok := body[pair[1]]; ok && cols[pair[0]] {
++			out[pair[0]] = value
++		}
++	}
++	return out
++}
++
++func normalizeNotificationTemplate(row map[string]interface{}) map[string]interface{} {
++	out := NormalizeRow(row)
++	for _, pair := range [][2]string{{"title", "titleTemplate"}, {"body", "bodyTemplate"}} {
++		if out[pair[0]] == nil || out[pair[0]] == "" {
++			out[pair[0]] = out[pair[1]]
++		}
++	}
++	return out
+ }
+ 
+ func (r *adminOpsGormRepo) ListNotificationTemplates(ctx context.Context) ([]map[string]interface{}, error) {
+ 	rows := make([]map[string]interface{}, 0)
+ 	err := r.db.WithContext(ctx).Table("notification_templates").Order("id DESC").Find(&rows).Error
+ 	for i := range rows {
+-		rows[i] = NormalizeRow(rows[i])
++		rows[i] = normalizeNotificationTemplate(rows[i])
+ 		if (rows[i]["code"] == nil || rows[i]["code"] == "") && rows[i]["name"] != nil {
+ 			rows[i]["code"] = rows[i]["name"]
+ 		}
+@@ -304,12 +360,16 @@
+ 	if (body["name"] == nil || body["name"] == "") && body["code"] != nil {
+ 		body["name"] = body["code"]
+ 	}
+-	clean := r.schema.FilterColumns("notification_templates", body)
++	cols := r.schema.TableColumns("notification_templates")
++	if cols["code"] && (body["code"] == nil || body["code"] == "") {
++		body["code"] = body["name"]
++	}
++	clean := notificationTemplateFields(cols, body)
+ 	now := time.Now().UTC()
+ 	clean["created_at"] = now
+ 	clean["updated_at"] = now
+ 	err := r.db.WithContext(ctx).Table("notification_templates").Create(clean).Error
+-	out := NormalizeRow(clean)
++	out := normalizeNotificationTemplate(clean)
+ 	if out["code"] == nil && out["name"] != nil {
+ 		out["code"] = out["name"]
+ 	}
+@@ -321,7 +381,7 @@
+ 	if (body["name"] == nil || body["name"] == "") && body["code"] != nil {
+ 		body["name"] = body["code"]
+ 	}
+-	clean := r.schema.FilterColumns("notification_templates", body)
++	clean := notificationTemplateFields(r.schema.TableColumns("notification_templates"), body)
+ 	clean["updated_at"] = time.Now().UTC()
+ 	return r.db.WithContext(ctx).Table("notification_templates").Where("id=?", id).Updates(clean).Error
+ }
+@@ -954,6 +1014,11 @@
+ 
+ func (r *adminOpsGormRepo) EnsureAppErrorLogsTable() {
+ 	if r.db == nil {
++		return
++	}
++	if !runtimeDDLAllowed() {
++		checkRuntimeIndex(r.db, "idx_app_error_logs_created")
++		checkRuntimeIndex(r.db, "idx_app_error_logs_app")
+ 		return
+ 	}
+ 	ddls := []string{
+--- a/services/go-monolith/internal/repository/commerce_gorm_repo.go
++++ b/services/go-monolith/internal/repository/commerce_gorm_repo.go
+@@ -731,6 +731,10 @@
+ 	if r.db == nil {
+ 		return
+ 	}
++	if !runtimeDDLAllowed() {
++		checkRuntimeIndex(r.db, "idx_webhook_events_provider_event")
++		return
++	}
+ 	_ = r.db.Exec(`CREATE TABLE IF NOT EXISTS webhook_events (
+ 		id BIGSERIAL PRIMARY KEY,
+ 		provider TEXT NOT NULL,
+--- /dev/null
++++ b/services/go-monolith/internal/repository/runtime_schema.go
+@@ -0,0 +1,28 @@
++package repository
++
++import (
++	"log/slog"
++	"os"
++	"strings"
++
++	"gorm.io/gorm"
++)
++
++// Production uses a restricted runtime login. Schema migrations must be run
++// separately by the table owner; IF NOT EXISTS still requires ownership.
++func runtimeDDLAllowed() bool {
++	env := strings.TrimSpace(os.Getenv("GO_ENV"))
++	if env == "" {
++		env = strings.TrimSpace(os.Getenv("RUST_ENV"))
++	}
++	return env == "" || strings.EqualFold(env, "development")
++}
++
++func checkRuntimeIndex(db *gorm.DB, name string) {
++	var valid bool
++	err := db.Raw(`SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_index
++		WHERE indexrelid = to_regclass(?) AND indisvalid)`, "public."+name).Scan(&valid).Error
++	if err != nil || !valid {
++		slog.Warn("database index missing or unavailable; apply owner migration", "index", name)
++	}
++}
+--- /dev/null
++++ b/services/go-monolith/internal/repository/runtime_schema_test.go
+@@ -0,0 +1,30 @@
++package repository
++
++import "testing"
++
++func TestRuntimeDDLAllowed(t *testing.T) {
++	t.Setenv("GO_ENV", "production")
++	if runtimeDDLAllowed() {
++		t.Fatal("production must not run startup DDL")
++	}
++	t.Setenv("GO_ENV", "development")
++	if !runtimeDDLAllowed() {
++		t.Fatal("development schema setup must remain available")
++	}
++}
++
++func TestNotificationTemplateProductionMapping(t *testing.T) {
++	cols := map[string]bool{"code": true, "name": true, "channel": true, "title_template": true, "body_template": true}
++	row := notificationTemplateFields(cols, map[string]interface{}{"code": "WELCOME", "name": "Welcome", "title": "Hello", "body": "Welcome!", "channel": "EMAIL", "days_before_expiry": 3})
++	if row["title_template"] != "Hello" || row["body_template"] != "Welcome!" || row["code"] != "WELCOME" || row["title"] != nil || row["days_before_expiry"] != nil {
++		t.Fatalf("incorrect production columns: %v", row)
++	}
++	result := normalizeNotificationTemplate(row)
++	if result["title"] != "Hello" || result["body"] != "Welcome!" {
++		t.Fatalf("incorrect API aliases: %v", result)
++	}
++	legacy := notificationTemplateFields(map[string]bool{"title": true, "body": true}, map[string]interface{}{"title": "Hello", "body": "Welcome!"})
++	if legacy["title"] != "Hello" || legacy["body"] != "Welcome!" || legacy["title_template"] != nil {
++		t.Fatalf("legacy schema changed: %v", legacy)
++	}
++}
+--- /dev/null
++++ b/infra/sql/12_runtime_schema_indexes.sql
+@@ -0,0 +1,13 @@
++-- Run as the owner of the existing OTT tables, not the API runtime role.
++-- Do not wrap this file in BEGIN/COMMIT: CONCURRENTLY needs its own transaction.
++-- If existing webhook event IDs are duplicated, the unique index will fail;
++-- investigate the duplicates rather than deleting payment events automatically.
++CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_events_provider_event
++    ON public.webhook_events(provider, event_id)
++    WHERE event_id IS NOT NULL AND event_id <> '';
++
++CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_error_logs_created
++    ON public.app_error_logs(created_at DESC);
++
++CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_app_error_logs_app
++    ON public.app_error_logs(app);

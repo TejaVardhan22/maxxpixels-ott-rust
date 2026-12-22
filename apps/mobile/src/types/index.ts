@@ -382,7 +382,7 @@ export function parseCatalogItem(json: any): CatalogItem {
     rentExpiryDate: json.rent_expiry_date || json.rentExpiryDate || json.expiresAt || json.validUntil ? String(json.rent_expiry_date || json.rentExpiryDate || json.expiresAt || json.validUntil) : undefined,
     monetization: json.monetization || (json.is_rent || json.isRent ? 'TVOD' : (json.is_premium || json.isPremium ? 'SVOD' : 'AVOD')),
     rentPrice: json.is_rent || json.isRent || String(json.monetization).toUpperCase() === 'TVOD'
-      ? Number(json.rentPrice ?? json.rent_price ?? json.price) || undefined
+      ? ((json.rentPrice ?? json.rent_price ?? json.price) == null ? undefined : Number(json.rentPrice ?? json.rent_price ?? json.price))
       : undefined,
     rentDay: Number(json.rentDay ?? json.rent_day) || undefined,
     rentValidityHours: Number(json.validityHours ?? json.validity_hours ?? json.rentalDurationHours ??

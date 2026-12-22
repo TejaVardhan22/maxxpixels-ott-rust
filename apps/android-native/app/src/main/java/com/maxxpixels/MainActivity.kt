@@ -71,6 +71,7 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -942,7 +943,7 @@ private fun RnMainTabsShell(
                     Box(
                         modifier = Modifier
                             .offset(x = pillX)
-                            .width(pillWidthDp.dp)
+                            .width(pillWidthDp)
                             .height(54.dp)
                             .clip(RoundedCornerShape(20.dp))
                             .background(Color.White)

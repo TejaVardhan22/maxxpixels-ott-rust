@@ -76,8 +76,9 @@ func tvodOffers(db *gorm.DB) *gorm.DB {
 		Select(`tp.id, c.id AS content_id, c.title AS content_title, c.slug, c.poster_url,
 			COALESCE(c.landscape_image_url, c.backdrop_url, c.poster_url) AS landscape_image_url,
 			c.description, c.content_type, c.original_language_code, c.duration_seconds,
-			COALESCE(NULLIF(c.rent_price, 0), tp.price)::double precision AS price,
-			COALESCE(NULLIF(c.validity_hours, 0), NULLIF(tp.validity_hours, 0), tp.rental_duration_hours) AS validity_hours,
+			` + seriesPredicate("c") + ` AS catalog_is_series,
+			(CASE WHEN c.rent_price = 0 AND ` + seriesPredicate("c") + ` THEN 0 ELSE COALESCE(NULLIF(c.rent_price, 0), tp.price) END)::double precision AS price,
+			CASE WHEN c.rent_price = 0 AND ` + seriesPredicate("c") + ` THEN 0 ELSE COALESCE(NULLIF(c.validity_hours, 0), NULLIF(tp.validity_hours, 0), tp.rental_duration_hours) END AS validity_hours,
 			COALESCE(NULLIF(tp.currency, ''), 'INR') AS currency, tp.purchase_type`).
 		Joins(`LEFT JOIN LATERAL (
 			SELECT p.id, p.price, p.validity_hours, (to_jsonb(p)->>'rental_duration_hours')::integer AS rental_duration_hours,

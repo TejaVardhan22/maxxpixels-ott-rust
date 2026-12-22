@@ -109,7 +109,7 @@ android {
         applicationId "com.maxxpixels"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 71
+        versionCode 75
         versionName "1.2.1"
         buildConfigField "String", "NEW_RELIC_ANDROID_APP_TOKEN", '"' + nrToken + '"'
         buildConfigField "boolean", "NEW_RELIC_ANDROID_NETWORK_ENABLED", nrNetworkEnabled.toString()

@@ -1,6 +1,11 @@
 import { authHeaders } from "./api";
+import { isAdminMobile, openAdminInBrowser } from "./adminMobile";
 
 export async function openGoogleDriveSignIn(): Promise<void> {
+  if (isAdminMobile()) {
+    await openAdminInBrowser();
+    throw new Error("Continue Google Drive sign-in from Admin in your browser. Sign in there first if prompted.");
+  }
   // Open during the click so popup blockers do not reject it after the fetch.
   const popup = window.open("about:blank", "_blank", "popup,width=600,height=700");
   if (!popup) throw new Error("Allow pop-ups for Admin, then try Google Drive sign-in again.");

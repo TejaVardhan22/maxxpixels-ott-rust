@@ -1,0 +1,4047 @@
+diff --git a/.env.example b/.env.example
+index d2d1be9..e8b8ccb 100644
+--- a/.env.example
++++ b/.env.example
+@@ -166,7 +166,7 @@ NEXT_PUBLIC_GTM_ID=GTM-NCD2C9GP
+ NEXT_PUBLIC_RECAPTCHA_SITE_KEY=6Le3Di8uAAAAACkUTTU7cl19KOTyzt2zDzq0-VRS
+ NEXT_PUBLIC_EXTRA_IMAGE_HOSTS=
+ 
+-# --- Self-Hosted Sentry (GlitchTip via docker-compose.sentry.yml) -------------
++# --- Legacy GlitchTip history recovery only (not active application telemetry) ---
+ SENTRY_PORT=8000
+ SENTRY_PUBLIC_URL=http://127.0.0.1:8000
+ SENTRY_SECRET_KEY=CHANGE_ME_SENTRY_SECRET_KEY
+@@ -174,14 +174,15 @@ SENTRY_DATABASE_URL=postgresql://postgres:CHANGE_ME@host.docker.internal:5432/gl
+ # The shared Docker Redis URL uses REDIS_PASSWORD. External Redis URLs supply their own credentials.
+ SENTRY_REDIS_URL=redis://redis:6379/1
+ SENTRY_ENVIRONMENT=production
+-# Standard Sentry DSNs (from GlitchTip dashboard or `make sentry-bootstrap`)
+-SENTRY_DSN=
+-SENTRY_RELEASE=maxx-api@1.0.0
+-NEXT_PUBLIC_SENTRY_DSN=
+-SENTRY_WEB_SERVER_DSN=
+-VITE_SENTRY_DSN=
+-MOBILE_SENTRY_DSN=
+-
+ # Days of database logs retained. Set 0 to disable automatic deletion.
+ APP_ERROR_LOG_RETENTION_DAYS=90
+ ADMIN_AUDIT_LOG_RETENTION_DAYS=365
++
++# New Relic (server only; keep the ingest license key out of Git and client builds).
++NEW_RELIC_LOGS_ENABLED=false
++NEW_RELIC_LICENSE_KEY=
++NEW_RELIC_REGION=US
++NEW_RELIC_OTLP_ENDPOINT=https://otlp.nr-data.net:4318
++
++# Optional website Browser agent: generated JS in apps/web/public/newrelic-browser.js
++NEXT_PUBLIC_NEW_RELIC_BROWSER_ENABLED=false
+diff --git a/.env.ott.example b/.env.ott.example
+index 84c1d37..e7ed61d 100644
+--- a/.env.ott.example
++++ b/.env.ott.example
+@@ -117,3 +117,12 @@ MSG91_AUTH_KEY=CHANGE_ME
+ MSG91_TEMPLATE_ID=CHANGE_ME
+ MSG91_SENDER_ID=MAXXPX
+ SMS=CHANGE_ME
++
++# Optional New Relic Browser agent (requires generated JS in apps/web/public)
++NEXT_PUBLIC_NEW_RELIC_BROWSER_ENABLED=false
++
++# New Relic server-side ingestion (never put this key in a client build)
++NEW_RELIC_LOGS_ENABLED=false
++NEW_RELIC_LICENSE_KEY=
++NEW_RELIC_REGION=US
++NEW_RELIC_OTLP_ENDPOINT=https://otlp.nr-data.net:4318
+diff --git a/.gitignore b/.gitignore
+index e466e2b..916a14a 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -33,3 +33,9 @@ services/go-monolith/main
+ services/go-monolith/all-in-one
+ services/go-monolith/tmp/
+ services/go-monolith/data/
++
++# Account-specific New Relic Browser installation snippet
++/apps/web/public/newrelic-browser.js
++
++# New Relic Android application token / mapping upload configuration
++apps/mobile/android/app/newrelic.properties
+diff --git a/apps/admin-refine/Dockerfile b/apps/admin-refine/Dockerfile
+index 84d14c0..3ddbb03 100644
+--- a/apps/admin-refine/Dockerfile
++++ b/apps/admin-refine/Dockerfile
+@@ -9,11 +9,7 @@ RUN npm ci
+ COPY . .
+ 
+ ARG VITE_API_URL=/api/v1
+-ARG VITE_SENTRY_DSN=""
+-ARG VITE_SENTRY_ENVIRONMENT=production
+ ENV VITE_API_URL=${VITE_API_URL}
+-ENV VITE_SENTRY_DSN=${VITE_SENTRY_DSN}
+-ENV VITE_SENTRY_ENVIRONMENT=${VITE_SENTRY_ENVIRONMENT}
+ ENV NODE_ENV=production
+ 
+ RUN npx tsc --noEmit && npx vite build
+diff --git a/apps/admin-refine/package-lock.json b/apps/admin-refine/package-lock.json
+index 806bb47..08e9096 100644
+--- a/apps/admin-refine/package-lock.json
++++ b/apps/admin-refine/package-lock.json
+@@ -15,7 +15,6 @@
+         "@refinedev/react-hook-form": "^5.0.4",
+         "@refinedev/react-router": "^2.0.4",
+         "@refinedev/rest": "^2.1.1",
+-        "@sentry/react": "^11.23.0",
+         "@tanstack/react-query": "^5.108.4",
+         "antd": "^6.7.2",
+         "dompurify": "3.5.1",
+@@ -3104,119 +3103,6 @@
+         "win32"
+       ]
+     },
+-    "node_modules/@sentry/browser": {
+-      "version": "11.23.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/browser/-/browser-11.23.0.tgz",
+-      "integrity": "sha512-17XYuWpWDQbgnenhk3Hj/CLw4q4L9BVjHv0YXyc2zp5xFWKu1CShKO4Ox+GBCFsz2d9IKc+9uHzBeQIyWm8jfw==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@sentry/browser-utils": "11.23.0",
+-        "@sentry/conventions": "^0.37.0",
+-        "@sentry/core": "11.23.0",
+-        "@sentry/feedback": "11.23.0",
+-        "@sentry/replay": "11.23.0",
+-        "@sentry/replay-canvas": "11.23.0"
+-      },
+-      "engines": {
+-        "node": ">=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0"
+-      }
+-    },
+-    "node_modules/@sentry/browser-utils": {
+-      "version": "11.23.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/browser-utils/-/browser-utils-11.23.0.tgz",
+-      "integrity": "sha512-fzBYhY8uSjbDPdXB8a2SYHgCLgDZ02/Q3ncBZpBtLMtYvdxGFjRnN7uYKRPo562AVSIoprsFMlCCI/8LwQ7sXw==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@sentry/conventions": "^0.37.0",
+-        "@sentry/core": "11.23.0",
+-        "web-vitals": "^6.2.3"
+-      },
+-      "engines": {
+-        "node": ">=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0"
+-      }
+-    },
+-    "node_modules/@sentry/conventions": {
+-      "version": "0.37.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/conventions/-/conventions-0.37.0.tgz",
+-      "integrity": "sha512-5bJK79u1g3ATUn9pbv7v5DrBSBjc30Ae9NkjSj6YhR6PlZO80gHyppXnl7O6hsujwuRHhb9hVWIUA1dlkD1YFQ==",
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">=14"
+-      }
+-    },
+-    "node_modules/@sentry/core": {
+-      "version": "11.23.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/core/-/core-11.23.0.tgz",
+-      "integrity": "sha512-P3n6gGJXkTWvymroIVaQjk5O9yMngLONxHT8kn9B2ehgLytgCi1R0wgy2EVVfVnrCSFI9OPkaxX4ZwZYGMrz0w==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@sentry/conventions": "^0.37.0"
+-      },
+-      "engines": {
+-        "node": ">=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0"
+-      }
+-    },
+-    "node_modules/@sentry/feedback": {
+-      "version": "11.23.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/feedback/-/feedback-11.23.0.tgz",
+-      "integrity": "sha512-h/YRy7Rh9naFtm31SRiHPKeBzMC8EAsvkLBCZCPAspr4dnKgppsG4DZ/Ue9Hgq7Nm6b6UiirX8kNCb5s9RGpTw==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@sentry/core": "11.23.0"
+-      },
+-      "engines": {
+-        "node": ">=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0"
+-      }
+-    },
+-    "node_modules/@sentry/react": {
+-      "version": "11.23.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/react/-/react-11.23.0.tgz",
+-      "integrity": "sha512-pXNaVQ1nKYZnphreJfjMTTesH0WuqBFIL34Z3yxrJ2vuCI0Wc9AwlLJN5gM/x2H716oqj8TApJdt4yy+SKspFw==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@sentry/browser": "11.23.0",
+-        "@sentry/conventions": "^0.37.0",
+-        "@sentry/core": "11.23.0"
+-      },
+-      "engines": {
+-        "node": ">=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0"
+-      },
+-      "peerDependencies": {
+-        "react": "17.x || 18.x || 19.x",
+-        "react-router": "6.x || 7.x || 8.x"
+-      },
+-      "peerDependenciesMeta": {
+-        "react-router": {
+-          "optional": true
+-        }
+-      }
+-    },
+-    "node_modules/@sentry/replay": {
+-      "version": "11.23.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/replay/-/replay-11.23.0.tgz",
+-      "integrity": "sha512-47KlYa22h8H2SDfxW9oZj/pwa3/L1i53bZvZ2oYo1Zl8P7LxtWYJeMfV4JXduZw77aer4vZmOoYtnBnPFJCAuA==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@sentry/browser-utils": "11.23.0",
+-        "@sentry/core": "11.23.0"
+-      },
+-      "engines": {
+-        "node": ">=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0"
+-      }
+-    },
+-    "node_modules/@sentry/replay-canvas": {
+-      "version": "11.23.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/replay-canvas/-/replay-canvas-11.23.0.tgz",
+-      "integrity": "sha512-/ALENldTNCNrqeuRX5hdaJ3Ci+yKC8m9XmqbxDFeW7FZ4yxiBVmhAHnCs0cuQDzZNDf1XDhyNkaVBgNeHPbIAg==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@sentry/core": "11.23.0",
+-        "@sentry/replay": "11.23.0"
+-      },
+-      "engines": {
+-        "node": ">=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0"
+-      }
+-    },
+     "node_modules/@standard-schema/spec": {
+       "version": "1.1.0",
+       "resolved": "https://registry.npmjs.org/@standard-schema/spec/-/spec-1.1.0.tgz",
+@@ -8041,12 +7927,6 @@
+         "loose-envify": "^1.0.0"
+       }
+     },
+-    "node_modules/web-vitals": {
+-      "version": "6.2.3",
+-      "resolved": "https://registry.npmjs.org/web-vitals/-/web-vitals-6.2.3.tgz",
+-      "integrity": "sha512-Dmy+vdO1UPMqXiAtZSNayhl4f794Bxfd94W4HIj2HlYtczEQfEOon969memlcpcHrTuOKLa5baFjX7WbgmOq+A==",
+-      "license": "Apache-2.0"
+-    },
+     "node_modules/word-wrap": {
+       "version": "1.2.5",
+       "resolved": "https://registry.npmjs.org/word-wrap/-/word-wrap-1.2.5.tgz",
+diff --git a/apps/admin-refine/package.json b/apps/admin-refine/package.json
+index 7144947..8decb6f 100644
+--- a/apps/admin-refine/package.json
++++ b/apps/admin-refine/package.json
+@@ -11,7 +11,6 @@
+     "@refinedev/react-hook-form": "^5.0.4",
+     "@refinedev/react-router": "^2.0.4",
+     "@refinedev/rest": "^2.1.1",
+-    "@sentry/react": "^11.23.0",
+     "@tanstack/react-query": "^5.108.4",
+     "antd": "^6.7.2",
+     "dompurify": "3.5.1",
+diff --git a/apps/admin-refine/src/index.tsx b/apps/admin-refine/src/index.tsx
+index cebbc27..3b11647 100644
+--- a/apps/admin-refine/src/index.tsx
++++ b/apps/admin-refine/src/index.tsx
+@@ -1,23 +1,18 @@
+-import * as Sentry from "@sentry/react";
+ import React from "react";
+ import { createRoot } from "react-dom/client";
+-
+ import App from "./App";
+-import { AdminErrorFallback, initAdminSentry } from "./providers/sentry";
+-
+-initAdminSentry();
++import { AdminErrorFallback, captureAdminException } from "./providers/monitoring";
+ 
++class AdminErrorBoundary extends React.Component<React.PropsWithChildren, { error: unknown; failed: boolean }> {
++  state = { error: null, failed: false };
++  static getDerivedStateFromError(error: unknown) { return { error, failed: true }; }
++  componentDidCatch(error: Error) { captureAdminException(error, { source: "react-boundary" }); }
++  render() {
++    if (this.state.failed) return <AdminErrorFallback error={this.state.error} resetError={() => this.setState({ error: null, failed: false })} />;
++    return this.props.children;
++  }
++}
++window.addEventListener("error", event => captureAdminException(event.error || new Error("Window error"), { source: "window-error" }));
++window.addEventListener("unhandledrejection", event => captureAdminException(event.reason, { source: "unhandled-rejection" }));
+ const container = document.getElementById("root") as HTMLElement;
+-const root = createRoot(container);
+-
+-root.render(
+-  <React.StrictMode>
+-    <Sentry.ErrorBoundary
+-      fallback={({ error, resetError }) => (
+-        <AdminErrorFallback error={error} resetError={resetError} />
+-      )}
+-    >
+-      <App />
+-    </Sentry.ErrorBoundary>
+-  </React.StrictMode>
+-);
++createRoot(container).render(<React.StrictMode><AdminErrorBoundary><App /></AdminErrorBoundary></React.StrictMode>);
+diff --git a/apps/admin-refine/src/pages/ops/PlatformAdminPage.tsx b/apps/admin-refine/src/pages/ops/PlatformAdminPage.tsx
+index aa2f6c6..2bc27d0 100644
+--- a/apps/admin-refine/src/pages/ops/PlatformAdminPage.tsx
++++ b/apps/admin-refine/src/pages/ops/PlatformAdminPage.tsx
+@@ -63,16 +63,12 @@ export const PlatformAdminPage: React.FC = () => {
+   // Dedicated /admin/platform/overview & /admin/platform/admins state
+   const [overview, setOverview] = useState<any>({});
+   const [adminUsers, setAdminUsers] = useState<any[]>([]);
+-  const [logs, setLogs] = useState<any[]>([]);
+   const [outbox, setOutbox] = useState<any[]>([]);
+   const [liveStreams, setLiveStreams] = useState<any[]>([]);
+   const [devices, setDevices] = useState<any[]>([]);
+   const [auditLogs, setAuditLogs] = useState<any[]>([]);
+ 
+   // Filters & action spinners
+-  const [logLevel, setLogLevel] = useState("");
+-  const [logService, setLogService] = useState("");
+-  const [logSearch, setLogSearch] = useState("");
+   const [outboxStatus, setOutboxStatus] = useState("");
+   const [retryingOutbox, setRetryingOutbox] = useState(false);
+   const [exportingBackup, setExportingBackup] = useState(false);
+@@ -91,16 +87,10 @@ export const PlatformAdminPage: React.FC = () => {
+   const loadAll = async (silent = false) => {
+     if (!silent) setLoading(true);
+     try {
+-      const logParams = new URLSearchParams({ limit: "150" });
+-      if (logLevel) logParams.set("level", logLevel);
+-      if (logService) logParams.set("service", logService);
+-      if (logSearch.trim()) logParams.set("q", logSearch.trim());
+-      const logQs = `?${logParams.toString()}`;
+       const outboxQs = outboxStatus ? `?status=${outboxStatus}&limit=100` : "?limit=100";
+-      const [ovRes, admRes, lRes, oRes, liveRes, devRes, aRes] = await Promise.all([
++      const [ovRes, admRes, oRes, liveRes, devRes, aRes] = await Promise.all([
+         apiGet("/admin/platform/overview").catch(() => ({})),
+         apiGet("/admin/platform/admins").catch(() => []),
+-        apiGet(`/admin/logs${logQs}`).catch(() => []),
+         apiGet(`/admin/outbox${outboxQs}`).catch(() => []),
+         apiGet("/admin/analytics/live").catch(() => ({})),
+         apiGet("/admin/devices").catch(() => []),
+@@ -108,7 +98,6 @@ export const PlatformAdminPage: React.FC = () => {
+       ]);
+       setOverview(ovRes || {});
+       setAdminUsers(extractArray(admRes));
+-      setLogs(extractArray(lRes));
+       setOutbox(extractArray(oRes));
+       setLiveStreams(Array.isArray(liveRes?.activeStreams) ? liveRes.activeStreams : []);
+       setDevices(extractArray(devRes));
+@@ -123,13 +112,13 @@ export const PlatformAdminPage: React.FC = () => {
+ 
+   useEffect(() => {
+     loadAll();
+-  }, [logLevel, logService, outboxStatus]);
++  }, [outboxStatus]);
+ 
+   useEffect(() => {
+     if (!autoRefresh) return;
+     const timer = setInterval(() => loadAll(true), 10000);
+     return () => clearInterval(timer);
+-  }, [autoRefresh, logLevel, logService, logSearch, outboxStatus]);
++  }, [autoRefresh, outboxStatus]);
+ 
+   const summary = overview?.summary || {};
+   const services: any[] = Array.isArray(overview?.services) ? overview.services : [];
+@@ -339,11 +328,8 @@ export const PlatformAdminPage: React.FC = () => {
+         </Col>
+         <Col xs={12} md={4}>
+           <Card size="small">
+-            <Statistic
+-              title="Errors (1h / 24h)"
+-              value={`${summary.errorsLast1h ?? 0} / ${summary.errorsLast24h ?? 0}`}
+-              valueStyle={{ color: (summary.errorsLast1h ?? 0) > 0 ? "#ff4d4f" : "#52c41a" }}
+-            />
++            <Statistic title="Monitoring" value="New Relic" />
++            <Button type="link" size="small" href="https://one.newrelic.com/" target="_blank" rel="noopener noreferrer">Open dashboard</Button>
+           </Card>
+         </Col>
+         <Col xs={12} md={4}>
+@@ -506,104 +492,6 @@ export const PlatformAdminPage: React.FC = () => {
+               </Card>
+             ),
+           },
+-          {
+-            key: "logs",
+-            label: `Live Service Logs (${logs.length} • ${summary.errorsLast1h ?? 0} err/1h)`,
+-            children: (
+-              <Card
+-                extra={
+-                  <Space wrap>
+-                    <Input.Search
+-                      allowClear
+-                      placeholder="Search path or message..."
+-                      style={{ width: 220 }}
+-                      value={logSearch}
+-                      onChange={(e) => setLogSearch(e.target.value)}
+-                      onSearch={() => loadAll()}
+-                    />
+-                    <Select
+-                      style={{ width: 170 }}
+-                      value={logService}
+-                      onChange={setLogService}
+-                      options={[
+-                        { value: "", label: "All Services" },
+-                        { value: "identity-service", label: "identity-service" },
+-                        { value: "catalog-service", label: "catalog-service" },
+-                        { value: "streaming-service", label: "streaming-service" },
+-                        { value: "commerce-service", label: "commerce-service" },
+-                        { value: "monetization-service", label: "monetization-service" },
+-                        { value: "platform-service", label: "platform-service" },
+-                        { value: "admin-audit", label: "admin-audit" },
+-                        { value: "platform-admin", label: "platform-admin" },
+-                        { value: "worker-service", label: "worker-service" },
+-                      ]}
+-                    />
+-                    <Select
+-                      style={{ width: 135 }}
+-                      value={logLevel}
+-                      onChange={setLogLevel}
+-                      options={[
+-                        { value: "", label: "All Levels" },
+-                        { value: "ERROR", label: "ERROR Only" },
+-                        { value: "WARN", label: "WARN" },
+-                        { value: "INFO", label: "INFO" },
+-                      ]}
+-                    />
+-                  </Space>
+-                }
+-              >
+-                <Table
+-                  rowKey={(r, i) => String(r.id || i)}
+-                  dataSource={logs}
+-                  size="small"
+-                  pagination={{ pageSize: 25, showSizeChanger: true }}
+-                  columns={[
+-                    { title: "Service", dataIndex: "service", width: 155, render: (v) => <Tag color="geekblue">{v}</Tag> },
+-                    {
+-                      title: "Level",
+-                      dataIndex: "level",
+-                      width: 80,
+-                      render: (v) => {
+-                        const lv = String(v || "INFO").toUpperCase();
+-                        return <Tag color={lv === "ERROR" ? "red" : lv === "WARN" ? "orange" : "blue"}>{lv}</Tag>;
+-                      },
+-                    },
+-                    {
+-                      title: "HTTP Request",
+-                      width: 280,
+-                      render: (_: any, r: any) =>
+-                        r.path ? (
+-                          <Space size={4} wrap>
+-                            {r.method && <Tag>{r.method}</Tag>}
+-                            {r.status ? (
+-                              <Tag color={r.status >= 500 ? "red" : r.status >= 400 ? "orange" : "green"}>{r.status}</Tag>
+-                            ) : null}
+-                            <Text code style={{ fontSize: 12 }}>{r.path}</Text>
+-                            {r.durationMs !== undefined && r.durationMs !== null && (
+-                              <Text type="secondary" style={{ fontSize: 11 }}>{r.durationMs}ms</Text>
+-                            )}
+-                          </Space>
+-                        ) : (
+-                          <Text type="secondary">-</Text>
+-                        ),
+-                    },
+-                    { title: "Message", dataIndex: "message", ellipsis: true },
+-                    {
+-                      title: "Request ID",
+-                      width: 130,
+-                      ellipsis: true,
+-                      render: (_: any, r: any) => (
+-                        <Text type="secondary" style={{ fontSize: 11 }}>
+-                          {r.requestId || r.traceId || "-"}
+-                        </Text>
+-                      ),
+-                    },
+-                    { title: "Time", dataIndex: "createdAt", width: 165, render: (v) => (v ? new Date(v).toLocaleString() : "-") },
+-                  ]}
+-                />
+-              </Card>
+-            ),
+-          },
+           {
+             key: "outbox",
+             label: `Outbox & Kafka (${summary.outboxFailed ?? 0} failed)`,
+diff --git a/apps/admin-refine/src/pages/ops/SystemHealthPage.tsx b/apps/admin-refine/src/pages/ops/SystemHealthPage.tsx
+index 3d86c3c..eece6a5 100644
+--- a/apps/admin-refine/src/pages/ops/SystemHealthPage.tsx
++++ b/apps/admin-refine/src/pages/ops/SystemHealthPage.tsx
+@@ -1,5 +1,4 @@
+ import React, { useEffect, useState } from "react";
+-import { useNavigate } from "react-router";
+ import {
+   Alert,
+   Card,
+@@ -9,9 +8,6 @@ import {
+   Tag,
+   Space,
+   Select,
+-  Input,
+-  Drawer,
+-  Descriptions,
+   Popconfirm,
+   Typography,
+   Row,
+@@ -26,55 +22,33 @@ import {
+   DeleteOutlined,
+   RedoOutlined,
+   CheckCircleOutlined,
+-  BugOutlined,
+-  EyeOutlined,
+-  SearchOutlined,
+   LinkOutlined,
+ } from "@ant-design/icons";
+ import { apiRequest, apiPost, apiDelete, extractArray, API_BASE } from "../../providers/api";
+ 
+ const { Title, Text } = Typography;
+-type HealthTab = "error-logs" | "backups" | "migrations" | "logs" | "outbox";
++type HealthTab = "backups" | "migrations" | "outbox";
+ const loadRows = (path: string, signal: AbortSignal) =>
+   apiRequest(path, { signal }).then(extractArray);
+ const panelTimeoutMs = 15_000;
+ 
+ export const SystemHealthPage: React.FC = () => {
+-  const navigate = useNavigate();
+-  const [activeTab, setActiveTab] = useState<HealthTab>("error-logs");
++  const [activeTab, setActiveTab] = useState<HealthTab>("backups");
+   const [rows, setRows] = useState<Partial<Record<HealthTab, any[]>>>({});
+   const [loading, setLoading] = useState(true);
+   const [loadError, setLoadError] = useState("");
+   const [refresh, setRefresh] = useState<Partial<Record<HealthTab, number>>>({});
+-  const [logLevel, setLogLevel] = useState("");
+-  const [errorApp, setErrorApp] = useState("ALL");
+-  const [errorLevel, setErrorLevel] = useState("ALL");
+-  const [errorSearch, setErrorSearch] = useState("");
+-  const [submittedSearch, setSubmittedSearch] = useState("");
+-  const [selectedError, setSelectedError] = useState<any>(null);
+-  const [errorDetail, setErrorDetail] = useState<any>(null);
+-  const [detailError, setDetailError] = useState("");
+   const [outboxStatus, setOutboxStatus] = useState("");
+   const [exporting, setExporting] = useState(false);
+   const [retrying, setRetrying] = useState(false);
+   const backups = rows.backups ?? [];
+   const migrations = rows.migrations ?? [];
+-  const logs = rows.logs ?? [];
+-  const errorLogs = rows["error-logs"] ?? [];
+   const outbox = rows.outbox ?? [];
+-  const inspectError = selectedError ? (errorDetail ?? selectedError) : null;
+-  const inspectID = selectedError?.id;
+   const activeRefresh = refresh[activeTab];
+ 
+-  const errParams = new URLSearchParams({ limit: "200", view: "summary" });
+-  if (errorApp !== "ALL") errParams.set("app", errorApp);
+-  if (errorLevel !== "ALL") errParams.set("level", errorLevel);
+-  if (submittedSearch) errParams.set("q", submittedSearch);
+   const activePath = {
+-    "error-logs": `/admin/error-logs?${errParams}`,
+     backups: "/admin/backup/list",
+     migrations: "/admin/backup/migrations",
+-    logs: `/admin/logs?${new URLSearchParams({ limit: "100", level: logLevel })}`,
+     outbox: `/admin/outbox?${new URLSearchParams({ limit: "100", status: outboxStatus })}`,
+   }[activeTab];
+ 
+@@ -101,39 +75,8 @@ export const SystemHealthPage: React.FC = () => {
+     };
+   }, [activeTab, activePath, activeRefresh]);
+ 
+-  useEffect(() => {
+-    if (!inspectID) return;
+-    const controller = new AbortController();
+-    const timer = window.setTimeout(() => {
+-      controller.abort();
+-      setDetailError("Error details took too long to load. Close and reopen the entry to retry.");
+-    }, panelTimeoutMs);
+-    void loadRows(`/admin/error-logs?id=${encodeURIComponent(inspectID)}`, controller.signal).then(([detail]) => {
+-      if (controller.signal.aborted) return;
+-      if (detail) setErrorDetail(detail);
+-      else setDetailError("This error event is no longer available.");
+-    }).catch((error) => {
+-      if (!controller.signal.aborted) setDetailError(error.message || "Unable to load error details.");
+-    }).finally(() => window.clearTimeout(timer));
+-    return () => {
+-      window.clearTimeout(timer);
+-      controller.abort();
+-    };
+-  }, [inspectID]);
+-
+   const refreshTab = (tab: HealthTab = activeTab) =>
+     setRefresh(previous => ({ ...previous, [tab]: (previous[tab] ?? 0) + 1 }));
+-  const searchErrors = () => {
+-    const query = errorSearch.trim();
+-    if (query === submittedSearch) refreshTab();
+-    else setSubmittedSearch(query);
+-  };
+-  const showError = (row: any) => {
+-    setErrorDetail(null);
+-    setDetailError("");
+-    setSelectedError(row);
+-  };
+-
+   const triggerBackup = async () => {
+     setExporting(true);
+     try {
+@@ -174,30 +117,12 @@ export const SystemHealthPage: React.FC = () => {
+   };
+ 
+   const failedOutboxCount = outbox.filter((e) => e.status === "FAILED").length;
+-  const errorLogsCount = errorLogs.length;
+-
+-  const appTagColor = (app?: string) => {
+-    switch (String(app || "").toUpperCase()) {
+-      case "API":
+-        return "red";
+-      case "WEB":
+-        return "purple";
+-      case "MOBILE":
+-        return "green";
+-      case "PRODUCER":
+-        return "orange";
+-      case "ADMIN":
+-        return "blue";
+-      default:
+-        return "default";
+-    }
+-  };
+-
+   return (
+     <div>
+       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+-        <Title level={3} style={{ margin: 0 }}>System Health, Backups, Logs & Outbox</Title>
++        <Title level={3} style={{ margin: 0 }}>System Health, Backups & Outbox</Title>
+         <Space>
++          <Button icon={<LinkOutlined />} href="https://one.newrelic.com/" target="_blank" rel="noopener noreferrer">Open New Relic</Button>
+           <Button type="primary" icon={<DatabaseOutlined />} loading={exporting} onClick={triggerBackup}>
+             Export DB Backup
+           </Button>
+@@ -208,12 +133,12 @@ export const SystemHealthPage: React.FC = () => {
+       </div>
+ 
+       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+-        <Col xs={12} md={6}>
++        <Col xs={12} md={8}>
+           <Card>
+             <Statistic title="Backups Stored" value={rows.backups ? backups.length : "—"} prefix={<DatabaseOutlined />} />
+           </Card>
+         </Col>
+-        <Col xs={12} md={6}>
++        <Col xs={12} md={8}>
+           <Card>
+             <Statistic
+               title="Goose Migrations"
+@@ -222,17 +147,7 @@ export const SystemHealthPage: React.FC = () => {
+             />
+           </Card>
+         </Col>
+-        <Col xs={12} md={6}>
+-          <Card>
+-            <Statistic
+-              title="Captured Error Events"
+-              value={rows["error-logs"] ? errorLogsCount : "—"}
+-              prefix={<BugOutlined />}
+-              valueStyle={{ color: errorLogsCount > 0 ? "#ff4d4f" : "#52c41a" }}
+-            />
+-          </Card>
+-        </Col>
+-        <Col xs={12} md={6}>
++        <Col xs={12} md={8}>
+           <Card>
+             <Statistic
+               title="Failed Outbox Events"
+@@ -248,150 +163,6 @@ export const SystemHealthPage: React.FC = () => {
+         activeKey={activeTab}
+         onChange={(key) => setActiveTab(key as HealthTab)}
+         items={[
+-          {
+-            key: "error-logs",
+-            label: rows["error-logs"] ? `All Apps Error Logs (${errorLogs.length})` : "All Apps Error Logs",
+-            children: (
+-              <Space direction="vertical" size={16} style={{ width: "100%" }}>
+-                <Card
+-                  size="small"
+-                  title="Where to Check Logs (Admin, Producer, Web, Mobile & API)"
+-                  extra={
+-                    <Space>
+-                      <Button
+-                        size="small"
+-                        type="primary"
+-                        icon={<LinkOutlined />}
+-                        href="https://sentry.maxxpixels.com/"
+-                        target="_blank"
+-                      >
+-                        Open GlitchTip / Sentry
+-                      </Button>
+-                      <Button size="small" onClick={() => navigate("/admin-audit-logs")}>
+-                        Admin Action Audit Logs
+-                      </Button>
+-                    </Space>
+-                  }
+-                >
+-                  <Row gutter={[12, 12]}>
+-                    <Col xs={24} md={12}>
+-                      <div><strong>1. Sentry / GlitchTip (All 4 Live Projects):</strong> <a href="https://sentry.maxxpixels.com/" target="_blank" rel="noreferrer">https://sentry.maxxpixels.com/</a></div>
+-                      <div style={{ fontSize: 12, opacity: 0.78 }}>
+-                        Projects: <Tag>maxx-api</Tag> <Tag>maxx-web</Tag> <Tag>maxx-admin</Tag> (Admin + Producer) <Tag>maxx-mobile</Tag>
+-                      </div>
+-                    </Col>
+-                    <Col xs={24} md={12}>
+-                      <div><strong>2. Local Metrics &amp; Traces:</strong> Grafana <code>:3002</code> · Prometheus <code>:9090</code> · Jaeger <code>:16686</code></div>
+-                      <div style={{ fontSize: 12, opacity: 0.78 }}>
+-                        VPS live container logs: <Typography.Text code copyable>docker logs -f --tail=200 maxxpixels-api</Typography.Text> (or <code>maxxpixels-web</code> / <code>maxxpixels-admin</code> / <code>maxxpixels-nginx</code>)
+-                      </div>
+-                    </Col>
+-                  </Row>
+-                </Card>
+-
+-                <Card
+-                  extra={
+-                    <Space wrap>
+-                      <Input
+-                        prefix={<SearchOutlined />}
+-                        placeholder="Search Ref ID, path, email, error..."
+-                        value={errorSearch}
+-                        onChange={(e) => setErrorSearch(e.target.value)}
+-                        onPressEnter={searchErrors}
+-                        style={{ width: 240 }}
+-                      />
+-                      <Select
+-                        style={{ width: 140 }}
+-                        value={errorApp}
+-                        onChange={setErrorApp}
+-                        options={[
+-                          { value: "ALL", label: "All Apps" },
+-                          { value: "API", label: "Go API" },
+-                          { value: "WEB", label: "Web" },
+-                          { value: "MOBILE", label: "Mobile" },
+-                          { value: "PRODUCER", label: "Producer" },
+-                          { value: "ADMIN", label: "Admin" },
+-                        ]}
+-                      />
+-                      <Select
+-                        style={{ width: 130 }}
+-                        value={errorLevel}
+-                        onChange={setErrorLevel}
+-                        options={[
+-                          { value: "ALL", label: "All Levels" },
+-                          { value: "ERROR", label: "ERROR" },
+-                          { value: "WARN", label: "WARN" },
+-                        ]}
+-                      />
+-                    </Space>
+-                  }
+-                >
+-                  <Table
+-                    rowKey={(r) => String(r.id)}
+-                    loading={loading}
+-                    dataSource={errorLogs}
+-                    size="small"
+-                    pagination={{ pageSize: 15 }}
+-                    columns={[
+-                      {
+-                        title: "App",
+-                        dataIndex: "app",
+-                        width: 110,
+-                        render: (v) => <Tag color={appTagColor(v)}>{String(v || "API").toUpperCase()}</Tag>,
+-                      },
+-                      {
+-                        title: "Ref ID",
+-                        dataIndex: "referenceId",
+-                        width: 120,
+-                        render: (v) => (v ? <Tag color="volcano">{v}</Tag> : "—"),
+-                      },
+-                      {
+-                        title: "Summary / Path",
+-                        dataIndex: "message",
+-                        render: (v, r) => (
+-                          <div>
+-                            <div><strong>{v || r.rawError || "—"}</strong></div>
+-                            {(r.method || r.path) && (
+-                              <div style={{ fontSize: 12, opacity: 0.7 }}>
+-                                {[r.method, r.path].filter(Boolean).join(" ")}
+-                              </div>
+-                            )}
+-                          </div>
+-                        ),
+-                      },
+-                      {
+-                        title: "Status",
+-                        dataIndex: "statusCode",
+-                        width: 85,
+-                        render: (v) => (v ? <Tag color={Number(v) >= 500 ? "red" : "orange"}>{v}</Tag> : "—"),
+-                      },
+-                      {
+-                        title: "User",
+-                        dataIndex: "userEmail",
+-                        width: 180,
+-                        render: (v, r) => v || (r.userId ? `#${r.userId}` : "Guest"),
+-                      },
+-                      {
+-                        title: "Time",
+-                        dataIndex: "createdAt",
+-                        width: 170,
+-                        render: (v) => <Text type="secondary">{v ? new Date(v).toLocaleString() : "-"}</Text>,
+-                      },
+-                      {
+-                        title: "Inspect",
+-                        width: 90,
+-                        render: (_, r) => (
+-                          <Button size="small" icon={<EyeOutlined />} onClick={() => showError(r)}>
+-                            View
+-                          </Button>
+-                        ),
+-                      },
+-                    ]}
+-                  />
+-                </Card>
+-              </Space>
+-            ),
+-          },
+           {
+             key: "backups",
+             label: rows["backups"] ? `Backups (${backups.length})` : "Backups",
+@@ -485,54 +256,6 @@ export const SystemHealthPage: React.FC = () => {
+               </Card>
+             ),
+           },
+-          {
+-            key: "logs",
+-            label: rows["logs"] ? `Service Logs (${logs.length})` : "Service Logs",
+-            children: (
+-              <Card
+-                extra={
+-                  <Select
+-                    style={{ width: 150 }}
+-                    value={logLevel}
+-                    onChange={setLogLevel}
+-                    options={[
+-                      { value: "", label: "All Levels" },
+-                      { value: "INFO", label: "INFO" },
+-                      { value: "WARN", label: "WARN" },
+-                      { value: "ERROR", label: "ERROR" },
+-                    ]}
+-                  />
+-                }
+-              >
+-                <Table
+-                  rowKey={(r) => String(r.id)}
+-                  loading={loading}
+-                  dataSource={logs}
+-                  size="small"
+-                  columns={[
+-                    { title: "Service", dataIndex: "service", width: 150, render: (v) => <Tag color="geekblue">{v}</Tag> },
+-                    {
+-                      title: "Level",
+-                      dataIndex: "level",
+-                      width: 90,
+-                      render: (v) => {
+-                        const lv = (v || "INFO").toUpperCase();
+-                        return <Tag color={lv === "ERROR" ? "red" : lv === "WARN" ? "orange" : "blue"}>{lv}</Tag>;
+-                      },
+-                    },
+-                    { title: "Message", dataIndex: "message", ellipsis: true },
+-                    { title: "Trace ID", dataIndex: "traceId", width: 160, ellipsis: true },
+-                    {
+-                      title: "Time",
+-                      dataIndex: "createdAt",
+-                      width: 180,
+-                      render: (v) => <Text type="secondary">{v ? new Date(v).toLocaleString() : "-"}</Text>,
+-                    },
+-                  ]}
+-                />
+-              </Card>
+-            ),
+-          },
+           {
+             key: "outbox",
+             label: rows["outbox"] ? `Transactional Outbox (${outbox.length})` : "Transactional Outbox",
+@@ -588,51 +311,6 @@ export const SystemHealthPage: React.FC = () => {
+           },
+         ]}
+       />
+-      <Drawer
+-        title={inspectError ? `Error Telemetry ${inspectError.referenceId || ""}` : "Error Telemetry"}
+-        open={Boolean(inspectError)}
+-        onClose={() => setSelectedError(null)}
+-        width={620}
+-      >
+-        {detailError && <Alert type="error" title={detailError} style={{ marginBottom: 12 }} />}
+-        {selectedError && !errorDetail && !detailError && <Text type="secondary">Loading error details…</Text>}
+-        {inspectError && (
+-          <Descriptions size="small" column={1} bordered>
+-            <Descriptions.Item label="App">
+-              <Tag color={appTagColor(inspectError.app)}>{String(inspectError.app || "API").toUpperCase()}</Tag>
+-            </Descriptions.Item>
+-            <Descriptions.Item label="Level">{inspectError.level || "ERROR"}</Descriptions.Item>
+-            <Descriptions.Item label="Reference ID">{inspectError.referenceId || "—"}</Descriptions.Item>
+-            <Descriptions.Item label="Endpoint / Screen">
+-              {[inspectError.method, inspectError.path].filter(Boolean).join(" ") || "—"}
+-            </Descriptions.Item>
+-            <Descriptions.Item label="HTTP Status">{inspectError.statusCode || "—"}</Descriptions.Item>
+-            <Descriptions.Item label="User">
+-              {[inspectError.userEmail, inspectError.userId ? `#${inspectError.userId}` : ""].filter(Boolean).join(" · ") || "Guest"}
+-            </Descriptions.Item>
+-            <Descriptions.Item label="IP Address">{inspectError.ipAddress || "—"}</Descriptions.Item>
+-            <Descriptions.Item label="Friendly / Logged Summary">{inspectError.message || "—"}</Descriptions.Item>
+-            <Descriptions.Item label="Raw Technical Error">
+-              <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 12 }}>
+-                {inspectError.rawError || "—"}
+-              </pre>
+-            </Descriptions.Item>
+-            <Descriptions.Item label="Stack Trace">
+-              <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 11, maxHeight: 260, overflow: "auto" }}>
+-                {inspectError.stackTrace || "—"}
+-              </pre>
+-            </Descriptions.Item>
+-            <Descriptions.Item label="Extra Context">
+-              <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: 11 }}>
+-                {inspectError.extraJson || "—"}
+-              </pre>
+-            </Descriptions.Item>
+-            <Descriptions.Item label="Captured At">
+-              {inspectError.createdAt ? new Date(inspectError.createdAt).toLocaleString() : "—"}
+-            </Descriptions.Item>
+-          </Descriptions>
+-        )}
+-      </Drawer>
+     </div>
+   );
+ };
+diff --git a/apps/admin-refine/src/providers/api.ts b/apps/admin-refine/src/providers/api.ts
+index cba9eed..ffa3a30 100644
+--- a/apps/admin-refine/src/providers/api.ts
++++ b/apps/admin-refine/src/providers/api.ts
+@@ -1,4 +1,4 @@
+-import { captureAdminException } from "./sentry";
++import { captureAdminException } from "./monitoring";
+ 
+ export const API_BASE = (import.meta.env.VITE_API_URL || "/api/v1").replace(/^https?:\/\/[^/]+/i, "") || "/api/v1";
+ export const USER_KEY = "admin_user";
+diff --git a/apps/admin-refine/src/providers/auth.ts b/apps/admin-refine/src/providers/auth.ts
+index b082df7..8b37620 100644
+--- a/apps/admin-refine/src/providers/auth.ts
++++ b/apps/admin-refine/src/providers/auth.ts
+@@ -1,7 +1,7 @@
+ import { getPortalDeviceId } from "../utils/deviceInfo";
+ import type { AuthProvider } from "@refinedev/core";
+ import { API_BASE, apiGet, clearPortalSession, hasPortalSession, PortalHttpError, USER_KEY } from "./api";
+-import { captureAdminException, isProducerPortalContext, syncAdminSentryUser } from "./sentry";
++import { captureAdminException, isProducerPortalContext } from "./monitoring";
+ 
+ export async function hasAdminSession(): Promise<boolean> {
+   if (isProducerPortalContext() || !hasPortalSession()) return false;
+@@ -43,7 +43,6 @@ export const authProvider: AuthProvider = {
+ 
+       if (signedIn) {
+         localStorage.setItem(USER_KEY, JSON.stringify(user));
+-        syncAdminSentryUser();
+         return { success: true, redirectTo: "/dashboard" };
+       }
+ 
+@@ -62,7 +61,6 @@ export const authProvider: AuthProvider = {
+ 
+   logout: async () => {
+     await clearPortalSession();
+-    syncAdminSentryUser();
+     return { success: true, redirectTo: "/login" };
+   },
+ 
+@@ -103,7 +101,6 @@ export const authProvider: AuthProvider = {
+   onError: async (error: any) => {
+     if (error?.status === 401 || error?.status === 403) {
+       await clearPortalSession();
+-      syncAdminSentryUser();
+       return { error, logout: true, redirectTo: "/login" };
+     }
+     if (error?.status !== 404) {
+diff --git a/apps/admin-refine/src/providers/sentry.ts b/apps/admin-refine/src/providers/monitoring.ts
+similarity index 59%
+rename from apps/admin-refine/src/providers/sentry.ts
+rename to apps/admin-refine/src/providers/monitoring.ts
+index 278ba0c..aa271d5 100644
+--- a/apps/admin-refine/src/providers/sentry.ts
++++ b/apps/admin-refine/src/providers/monitoring.ts
+@@ -1,9 +1,6 @@
+-import * as Sentry from "@sentry/react";
+ import React from "react";
+ import { USER_KEY } from "./api";
+ 
+-let initialized = false;
+-
+ export function isProducerPortalContext(): boolean {
+   if (typeof window === "undefined") return false;
+   return (
+@@ -12,59 +9,6 @@ export function isProducerPortalContext(): boolean {
+   );
+ }
+ 
+-export function syncAdminSentryUser(): void {
+-  if (!initialized) return;
+-  try {
+-    const raw = localStorage.getItem(USER_KEY);
+-    if (!raw) {
+-      Sentry.setUser(null);
+-      return;
+-    }
+-    const u = JSON.parse(raw);
+-    if (u?.id || u?.email) {
+-      Sentry.setUser({
+-        id: u?.id !== undefined ? String(u.id) : undefined,
+-        email: u?.email || undefined,
+-        username: u?.fullName || u?.name || u?.email || undefined,
+-      });
+-    } else {
+-      Sentry.setUser(null);
+-    }
+-  } catch {
+-    Sentry.setUser(null);
+-  }
+-}
+-
+-export function initAdminSentry(): boolean {
+-  if (initialized) return true;
+-  const dsn = (import.meta.env.VITE_SENTRY_DSN || "").trim();
+-  if (!dsn) return false;
+-  try {
+-    const loopback = ["localhost", "127.0.0.1", "[::1]"];
+-    const dsnHost = new URL(dsn).hostname;
+-    if (loopback.includes(dsnHost) && !loopback.includes(window.location.hostname)) return false;
+-  } catch {
+-    return false;
+-  }
+-
+-  Sentry.init({
+-    dsn,
+-    environment: (import.meta.env.VITE_SENTRY_ENVIRONMENT || import.meta.env.MODE || "development").trim(),
+-    release: "maxx-admin@0.1.0",
+-    integrations: [Sentry.browserTracingIntegration()],
+-    tracesSampleRate: 0.1,
+-    ignoreErrors: [
+-      "ResizeObserver loop limit exceeded",
+-      "ResizeObserver loop completed with undelivered notifications",
+-      "Unauthorized",
+-    ],
+-  });
+-
+-  initialized = true;
+-  syncAdminSentryUser();
+-  return true;
+-}
+-
+ export function captureAdminException(error: unknown, extra?: Record<string, unknown>): void {
+   const isProducer = isProducerPortalContext();
+   const appTag = isProducer ? "PRODUCER" : "ADMIN";
+@@ -103,17 +47,6 @@ export function captureAdminException(error: unknown, extra?: Record<string, unk
+     }
+   }
+ 
+-  if (!initialized && !initAdminSentry()) return;
+-  syncAdminSentryUser();
+-  Sentry.withScope((scope) => {
+-    scope.setTag("portal", isProducer ? "producer" : "admin");
+-    if (extra) {
+-      for (const [k, v] of Object.entries(extra)) {
+-        scope.setExtra(k, v);
+-      }
+-    }
+-    Sentry.captureException(error);
+-  });
+ }
+ 
+ export function AdminErrorFallback({
+@@ -142,7 +75,7 @@ export function AdminErrorFallback({
+     React.createElement(
+       "p",
+       { style: { color: "#94a3b8", marginBottom: "16px", maxWidth: "480px" } },
+-      "We ran into a temporary issue loading this view. Our team has been notified."
++      "We ran into a temporary issue loading this view. Please try again."
+     ),
+     React.createElement(
+       "button",
+diff --git a/apps/mobile/README.md b/apps/mobile/README.md
+index 3e2c3f8..cd9bb8b 100755
+--- a/apps/mobile/README.md
++++ b/apps/mobile/README.md
+@@ -95,3 +95,13 @@ To learn more about React Native, take a look at the following resources:
+ - [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
+ - [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
+ - [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.
++
++## New Relic Android monitoring
++
++Android starts the native New Relic agent before React Native startup when a mobile application token is configured. JavaScript errors continue through the existing `/logs/client-error` backend pipeline; the two telemetry paths are independent.
++
++1. Create an Android mobile app (for example, `maxx-mobile-android`) in New Relic Mobile and obtain its **Android application token**, not the server ingest license key.
++2. Copy `android/app/newrelic.properties.example` to `android/app/newrelic.properties` and replace the empty value with that token. The local properties file is ignored by Git and also enables release R8 mapping uploads. CI can instead provide `NEWRELIC_ANDROID_APP_TOKEN` (mapping upload requires the local properties file).
++3. Rebuild the Android app, install it on a device, and verify its sessions and crash data in New Relic Mobile. Do not publish until the release build and telemetry have been verified.
++
++HTTP response-body capture, automatic Android log instrumentation, and WebView instrumentation are disabled. Automatic network request/error events are opt-in via `NEWRELIC_ANDROID_NETWORK_ENABLED=true` at build time; review signed playback URL paths and payment endpoints before enabling them. Without a mobile application token, the native agent does not start.
+diff --git a/apps/mobile/android/app/build.gradle b/apps/mobile/android/app/build.gradle
+index eb6ac90..c57a4c3 100755
+--- a/apps/mobile/android/app/build.gradle
++++ b/apps/mobile/android/app/build.gradle
+@@ -2,6 +2,32 @@ apply plugin: "com.android.application"
+ apply plugin: "org.jetbrains.kotlin.android"
+ apply plugin: "com.facebook.react"
+ apply plugin: "com.google.gms.google-services"
++apply plugin: "newrelic"
++
++// The mobile application token is different from the server-side ingest license key.
++def nrProperties = new Properties()
++def nrPropertiesFile = file("newrelic.properties")
++if (nrPropertiesFile.exists()) {
++    nrPropertiesFile.withInputStream { nrProperties.load(it) }
++}
++def nrLocalToken = (nrProperties.getProperty("com.newrelic.application_token") ?: "").trim()
++def nrEnvToken = (System.getenv("NEWRELIC_ANDROID_APP_TOKEN") ?: "").trim()
++if (nrLocalToken && nrEnvToken && nrLocalToken != nrEnvToken) {
++    throw new GradleException("Conflicting New Relic Android application tokens; use the same token for crashes and mapping uploads.")
++}
++def nrToken = nrEnvToken ?: nrLocalToken
++if (nrToken && !(nrToken ==~ /[0-9a-fA-F]{42}/)) {
++    throw new GradleException("Invalid New Relic Android application token; use the 42-character Mobile application token.")
++}
++def nrNetworkEnabled = (System.getenv("NEWRELIC_ANDROID_NETWORK_ENABLED") ?: "false").equalsIgnoreCase("true")
++
++newrelic {
++    // Avoid indiscriminate collection of Logcat and WebView URLs containing customer data.
++    logInstrumentationEnabled false
++    webviewInstrumentationEnabled false
++    // Local properties allow the plugin to upload the matching R8 map for release crashes.
++    uploadMapsForVariant(nrLocalToken ? "Release" : "")
++}
+ 
+ /**
+  * This is the configuration block to customize your React Native Android app.
+@@ -74,12 +100,17 @@ android {
+     compileSdk rootProject.ext.compileSdkVersion
+ 
+     namespace "com.maxxpixels"
++    buildFeatures {
++        buildConfig true
++    }
+     defaultConfig {
+         applicationId "com.maxxpixels"
+         minSdkVersion rootProject.ext.minSdkVersion
+         targetSdkVersion rootProject.ext.targetSdkVersion
+         versionCode 59
+         versionName "1.2.1"
++        buildConfigField "String", "NEW_RELIC_ANDROID_APP_TOKEN", '"' + nrToken + '"'
++        buildConfigField "boolean", "NEW_RELIC_ANDROID_NETWORK_ENABLED", nrNetworkEnabled.toString()
+ 
+         externalNativeBuild {
+             cmake {
+@@ -165,6 +196,7 @@ android {
+ dependencies {
+     // The version of react-native is set by the React Native Gradle Plugin
+     implementation("com.facebook.react:react-android")
++    implementation("com.newrelic.agent.android:agent-ndk:1.1.6")
+     implementation("androidx.activity:activity-ktx:1.9.3")
+ 
+     implementation("androidx.browser:browser:1.8.0")
+diff --git a/apps/mobile/android/app/newrelic.properties.example b/apps/mobile/android/app/newrelic.properties.example
+new file mode 100644
+index 0000000..e76ee7e
+--- /dev/null
++++ b/apps/mobile/android/app/newrelic.properties.example
+@@ -0,0 +1,3 @@
++# Copy to newrelic.properties (ignored by git) and paste the Android Mobile application token.
++# Do not use the server NEW_RELIC_LICENSE_KEY or a New Relic user API key.
++com.newrelic.application_token=
+diff --git a/apps/mobile/android/app/src/main/java/com/maxxpixels/MainApplication.kt b/apps/mobile/android/app/src/main/java/com/maxxpixels/MainApplication.kt
+index 217739e..bfece1d 100755
+--- a/apps/mobile/android/app/src/main/java/com/maxxpixels/MainApplication.kt
++++ b/apps/mobile/android/app/src/main/java/com/maxxpixels/MainApplication.kt
+@@ -8,6 +8,9 @@ import android.graphics.Bitmap
+ import android.media.AudioAttributes
+ import android.net.Uri
+ import android.os.Build
++import android.util.Log
++import com.newrelic.agent.android.NewRelic
++import com.newrelic.agent.android.FeatureFlag
+ import com.facebook.drawee.backends.pipeline.Fresco
+ import com.facebook.imagepipeline.core.ImagePipelineConfig
+ import com.facebook.react.PackageList
+@@ -31,11 +34,36 @@ class MainApplication : Application(), ReactApplication {
+ 
+   override fun onCreate() {
+     super.onCreate()
++    initNewRelic()
+     initFrescoBitmapOptimizations()
+     createNotificationChannels()
+     loadReactNative(this)
+   }
+ 
++  private fun initNewRelic() {
++    val token = BuildConfig.NEW_RELIC_ANDROID_APP_TOKEN
++    if (token.isBlank()) return
++
++    try {
++      NewRelic.enableFeature(FeatureFlag.NativeReporting)
++      NewRelic.disableFeature(FeatureFlag.HttpResponseBodyCaptureEnabled)
++      // Network events can contain playback-ticket URL paths. Enable only after a privacy review.
++      if (BuildConfig.NEW_RELIC_ANDROID_NETWORK_ENABLED) {
++        NewRelic.enableFeature(FeatureFlag.NetworkRequests)
++        NewRelic.enableFeature(FeatureFlag.NetworkErrorRequests)
++      } else {
++        NewRelic.disableFeature(FeatureFlag.NetworkRequests)
++        NewRelic.disableFeature(FeatureFlag.NetworkErrorRequests)
++      }
++      NewRelic.withApplicationToken(token)
++        .withCrashReportingEnabled(true)
++        .start(applicationContext)
++    } catch (error: Exception) {
++      // Monitoring must not block the OTT app from starting.
++      Log.w("MaxxPixels", "New Relic Android monitoring could not start")
++    }
++  }
++
+   private fun initFrescoBitmapOptimizations() {
+     try {
+       val pipelineConfig = ImagePipelineConfig.newBuilder(this)
+diff --git a/apps/mobile/android/build.gradle b/apps/mobile/android/build.gradle
+index b3ba490..8b3582a 100755
+--- a/apps/mobile/android/build.gradle
++++ b/apps/mobile/android/build.gradle
+@@ -16,6 +16,7 @@ buildscript {
+         classpath("com.facebook.react:react-native-gradle-plugin")
+         classpath("org.jetbrains.kotlin:kotlin-gradle-plugin")
+         classpath("com.google.gms:google-services:4.4.2")
++        classpath("com.newrelic.agent.android:agent-gradle-plugin:7.8.6")
+     }
+ }
+ 
+diff --git a/apps/mobile/src/core/config.ts b/apps/mobile/src/core/config.ts
+index 0f36c59..8e0be19 100755
+--- a/apps/mobile/src/core/config.ts
++++ b/apps/mobile/src/core/config.ts
+@@ -2,30 +2,6 @@ declare const process: any;
+ 
+ export class AppConfig {
+   private static _customBaseUrl?: string;
+-  private static _customSentryDsn?: string;
+-
+-  public static get sentryDsn(): string {
+-    if (this._customSentryDsn) return this._customSentryDsn;
+-    if (typeof process !== 'undefined') {
+-      const env = process.env as any;
+-      if (env?.MOBILE_SENTRY_DSN) return String(env.MOBILE_SENTRY_DSN).trim();
+-      if (env?.SENTRY_DSN) return String(env.SENTRY_DSN).trim();
+-    }
+-    return '';
+-  }
+-
+-  public static get sentryEnvironment(): string {
+-    if (typeof process !== 'undefined' && (process.env as any)?.SENTRY_ENVIRONMENT) {
+-      return String((process.env as any).SENTRY_ENVIRONMENT).trim();
+-    }
+-    return typeof __DEV__ !== 'undefined' && __DEV__ ? 'development' : 'production';
+-  }
+-
+-  public static setCustomSentryDsn(dsn: string) {
+-    const clean = dsn.trim();
+-    this._customSentryDsn = clean || undefined;
+-  }
+-
+   static appVersion: string = '1.2.1';
+ 
+   public static get apiBaseUrl(): string {
+diff --git a/apps/mobile/src/services/errorTrackerService.ts b/apps/mobile/src/services/errorTrackerService.ts
+index b78cde7..db2793e 100755
+--- a/apps/mobile/src/services/errorTrackerService.ts
++++ b/apps/mobile/src/services/errorTrackerService.ts
+@@ -1,13 +1,5 @@
+-import { Platform } from 'react-native';
+ import { AppConfig } from '../core/config';
+ import { AuthService } from './authService';
+-import {
+-  generateSentryEventId,
+-  parseStackFrames,
+-  sendSentryEnvelope,
+-  SentryBreadcrumb,
+-} from './sentryTransport';
+-
+ export interface ErrorContext {
+   screen?: string;
+   action?: string;
+@@ -15,26 +7,13 @@ export interface ErrorContext {
+   extra?: Record<string, any>;
+ }
+ 
+-const MAX_BREADCRUMBS = 30;
+-
+ class ErrorTrackerService {
+   private initialized = false;
+-  private breadcrumbs: SentryBreadcrumb[] = [];
+   private currentScreen: string | undefined;
+ 
+   public setCurrentScreen(screenName?: string) {
+     if (!screenName || screenName === this.currentScreen) return;
+     this.currentScreen = screenName;
+-    this.breadcrumbs.push({
+-      timestamp: Date.now() / 1000,
+-      category: 'navigation',
+-      message: `Navigated to ${screenName}`,
+-      level: 'info',
+-      data: { screen: screenName },
+-    });
+-    if (this.breadcrumbs.length > MAX_BREADCRUMBS) {
+-      this.breadcrumbs.shift();
+-    }
+   }
+ 
+   public init() {
+@@ -66,13 +45,8 @@ class ErrorTrackerService {
+     console.log('[ErrorTracker] Initialized Mobile Error Monitoring Pipeline.');
+   }
+ 
+-  public setDsn(dsn: string) {
+-    AppConfig.setCustomSentryDsn(dsn);
+-  }
+-
+-  public recordError(error: any, context?: ErrorContext) {
++  public recordError(error: any, context?: ErrorContext, level: 'INFO' | 'WARN' | 'ERROR' = 'ERROR') {
+     const errorMsg = error instanceof Error ? error.message : String(error || 'Unknown Error');
+-    const errorType = error instanceof Error ? error.name || 'Error' : 'Error';
+     const stack = error instanceof Error ? error.stack : undefined;
+     const userId = context?.userId || AuthService.user?.id || 'guest';
+     const timestamp = new Date().toISOString();
+@@ -108,7 +82,7 @@ class ErrorTrackerService {
+         },
+         body: JSON.stringify({
+           app: 'MOBILE',
+-          level: 'ERROR',
++          level,
+           method: typeof context?.extra?.method === 'string' ? context.extra.method : undefined,
+           path: reqPath,
+           statusCode: Number(context?.extra?.status || 0) || 0,
+@@ -121,76 +95,10 @@ class ErrorTrackerService {
+       }).catch(() => {});
+     }
+ 
+-    const dsn = AppConfig.sentryDsn;
+-    if (dsn) {
+-      const frames = parseStackFrames(stack);
+-      const isFatal = context?.action === 'FATAL_GLOBAL_ERROR';
+-      const tags: Record<string, string> = {
+-        os: Platform.OS,
+-        os_version: String(Platform.Version),
+-      };
+-      if (activeScreen) tags.screen = activeScreen;
+-      if (context?.action) tags.action = context.action;
+-
+-      void sendSentryEnvelope(dsn, {
+-        event_id: generateSentryEventId(),
+-        timestamp: Date.now() / 1000,
+-        platform: 'javascript',
+-        level: isFatal ? 'fatal' : 'error',
+-        environment: AppConfig.sentryEnvironment,
+-        release: `MaxxPixelsMobile@${AppConfig.appVersion}`,
+-        exception: {
+-          values: [
+-            {
+-              type: errorType,
+-              value: errorMsg,
+-              ...(frames.length > 0 ? { stacktrace: { frames } } : {}),
+-            },
+-          ],
+-        },
+-        user: {
+-          id: String(userId),
+-          email: AuthService.user?.email || undefined,
+-        },
+-        tags,
+-        extra: context?.extra,
+-        breadcrumbs: this.breadcrumbs.length > 0 ? { values: [...this.breadcrumbs] } : undefined,
+-      });
+-    }
+   }
+ 
+-  public captureMessage(
+-    message: string,
+-    level: 'info' | 'warning' | 'error' = 'error',
+-    context?: ErrorContext,
+-  ) {
+-    const dsn = AppConfig.sentryDsn;
+-    if (!dsn) return;
+-    const userId = context?.userId || AuthService.user?.id || 'guest';
+-    const activeScreen = context?.screen || this.currentScreen;
+-    const tags: Record<string, string> = {
+-      os: Platform.OS,
+-      os_version: String(Platform.Version),
+-    };
+-    if (activeScreen) tags.screen = activeScreen;
+-    if (context?.action) tags.action = context.action;
+-
+-    void sendSentryEnvelope(dsn, {
+-      event_id: generateSentryEventId(),
+-      timestamp: Date.now() / 1000,
+-      platform: 'javascript',
+-      level,
+-      environment: AppConfig.sentryEnvironment,
+-      release: `MaxxPixelsMobile@${AppConfig.appVersion}`,
+-      message: { formatted: message },
+-      user: {
+-        id: String(userId),
+-        email: AuthService.user?.email || undefined,
+-      },
+-      tags,
+-      extra: context?.extra,
+-      breadcrumbs: this.breadcrumbs.length > 0 ? { values: [...this.breadcrumbs] } : undefined,
+-    });
++  public captureMessage(message: string, level: 'info' | 'warning' | 'error' = 'error', context?: ErrorContext) {
++    this.recordError(new Error(message), context, level === 'warning' ? 'WARN' : level === 'info' ? 'INFO' : 'ERROR');
+   }
+ 
+   public logEvent(eventName: string, params?: Record<string, any>) {
+@@ -202,17 +110,6 @@ class ErrorTrackerService {
+       ...params,
+     };
+ 
+-    this.breadcrumbs.push({
+-      timestamp: Date.now() / 1000,
+-      category: 'rum.event',
+-      message: eventName,
+-      level: 'info',
+-      data: params,
+-    });
+-    if (this.breadcrumbs.length > MAX_BREADCRUMBS) {
+-      this.breadcrumbs.shift();
+-    }
+-
+     if (__DEV__) {
+       console.log('📊 [MOBILE RUM EVENT]', payload);
+     }
+diff --git a/apps/mobile/src/services/sentryTransport.ts b/apps/mobile/src/services/sentryTransport.ts
+deleted file mode 100644
+index 732d06e..0000000
+--- a/apps/mobile/src/services/sentryTransport.ts
++++ /dev/null
+@@ -1,173 +0,0 @@
+-export interface ParsedSentryDsn {
+-  protocol: string;
+-  publicKey: string;
+-  host: string;
+-  pathPrefix: string;
+-  projectId: string;
+-  envelopeUrl: string;
+-}
+-
+-export interface SentryBreadcrumb {
+-  timestamp: number;
+-  category: string;
+-  message: string;
+-  level?: 'info' | 'warning' | 'error';
+-  data?: Record<string, any>;
+-}
+-
+-export interface SentryEventPayload {
+-  event_id: string;
+-  timestamp: number;
+-  platform: 'javascript';
+-  level: 'fatal' | 'error' | 'warning' | 'info' | 'debug';
+-  environment?: string;
+-  release?: string;
+-  message?: { formatted: string };
+-  exception?: {
+-    values: Array<{
+-      type: string;
+-      value: string;
+-      stacktrace?: {
+-        frames: Array<{
+-          filename: string;
+-          function?: string;
+-          lineno?: number;
+-          colno?: number;
+-          in_app?: boolean;
+-        }>;
+-      };
+-    }>;
+-  };
+-  user?: {
+-    id?: string;
+-    email?: string;
+-    username?: string;
+-  };
+-  tags?: Record<string, string>;
+-  extra?: Record<string, any>;
+-  breadcrumbs?: { values: SentryBreadcrumb[] };
+-}
+-
+-let windowStartMs = 0;
+-let sentInWindow = 0;
+-const MAX_EVENTS_PER_MINUTE = 20;
+-
+-export function generateSentryEventId(): string {
+-  const hex = '0123456789abcdef';
+-  let out = '';
+-  for (let i = 0; i < 32; i++) {
+-    out += hex[Math.floor(Math.random() * 16)];
+-  }
+-  return out;
+-}
+-
+-export function parseSentryDsn(rawDsn: string): ParsedSentryDsn | null {
+-  try {
+-    const clean = rawDsn.trim();
+-    if (!clean) return null;
+-    const match = clean.match(/^(https?):\/\/([^@/?#]+)@([^/?#]+)(\/.*)?\/(\d+)(?:[?#].*)?$/i);
+-    if (!match) return null;
+-    const protocol = match[1].toLowerCase();
+-    const publicKey = match[2].split(':')[0];
+-    const host = match[3];
+-    const pathPrefix = (match[4] || '').replace(/\/+$/, '');
+-    const projectId = match[5];
+-    const envelopeUrl = `${protocol}://${host}${pathPrefix}/api/${projectId}/envelope/`;
+-    return { protocol, publicKey, host, pathPrefix, projectId, envelopeUrl };
+-  } catch {
+-    return null;
+-  }
+-}
+-
+-export function parseStackFrames(stack?: string) {
+-  if (!stack) return [];
+-  const lines = stack.split('\n').map((l) => l.trim()).filter(Boolean);
+-  const frames: Array<{
+-    filename: string;
+-    function?: string;
+-    lineno?: number;
+-    colno?: number;
+-    in_app: boolean;
+-  }> = [];
+-
+-  for (const line of lines) {
+-    // Match V8/Chrome/Hermes: "at fn (file:line:col)" or "at file:line:col" or "fn@file:line:col"
+-    let fn = '<anonymous>';
+-    let loc = '';
+-    const v8Match = line.match(/^at\s+(?:(.+?)\s+\((.+)\)|(.+))$/);
+-    if (v8Match) {
+-      if (v8Match[2]) {
+-        fn = v8Match[1];
+-        loc = v8Match[2];
+-      } else if (v8Match[3]) {
+-        loc = v8Match[3];
+-      }
+-    } else {
+-      const hermesMatch = line.match(/^([^@]*)@(.+)$/);
+-      if (hermesMatch) {
+-        fn = hermesMatch[1] || '<anonymous>';
+-        loc = hermesMatch[2];
+-      }
+-    }
+-    if (!loc) continue;
+-
+-    const lineColMatch = loc.match(/^(.*?):(\d+):(\d+)$/);
+-    if (lineColMatch) {
+-      frames.push({
+-        filename: lineColMatch[1],
+-        function: fn,
+-        lineno: Number(lineColMatch[2]),
+-        colno: Number(lineColMatch[3]),
+-        in_app: !lineColMatch[1].includes('node_modules'),
+-      });
+-    } else {
+-      frames.push({
+-        filename: loc,
+-        function: fn,
+-        in_app: !loc.includes('node_modules'),
+-      });
+-    }
+-  }
+-
+-  // Sentry expects oldest call frame first, innermost frame last.
+-  return frames.reverse();
+-}
+-
+-export async function sendSentryEnvelope(dsn: string, event: SentryEventPayload): Promise<boolean> {
+-  const parsed = parseSentryDsn(dsn);
+-  if (!parsed) return false;
+-
+-  const now = Date.now();
+-  if (now - windowStartMs > 60_000) {
+-    windowStartMs = now;
+-    sentInWindow = 0;
+-  }
+-  if (sentInWindow >= MAX_EVENTS_PER_MINUTE) {
+-    return false;
+-  }
+-  sentInWindow += 1;
+-
+-  try {
+-    const header = JSON.stringify({
+-      event_id: event.event_id,
+-      sent_at: new Date().toISOString(),
+-      dsn: dsn.trim(),
+-      sdk: { name: 'maxx.mobile.sentry', version: '1.0.37' },
+-    });
+-    const itemHeader = JSON.stringify({ type: 'event' });
+-    const itemPayload = JSON.stringify(event);
+-    const body = `${header}\n${itemHeader}\n${itemPayload}\n`;
+-
+-    const res = await fetch(parsed.envelopeUrl, {
+-      method: 'POST',
+-      headers: {
+-        'Content-Type': 'application/x-sentry-envelope',
+-        'X-Sentry-Auth': `Sentry sentry_version=7, sentry_client=maxx.mobile.sentry/1.0.37, sentry_key=${parsed.publicKey}`,
+-      },
+-      body,
+-    });
+-    return res.ok;
+-  } catch {
+-    return false;
+-  }
+-}
+diff --git a/apps/mobile/src/services/settingsService.ts b/apps/mobile/src/services/settingsService.ts
+index 4be5575..97498ad 100755
+--- a/apps/mobile/src/services/settingsService.ts
++++ b/apps/mobile/src/services/settingsService.ts
+@@ -1,5 +1,4 @@
+ import AsyncStorage from '@react-native-async-storage/async-storage';
+-import { AppConfig } from '../core/config';
+ import { ApiClient } from './apiClient';
+ 
+ export class SettingsService {
+@@ -61,12 +60,6 @@ export class SettingsService {
+             nested && typeof nested === 'object' && !Array.isArray(nested)
+               ? { ...data, ...nested }
+               : data;
+-          const remoteDsn =
+-            this.getRemoteSetting('mobile_sentry_dsn') ||
+-            this.getRemoteSetting('sentry_mobile_dsn');
+-          if (remoteDsn && !AppConfig.sentryDsn) {
+-            AppConfig.setCustomSentryDsn(remoteDsn);
+-          }
+           for (const listener of this._remoteListeners) listener();
+ 
+         }
+diff --git a/apps/web/Dockerfile b/apps/web/Dockerfile
+index e9163ec..71c5d98 100644
+--- a/apps/web/Dockerfile
++++ b/apps/web/Dockerfile
+@@ -24,8 +24,7 @@ ARG NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION=""
+ ARG NEXT_PUBLIC_GTM_ID="GTM-NCD2C9GP"
+ ARG NEXT_PUBLIC_RECAPTCHA_SITE_KEY=""
+ ARG NEXT_PUBLIC_EXTRA_IMAGE_HOSTS=""
+-ARG NEXT_PUBLIC_SENTRY_DSN=""
+-ARG NEXT_PUBLIC_SENTRY_ENVIRONMENT="production"
++ARG NEXT_PUBLIC_NEW_RELIC_BROWSER_ENABLED="false"
+ 
+ ENV API_BACKEND_URL=$API_BACKEND_URL
+ ENV NEXT_PUBLIC_API_BASE_URL=$NEXT_PUBLIC_API_BASE_URL
+@@ -41,10 +40,12 @@ ENV NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION=$NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION
+ ENV NEXT_PUBLIC_GTM_ID=$NEXT_PUBLIC_GTM_ID
+ ENV NEXT_PUBLIC_RECAPTCHA_SITE_KEY=$NEXT_PUBLIC_RECAPTCHA_SITE_KEY
+ ENV NEXT_PUBLIC_EXTRA_IMAGE_HOSTS=$NEXT_PUBLIC_EXTRA_IMAGE_HOSTS
+-ENV NEXT_PUBLIC_SENTRY_DSN=$NEXT_PUBLIC_SENTRY_DSN
+-ENV NEXT_PUBLIC_SENTRY_ENVIRONMENT=$NEXT_PUBLIC_SENTRY_ENVIRONMENT
++ENV NEXT_PUBLIC_NEW_RELIC_BROWSER_ENABLED=$NEXT_PUBLIC_NEW_RELIC_BROWSER_ENABLED
+ ENV NEXT_TELEMETRY_DISABLED=1
+ 
++RUN if [ "$NEXT_PUBLIC_NEW_RELIC_BROWSER_ENABLED" = "true" ]; then \
++      test -s public/newrelic-browser.js || (echo "Missing New Relic browser snippet: public/newrelic-browser.js" >&2; exit 1); \
++    fi
+ RUN npm run build
+ 
+ FROM node:22-alpine AS runner
+diff --git a/apps/web/lib/shared/api/client.ts b/apps/web/lib/shared/api/client.ts
+index cc3a815..0c0bc2f 100755
+--- a/apps/web/lib/shared/api/client.ts
++++ b/apps/web/lib/shared/api/client.ts
+@@ -62,7 +62,7 @@ export function setApiErrorReporter(
+ 
+ function reportApiError(error: Error, context: ApiErrorContext): void {
+   try {
+-    (error as { __sentryReported?: boolean }).__sentryReported = true;
++    (error as { __monitoringReported?: boolean }).__monitoringReported = true;
+     _apiErrorReporter?.(error, context);
+   } catch {
+     // never let telemetry break API requests
+@@ -215,7 +215,7 @@ async function performRequest<T>(
+           kind: 'http_5xx',
+           responseBody: envelope,
+         });
+-        (apiErr as { __sentryReported?: boolean }).__sentryReported = true;
++        (apiErr as { __monitoringReported?: boolean }).__monitoringReported = true;
+       }
+       throw apiErr;
+     }
+@@ -232,7 +232,7 @@ async function performRequest<T>(
+         status: 408,
+         kind: 'timeout',
+       });
+-      (timeoutErr as { __sentryReported?: boolean }).__sentryReported = true;
++      (timeoutErr as { __monitoringReported?: boolean }).__monitoringReported = true;
+       throw timeoutErr;
+     }
+     const rawMsg = err instanceof Error ? err.message : 'Request failed';
+@@ -245,7 +245,7 @@ async function performRequest<T>(
+       path: mappedPath,
+       kind: 'network',
+     });
+-    (normalized as { __sentryReported?: boolean }).__sentryReported = true;
++    (normalized as { __monitoringReported?: boolean }).__monitoringReported = true;
+     throw normalized;
+   } finally {
+     clearTimeout(timeoutId);
+@@ -304,7 +304,7 @@ function normalizeDataResponse<T>(resData: any): T {
+         kind: 'envelope_5xx',
+         responseBody: resData,
+       });
+-      (envErr as { __sentryReported?: boolean }).__sentryReported = true;
++      (envErr as { __monitoringReported?: boolean }).__monitoringReported = true;
+     }
+     throw envErr;
+   }
+diff --git a/apps/web/package-lock.json b/apps/web/package-lock.json
+index 52a5d46..192a267 100755
+--- a/apps/web/package-lock.json
++++ b/apps/web/package-lock.json
+@@ -20,7 +20,6 @@
+         "@radix-ui/react-slider": "^1.3.6",
+         "@radix-ui/react-slot": "^1.2.4",
+         "@radix-ui/react-tabs": "^1.1.13",
+-        "@sentry/browser": "^11.23.0",
+         "@tanstack/react-query": "^5.62.8",
+         "class-variance-authority": "^0.7.1",
+         "clsx": "^2.1.1",
+@@ -4894,96 +4893,6 @@
+       "dev": true,
+       "license": "MIT"
+     },
+-    "node_modules/@sentry/browser": {
+-      "version": "11.23.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/browser/-/browser-11.23.0.tgz",
+-      "integrity": "sha512-17XYuWpWDQbgnenhk3Hj/CLw4q4L9BVjHv0YXyc2zp5xFWKu1CShKO4Ox+GBCFsz2d9IKc+9uHzBeQIyWm8jfw==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@sentry/browser-utils": "11.23.0",
+-        "@sentry/conventions": "^0.37.0",
+-        "@sentry/core": "11.23.0",
+-        "@sentry/feedback": "11.23.0",
+-        "@sentry/replay": "11.23.0",
+-        "@sentry/replay-canvas": "11.23.0"
+-      },
+-      "engines": {
+-        "node": ">=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0"
+-      }
+-    },
+-    "node_modules/@sentry/browser-utils": {
+-      "version": "11.23.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/browser-utils/-/browser-utils-11.23.0.tgz",
+-      "integrity": "sha512-fzBYhY8uSjbDPdXB8a2SYHgCLgDZ02/Q3ncBZpBtLMtYvdxGFjRnN7uYKRPo562AVSIoprsFMlCCI/8LwQ7sXw==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@sentry/conventions": "^0.37.0",
+-        "@sentry/core": "11.23.0",
+-        "web-vitals": "^6.2.3"
+-      },
+-      "engines": {
+-        "node": ">=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0"
+-      }
+-    },
+-    "node_modules/@sentry/conventions": {
+-      "version": "0.37.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/conventions/-/conventions-0.37.0.tgz",
+-      "integrity": "sha512-5bJK79u1g3ATUn9pbv7v5DrBSBjc30Ae9NkjSj6YhR6PlZO80gHyppXnl7O6hsujwuRHhb9hVWIUA1dlkD1YFQ==",
+-      "license": "MIT",
+-      "engines": {
+-        "node": ">=14"
+-      }
+-    },
+-    "node_modules/@sentry/core": {
+-      "version": "11.23.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/core/-/core-11.23.0.tgz",
+-      "integrity": "sha512-P3n6gGJXkTWvymroIVaQjk5O9yMngLONxHT8kn9B2ehgLytgCi1R0wgy2EVVfVnrCSFI9OPkaxX4ZwZYGMrz0w==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@sentry/conventions": "^0.37.0"
+-      },
+-      "engines": {
+-        "node": ">=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0"
+-      }
+-    },
+-    "node_modules/@sentry/feedback": {
+-      "version": "11.23.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/feedback/-/feedback-11.23.0.tgz",
+-      "integrity": "sha512-h/YRy7Rh9naFtm31SRiHPKeBzMC8EAsvkLBCZCPAspr4dnKgppsG4DZ/Ue9Hgq7Nm6b6UiirX8kNCb5s9RGpTw==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@sentry/core": "11.23.0"
+-      },
+-      "engines": {
+-        "node": ">=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0"
+-      }
+-    },
+-    "node_modules/@sentry/replay": {
+-      "version": "11.23.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/replay/-/replay-11.23.0.tgz",
+-      "integrity": "sha512-47KlYa22h8H2SDfxW9oZj/pwa3/L1i53bZvZ2oYo1Zl8P7LxtWYJeMfV4JXduZw77aer4vZmOoYtnBnPFJCAuA==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@sentry/browser-utils": "11.23.0",
+-        "@sentry/core": "11.23.0"
+-      },
+-      "engines": {
+-        "node": ">=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0"
+-      }
+-    },
+-    "node_modules/@sentry/replay-canvas": {
+-      "version": "11.23.0",
+-      "resolved": "https://registry.npmjs.org/@sentry/replay-canvas/-/replay-canvas-11.23.0.tgz",
+-      "integrity": "sha512-/ALENldTNCNrqeuRX5hdaJ3Ci+yKC8m9XmqbxDFeW7FZ4yxiBVmhAHnCs0cuQDzZNDf1XDhyNkaVBgNeHPbIAg==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@sentry/core": "11.23.0",
+-        "@sentry/replay": "11.23.0"
+-      },
+-      "engines": {
+-        "node": ">=20.19.0 <22.0.0 || >=22.12.0 <23.0.0 || >=23.2.0"
+-      }
+-    },
+     "node_modules/@swc/helpers": {
+       "version": "0.5.24",
+       "resolved": "https://registry.npmjs.org/@swc/helpers/-/helpers-0.5.24.tgz",
+diff --git a/apps/web/package.json b/apps/web/package.json
+index 7a5ac7a..6e5d53f 100755
+--- a/apps/web/package.json
++++ b/apps/web/package.json
+@@ -24,7 +24,6 @@
+     "@radix-ui/react-slider": "^1.3.6",
+     "@radix-ui/react-slot": "^1.2.4",
+     "@radix-ui/react-tabs": "^1.1.13",
+-    "@sentry/browser": "^11.23.0",
+     "@tanstack/react-query": "^5.62.8",
+     "class-variance-authority": "^0.7.1",
+     "clsx": "^2.1.1",
+@@ -43,7 +42,9 @@
+     "zustand": "^5.0.2"
+   },
+   "overrides": {
+-    "@firebase/firestore": { "@grpc/grpc-js": "^1.13.6" }
++    "@firebase/firestore": {
++      "@grpc/grpc-js": "^1.13.6"
++    }
+   },
+   "devDependencies": {
+     "@next/bundle-analyzer": "16.5.0",
+diff --git a/apps/web/src/app/error.tsx b/apps/web/src/app/error.tsx
+index c0f1e5a..2a2e935 100644
+--- a/apps/web/src/app/error.tsx
++++ b/apps/web/src/app/error.tsx
+@@ -2,7 +2,7 @@
+ 
+ import Link from 'next/link';
+ import { useEffect } from 'react';
+-import { captureWebException } from '@/lib/sentry';
++import { captureWebException } from '@/lib/monitoring';
+ 
+ export default function AppError({
+   error,
+diff --git a/apps/web/src/app/global-error.tsx b/apps/web/src/app/global-error.tsx
+index c45b88f..5930459 100644
+--- a/apps/web/src/app/global-error.tsx
++++ b/apps/web/src/app/global-error.tsx
+@@ -1,7 +1,7 @@
+ 'use client';
+ 
+ import { useEffect } from 'react';
+-import { captureWebException } from '@/lib/sentry';
++import { captureWebException } from '@/lib/monitoring';
+ 
+ export default function GlobalError({
+   error,
+diff --git a/apps/web/src/app/layout.tsx b/apps/web/src/app/layout.tsx
+index 537fc54..f4ab337 100755
+--- a/apps/web/src/app/layout.tsx
++++ b/apps/web/src/app/layout.tsx
+@@ -75,6 +75,9 @@ export default function RootLayout({ children }: { children: React.ReactNode })
+   return (
+     <html lang="en" className={`dark ${inter.variable} ${outfit.variable}`} suppressHydrationWarning>
+       <head>
++        {process.env.NEXT_PUBLIC_NEW_RELIC_BROWSER_ENABLED === 'true' && (
++          <Script id="new-relic-browser" src="/newrelic-browser.js" strategy="beforeInteractive" />
++        )}
+         {/* Google Tag Manager & gtag dataLayer */}
+         <script
+           async
+diff --git a/apps/web/src/instrumentation.ts b/apps/web/src/instrumentation.ts
+index 1969f9e..de75aa5 100644
+--- a/apps/web/src/instrumentation.ts
++++ b/apps/web/src/instrumentation.ts
+@@ -1,11 +1,11 @@
+ export async function register() {
+   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+ 
+-  const g = globalThis as typeof globalThis & { __maxxSentryServerRegistered?: boolean };
+-  if (g.__maxxSentryServerRegistered) return;
+-  g.__maxxSentryServerRegistered = true;
++  const g = globalThis as typeof globalThis & { __maxxMonitoringServerRegistered?: boolean };
++  if (g.__maxxMonitoringServerRegistered) return;
++  g.__maxxMonitoringServerRegistered = true;
+ 
+-  const { captureServerException } = await import('@/lib/sentry-server');
++  const { captureServerException } = await import('@/lib/monitoring-server');
+ 
+   process.on('unhandledRejection', (reason) => {
+     void captureServerException(reason, { tags: { mechanism: 'unhandledRejection' } });
+diff --git a/apps/web/src/lib/monitoring-server.ts b/apps/web/src/lib/monitoring-server.ts
+new file mode 100644
+index 0000000..b3d9674
+--- /dev/null
++++ b/apps/web/src/lib/monitoring-server.ts
+@@ -0,0 +1,21 @@
++/** Sends only a normalized server event; no exception text, user or request data. */
++export async function captureServerException(
++  _err: unknown,
++  context?: { tags?: Record<string, string> },
++): Promise<void> {
++  if (process.env.NEW_RELIC_LOGS_ENABLED?.trim().toLowerCase() !== 'true') return;
++  const key = process.env.NEW_RELIC_LICENSE_KEY?.trim();
++  if (!key) return;
++  const region = (process.env.NEW_RELIC_REGION || 'US').trim().toUpperCase();
++  if (region !== 'US' && region !== 'EU') return;
++  const endpoint = region === 'EU' ? 'https://log-api.eu.newrelic.com/log/v1' : 'https://log-api.newrelic.com/log/v1';
++  const mechanism = context?.tags?.mechanism;
++  try {
++    const response = await fetch(endpoint, {
++      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3000),
++      headers: { 'Content-Type': 'application/json', 'Api-Key': key },
++      body: JSON.stringify({ timestamp: Date.now(), message: 'MaxxPixels WEB server reported ERROR', app: 'WEB', level: 'ERROR', 'service.name': 'maxx-web-server', mechanism: mechanism === 'uncaughtException' || mechanism === 'unhandledRejection' ? mechanism : 'server' }),
++    });
++    if (!response.ok) console.warn('New Relic web server log delivery failed:', response.status);
++  } catch { console.warn('New Relic web server log delivery failed'); }
++}
+diff --git a/apps/web/src/lib/monitoring.ts b/apps/web/src/lib/monitoring.ts
+new file mode 100644
+index 0000000..8e0eee4
+--- /dev/null
++++ b/apps/web/src/lib/monitoring.ts
+@@ -0,0 +1,40 @@
++import { getUserToken } from '@ott/shared';
++
++export function captureWebException(
++  error: unknown,
++  context?: {
++    tags?: Record<string, string>;
++    extra?: Record<string, unknown>;
++  },
++): void {
++  if (typeof window !== 'undefined') {
++    const rawPath = String(context?.extra?.path || window.location.pathname || '');
++    if (!rawPath.includes('logs/client-error')) {
++      const token = getUserToken();
++      const errMsg = error instanceof Error ? error.message : String(error || 'Web error');
++      const errStack = error instanceof Error ? error.stack || '' : '';
++      const statusCode =
++        typeof (error as { status?: unknown })?.status === 'number'
++          ? (error as { status: number }).status
++          : Number(context?.extra?.status || 0);
++      void fetch('/api/v1/logs/client-error', {
++        method: 'POST',
++        headers: {
++          'Content-Type': 'application/json',
++          ...(token ? { Authorization: token.startsWith('Bearer ') ? token : `Bearer ${token}` } : {}),
++        },
++        body: JSON.stringify({
++          app: 'WEB',
++          level: 'ERROR',
++          method: typeof context?.extra?.method === 'string' ? context.extra.method : undefined,
++          path: rawPath,
++          statusCode: Number.isFinite(statusCode) ? statusCode : 0,
++          message: errMsg,
++          rawError: errMsg,
++          stackTrace: errStack,
++          extra: { ...(context?.tags ? { tags: context.tags } : {}), ...(context?.extra || {}) },
++        }),
++      }).catch(() => {});
++    }
++  }
++}
+diff --git a/apps/web/src/lib/sentry-server.ts b/apps/web/src/lib/sentry-server.ts
+deleted file mode 100644
+index 4eb4632..0000000
+--- a/apps/web/src/lib/sentry-server.ts
++++ /dev/null
+@@ -1,88 +0,0 @@
+-function generateEventId(): string {
+-  if (typeof globalThis.crypto?.randomUUID === 'function') {
+-    return globalThis.crypto.randomUUID().replace(/-/g, '');
+-  }
+-  const hex = '0123456789abcdef';
+-  let out = '';
+-  for (let i = 0; i < 32; i++) {
+-    out += hex[Math.floor(Math.random() * 16)];
+-  }
+-  return out;
+-}
+-
+-function parseDsn(raw: string): { publicKey: string; envelopeUrl: string } | null {
+-  try {
+-    const clean = raw.trim();
+-    if (!clean) return null;
+-    const u = new URL(clean);
+-    const projectId = u.pathname.replace(/^\/+|\/+$/g, '');
+-    const publicKey = u.username;
+-    if (!publicKey || !projectId) return null;
+-    const envelopeUrl = `${u.protocol}//${u.host}/api/${projectId}/envelope/`;
+-    return { publicKey, envelopeUrl };
+-  } catch {
+-    return null;
+-  }
+-}
+-
+-export async function captureServerException(
+-  err: unknown,
+-  context?: { tags?: Record<string, string>; extra?: Record<string, unknown> },
+-): Promise<void> {
+-  const rawDsn =
+-    process.env.SENTRY_WEB_SERVER_DSN?.trim() ||
+-    process.env.NEXT_PUBLIC_SENTRY_DSN?.trim() ||
+-    '';
+-  const parsed = parseDsn(rawDsn);
+-  if (!parsed) return;
+-
+-  const errorObj = err instanceof Error ? err : new Error(String(err || 'Server error'));
+-  const eventId = generateEventId();
+-  const environment =
+-    process.env.SENTRY_ENVIRONMENT?.trim() ||
+-    process.env.NEXT_PUBLIC_SENTRY_ENVIRONMENT?.trim() ||
+-    process.env.NODE_ENV ||
+-    'production';
+-
+-  const header = JSON.stringify({
+-    event_id: eventId,
+-    sent_at: new Date().toISOString(),
+-    dsn: rawDsn,
+-    sdk: { name: 'maxx.web.server', version: '0.1.0' },
+-  });
+-  const itemHeader = JSON.stringify({ type: 'event' });
+-  const payload = JSON.stringify({
+-    event_id: eventId,
+-    timestamp: Date.now() / 1000,
+-    platform: 'node',
+-    level: 'error',
+-    environment,
+-    release: 'maxx-web@0.1.0',
+-    exception: {
+-      values: [
+-        {
+-          type: errorObj.name || 'Error',
+-          value: errorObj.message,
+-        },
+-      ],
+-    },
+-    tags: { runtime: 'nextjs-server', ...(context?.tags || {}) },
+-    extra: {
+-      ...(errorObj.stack ? { stack: errorObj.stack } : {}),
+-      ...(context?.extra || {}),
+-    },
+-  });
+-
+-  try {
+-    await fetch(parsed.envelopeUrl, {
+-      method: 'POST',
+-      headers: {
+-        'Content-Type': 'application/x-sentry-envelope',
+-        'X-Sentry-Auth': `Sentry sentry_version=7, sentry_client=maxx.web.server/0.1.0, sentry_key=${parsed.publicKey}`,
+-      },
+-      body: `${header}\n${itemHeader}\n${payload}\n`,
+-    });
+-  } catch {
+-    // never crash server on telemetry failure
+-  }
+-}
+diff --git a/apps/web/src/lib/sentry.ts b/apps/web/src/lib/sentry.ts
+deleted file mode 100644
+index 5c8c626..0000000
+--- a/apps/web/src/lib/sentry.ts
++++ /dev/null
+@@ -1,100 +0,0 @@
+-import * as Sentry from '@sentry/browser';
+-import { getUserToken } from '@ott/shared';
+-
+-let initialized = false;
+-
+-export function initWebSentry(): boolean {
+-  if (typeof window === 'undefined') return false;
+-  if (initialized) return true;
+-
+-  const dsn = (process.env.NEXT_PUBLIC_SENTRY_DSN || '').trim();
+-  if (!dsn) return false;
+-
+-  Sentry.init({
+-    dsn,
+-    environment:
+-      (process.env.NEXT_PUBLIC_SENTRY_ENVIRONMENT || '').trim() ||
+-      process.env.NODE_ENV ||
+-      'development',
+-    release: 'maxx-web@0.1.0',
+-    integrations: [Sentry.browserTracingIntegration()],
+-    tracesSampleRate: 0.1,
+-    ignoreErrors: [
+-      'ResizeObserver loop limit exceeded',
+-      'ResizeObserver loop completed with undelivered notifications',
+-      'AbortError',
+-      'Non-Error promise rejection captured',
+-    ],
+-  });
+-
+-  initialized = true;
+-  return true;
+-}
+-
+-export function captureWebException(
+-  error: unknown,
+-  context?: {
+-    tags?: Record<string, string>;
+-    extra?: Record<string, unknown>;
+-  },
+-): void {
+-  if (typeof window !== 'undefined') {
+-    const rawPath = String(context?.extra?.path || window.location.pathname || '');
+-    if (!rawPath.includes('logs/client-error')) {
+-      const token = getUserToken();
+-      const errMsg = error instanceof Error ? error.message : String(error || 'Web error');
+-      const errStack = error instanceof Error ? error.stack || '' : '';
+-      const statusCode =
+-        typeof (error as { status?: unknown })?.status === 'number'
+-          ? (error as { status: number }).status
+-          : Number(context?.extra?.status || 0);
+-      void fetch('/api/v1/logs/client-error', {
+-        method: 'POST',
+-        headers: {
+-          'Content-Type': 'application/json',
+-          ...(token ? { Authorization: token.startsWith('Bearer ') ? token : `Bearer ${token}` } : {}),
+-        },
+-        body: JSON.stringify({
+-          app: 'WEB',
+-          level: 'ERROR',
+-          method: typeof context?.extra?.method === 'string' ? context.extra.method : undefined,
+-          path: rawPath,
+-          statusCode: Number.isFinite(statusCode) ? statusCode : 0,
+-          message: errMsg,
+-          rawError: errMsg,
+-          stackTrace: errStack,
+-          extra: { ...(context?.tags ? { tags: context.tags } : {}), ...(context?.extra || {}) },
+-        }),
+-      }).catch(() => {});
+-    }
+-  }
+-  if (!initWebSentry()) return;
+-  Sentry.withScope((scope) => {
+-    if (context?.tags) {
+-      for (const [k, v] of Object.entries(context.tags)) {
+-        scope.setTag(k, v);
+-      }
+-    }
+-    if (context?.extra) {
+-      for (const [k, v] of Object.entries(context.extra)) {
+-        scope.setExtra(k, v);
+-      }
+-    }
+-    Sentry.captureException(error);
+-  });
+-}
+-
+-export function setWebSentryUser(
+-  user: { id?: string | number; email?: string; username?: string } | null,
+-): void {
+-  if (!initWebSentry()) return;
+-  if (!user || !user.id) {
+-    Sentry.setUser(null);
+-    return;
+-  }
+-  Sentry.setUser({
+-    id: String(user.id),
+-    email: user.email || undefined,
+-    username: user.username || undefined,
+-  });
+-}
+diff --git a/apps/web/src/providers/AppProviders.tsx b/apps/web/src/providers/AppProviders.tsx
+index b4cbd4c..52c9577 100755
+--- a/apps/web/src/providers/AppProviders.tsx
++++ b/apps/web/src/providers/AppProviders.tsx
+@@ -3,17 +3,17 @@
+ import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+ import { useState } from 'react';
+ import { initApiFromEnv } from '@/lib/api-init';
+-import { captureWebException } from '@/lib/sentry';
++import { captureWebException } from '@/lib/monitoring';
+ import { AnalyticsProvider } from './AnalyticsProvider';
+ import { OneSignalProvider } from './OneSignalProvider';
+-import { SentryProvider } from './SentryProvider';
++import { MonitoringProvider } from './MonitoringProvider';
+ 
+ import { ScreenSecurityGuard } from '@/components/security/ScreenSecurityGuard';
+ 
+ initApiFromEnv();
+ 
+ function shouldCaptureQueryError(error: unknown): boolean {
+-  if (!error || (error as { __sentryReported?: boolean }).__sentryReported) {
++  if (!error || (error as { __monitoringReported?: boolean }).__monitoringReported) {
+     return false;
+   }
+   const status = (error as { status?: number })?.status;
+@@ -64,7 +64,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
+   return (
+     <QueryClientProvider client={queryClient}>
+       <AnalyticsProvider>
+-        <SentryProvider />
++        <MonitoringProvider />
+         <OneSignalProvider />
+         <ScreenSecurityGuard>
+           {children}
+diff --git a/apps/web/src/providers/SentryProvider.tsx b/apps/web/src/providers/MonitoringProvider.tsx
+similarity index 53%
+rename from apps/web/src/providers/SentryProvider.tsx
+rename to apps/web/src/providers/MonitoringProvider.tsx
+index 7f5a426..5f0dc59 100644
+--- a/apps/web/src/providers/SentryProvider.tsx
++++ b/apps/web/src/providers/MonitoringProvider.tsx
+@@ -2,14 +2,11 @@
+ 
+ import { useEffect } from 'react';
+ import { setApiErrorReporter } from '@ott/shared';
+-import { useStoredUser } from '@/lib/auth';
+-import { captureWebException, initWebSentry, setWebSentryUser } from '@/lib/sentry';
++import { captureWebException } from '@/lib/monitoring';
+ 
+-export function SentryProvider() {
+-  const { user, isReady } = useStoredUser();
++export function MonitoringProvider() {
+ 
+   useEffect(() => {
+-    initWebSentry();
+     setApiErrorReporter((err, ctx) => {
+       captureWebException(err, {
+         tags: {
+@@ -24,23 +21,16 @@ export function SentryProvider() {
+         },
+       });
+     });
++    const onError = (event: ErrorEvent) => captureWebException(event.error || new Error('Window error'));
++    const onRejection = (event: PromiseRejectionEvent) => captureWebException(event.reason);
++    window.addEventListener('error', onError);
++    window.addEventListener('unhandledrejection', onRejection);
+     return () => {
++      window.removeEventListener('error', onError);
++      window.removeEventListener('unhandledrejection', onRejection);
+       setApiErrorReporter(null);
+     };
+   }, []);
+ 
+-  useEffect(() => {
+-    if (!isReady) return;
+-    if (user?.id) {
+-      setWebSentryUser({
+-        id: user.id,
+-        email: user.email || undefined,
+-        username: user.full_name || undefined,
+-      });
+-    } else {
+-      setWebSentryUser(null);
+-    }
+-  }, [isReady, user?.id, user?.email, user?.full_name]);
+-
+   return null;
+ }
+diff --git a/deploy.sh b/deploy.sh
+index 59e4c34..da6c349 100755
+--- a/deploy.sh
++++ b/deploy.sh
+@@ -81,6 +81,18 @@ while IFS= read -r line || [[ -n "$line" ]]; do
+   fi
+ done < .env
+ 
++# New Relic replaces Sentry in the current application build. Do not deploy
++# this release without a server-only license and explicitly enabled ingestion.
++CHECK_MONITORING=false
++if (( ${#SERVICES[@]} == 0 )); then CHECK_MONITORING=true; fi
++for service in "${SERVICES[@]}"; do
++  case "$service" in api|web|admin) CHECK_MONITORING=true ;; esac
++done
++if [[ "$CHECK_MONITORING" == true ]] && [[ "${NEW_RELIC_LOGS_ENABLED:-false}" != "true" || -z "${NEW_RELIC_LICENSE_KEY:-}" || "${NEW_RELIC_LICENSE_KEY:-}" == NRJS-* ]]; then
++  echo "ERROR: New Relic server ingest is not configured. Set NEW_RELIC_LOGS_ENABLED=true and NEW_RELIC_LICENSE_KEY in the private server environment." >&2
++  exit 1
++fi
++
+ if [[ -z "${DATABASE_URL:-}" ]]; then
+   echo "WARNING: DATABASE_URL not set in .env; docker-compose defaults may be used." >&2
+ fi
+diff --git a/docker-compose.newrelic.yml b/docker-compose.newrelic.yml
+new file mode 100644
+index 0000000..3a56815
+--- /dev/null
++++ b/docker-compose.newrelic.yml
+@@ -0,0 +1,31 @@
++# Opt-in telemetry: docker compose -f docker-compose.yml -f docker-compose.newrelic.yml --profile newrelic up -d newrelic-metrics
++services:
++  newrelic-metrics:
++    profiles: ["newrelic"]
++    image: otel/opentelemetry-collector-contrib:0.144.0
++    restart: unless-stopped
++    command: ["--config=/etc/otelcol-contrib/config.yaml"]
++    environment:
++      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}
++      NEW_RELIC_OTLP_ENDPOINT: ${NEW_RELIC_OTLP_ENDPOINT:-https://otlp.nr-data.net:4318}
++      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
++    volumes:
++      - ./infra/newrelic/redis-games.yaml:/etc/otelcol-contrib/config.yaml:ro
++    networks: [maxx-net]
++    depends_on:
++      redis:
++        condition: service_healthy
++  newrelic-kafka:
++    profiles: ["newrelic-kafka"]
++    image: otel/opentelemetry-collector-contrib:0.144.0
++    restart: unless-stopped
++    command: ["--config=/etc/otelcol-contrib/config.yaml"]
++    environment:
++      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}
++      NEW_RELIC_OTLP_ENDPOINT: ${NEW_RELIC_OTLP_ENDPOINT:-https://otlp.nr-data.net:4318}
++    volumes:
++      - ./infra/newrelic/kafka.yaml:/etc/otelcol-contrib/config.yaml:ro
++    networks: [maxx-net]
++    depends_on:
++      kafka:
++        condition: service_healthy
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 6cd1918..48eb6a4 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -90,10 +90,6 @@ services:
+       GDRIVE_REDIRECT_URI: ${GDRIVE_REDIRECT_URI:-https://admin.maxxpixels.com/api/gdrive/callback}
+       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://maxxpixels.com,https://www.maxxpixels.com,https://admin.maxxpixels.com,https://producer.maxxpixels.com,http://localhost:3001,http://localhost:4200,http://127.0.0.1:3001,http://127.0.0.1:4200}
+       FCM_SERVICE_ACCOUNT_PATH: /app/google-services.json
+-      SENTRY_DSN: ${SENTRY_DSN:-}
+-      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-${GO_ENV:-production}}
+-      SENTRY_RELEASE: ${SENTRY_RELEASE:-maxx-api@1.0.0}
+-      MOBILE_SENTRY_DSN: ${MOBILE_SENTRY_DSN:-}
+     volumes:
+       - ./services/go-monolith/credentials.json:/app/credentials.json:ro
+       - ./services/go-monolith/data:/app/data
+@@ -181,8 +177,7 @@ services:
+         NEXT_PUBLIC_GTM_ID: ${NEXT_PUBLIC_GTM_ID:-GTM-NCD2C9GP}
+         NEXT_PUBLIC_RECAPTCHA_SITE_KEY: ${NEXT_PUBLIC_RECAPTCHA_SITE_KEY:-}
+         NEXT_PUBLIC_EXTRA_IMAGE_HOSTS: ${NEXT_PUBLIC_EXTRA_IMAGE_HOSTS:-}
+-        NEXT_PUBLIC_SENTRY_DSN: ${NEXT_PUBLIC_SENTRY_DSN:-}
+-        NEXT_PUBLIC_SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
++        NEXT_PUBLIC_NEW_RELIC_BROWSER_ENABLED: ${NEXT_PUBLIC_NEW_RELIC_BROWSER_ENABLED:-false}
+     container_name: maxx-web
+     restart: unless-stopped
+     logging: *bounded-logs
+@@ -195,8 +190,9 @@ services:
+       NODE_ENV: production
+       PORT: 3001
+       API_BACKEND_URL: http://api:8081
+-      SENTRY_WEB_SERVER_DSN: ${SENTRY_WEB_SERVER_DSN:-}
+-      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
++      NEW_RELIC_LOGS_ENABLED: ${NEW_RELIC_LOGS_ENABLED:-false}
++      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}
++      NEW_RELIC_REGION: ${NEW_RELIC_REGION:-US}
+     networks:
+       - maxx-net
+ 
+@@ -206,8 +202,6 @@ services:
+       dockerfile: Dockerfile
+       args:
+         VITE_API_URL: ${ADMIN_API_BASE_URL:-/api/v1}
+-        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
+-        VITE_SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
+     container_name: maxx-admin
+     restart: unless-stopped
+     logging: *bounded-logs
+diff --git a/infra/newrelic/README.md b/infra/newrelic/README.md
+new file mode 100644
+index 0000000..09fa4d4
+--- /dev/null
++++ b/infra/newrelic/README.md
+@@ -0,0 +1,73 @@
++# MaxxPixels New Relic staged migration
++
++Account: 8870772, https://one.newrelic.com/. Use the existing Chrome session, **User menu → API keys**. Copy the INGEST - LICENSE key (not a browser or user key) into the private server `.env` using a local editor. Do not paste it into chat, build arguments, source control, or the client apps.
++
++## Stage 1: opt-in, keep all existing logs
++
++Set the following in the production project's `.env` (never commit the actual key):
++
++```dotenv
++NEW_RELIC_LOGS_ENABLED=true
++NEW_RELIC_LICENSE_KEY=<ingest-license-key>
++NEW_RELIC_REGION=US
++NEW_RELIC_OTLP_ENDPOINT=https://otlp.nr-data.net:4318
++```
++
++For EU accounts use `NEW_RELIC_REGION=EU` and `https://otlp.eu01.nr-data.net:4318` instead. The API automatically reads `.env` in the production compose file. Build/recreate only in a planned deployment window:
++
++```sh
++docker compose up -d --build --no-deps api games
++docker compose -f docker-compose.yml -f docker-compose.newrelic.yml --profile newrelic up -d newrelic-metrics
++```
++
++Kafka is optional in the existing production stack. If Kafka is already in use, start its separate collector (do not enable Kafka just to monitor a disabled service):
++
++```sh
++docker compose -f docker-compose.yml -f docker-compose.newrelic.yml --profile kafka --profile newrelic-kafka up -d newrelic-kafka
++```
++
++The exporter forwards only normalized app, level, status, method and timestamp; no arbitrary messages, paths, stack traces, customer identifiers, secrets, payment data or request bodies. Existing error details remain locally available. The collector reads Redis INFO, scrapes the internal games metrics endpoint, and queries Kafka metadata/offset metrics, not message contents. The direct New Relic Kafka on-host integration documents support for Kafka 3 or earlier, while this project uses Kafka 4.4 KRaft; the OTel Kafka metrics receiver is used instead. Validate metric collection against the actual running broker.
++
++## Stage 2: verify telemetry in the same New Relic browser tab
++
++1. New Relic **Logs**: run `FROM Log SELECT count(*) FACET app, level SINCE 30 minutes ago` and verify safe staging test events from WEB, MOBILE, ADMIN, PRODUCER and API.
++2. New Relic query console: `FROM Metric SELECT uniques(metricName) WHERE metricName LIKE 'redis.%' SINCE 30 minutes ago` and repeat for `kafka.%`. Check the Games metric `maxx_http_requests_total` in the metric explorer.
++3. Check collector logs with `docker compose -f docker-compose.yml -f docker-compose.newrelic.yml --profile newrelic logs --tail 50 newrelic-metrics`. Do not print the effective compose config or env (it contains secrets).
++4. Verify retries, timeouts, and rate limits and alert on missing telemetry; current forwarding is best effort. Without a license and live network access no ingest is verified.
++
++## Website Browser monitoring (Next.js)
++
++The OTT website can load the official generated Browser agent without adding an npm dependency. It is disabled by default; application error forwarding and the local database fallback remain separate.
++
++1. In New Relic, go to **Integrations & Agents → Browser → Browser monitoring**, choose the JavaScript copy/paste deployment method, and create an application named `maxx-web`.
++2. Review privacy settings before generating the snippet: disable session replay and sensitive capture; never place the server ingest license key in browser code. Use only the browser-specific configuration provided by New Relic.
++3. Save the generated JavaScript **without** the surrounding `<script>` tags to `apps/web/public/newrelic-browser.js` on the build host. This account-specific file is ignored by Git; securely provision it on each build host. It is public JavaScript when deployed.
++4. Set `NEXT_PUBLIC_NEW_RELIC_BROWSER_ENABLED=true` in the build host's `.env` (or `.env.ott` and regenerate `.env` with `python3 scripts/combine_env.py` if using split env files). Rebuild only the website in a planned deployment window:
++
++   ```sh
++   docker compose up -d --build --no-deps web
++   ```
++
++   The Docker build fails if enabled without a nonempty snippet. The Next.js root layout loads the script with `beforeInteractive` (before hydration; unlike an inline snippet, it incurs an additional request and may not capture the earliest events).
++5. Visit the website, confirm `/newrelic-browser.js` responds successfully and the agent can reach New Relic, then check Browser → `maxx-web` for page views and errors. Query `FROM PageView SELECT count(*) FACET appName SINCE 30 minutes ago`. No live data has been verified yet.
++6. Roll back by setting `NEXT_PUBLIC_NEW_RELIC_BROWSER_ENABLED=false` and rebuilding the web service. Do not change the existing server log configuration.
++
++Official setup: https://docs.newrelic.com/docs/browser/browser-monitoring/installation/install-browser-monitoring-agent/
++
++## Stage 3: remaining full APM and client SDKs
++
++Dependency downloads were blocked in the coding environment. On a network-enabled development host, add official agents, update lockfiles, and test the exact project versions before deploying:
++
++- `services/go-monolith`, `services/go-api`: Go agent `github.com/newrelic/go-agent/v3/newrelic`; create separate applications `maxx-monolith` and `maxx-games`, wrap HTTP handlers with transactions, add Redis/Kafka/DB segments with sanitized attributes, and connect distributed tracing. Keep the key server-side.
++- `apps/admin-refine`: `@newrelic/browser-agent`. Create separate Browser applications `maxx-admin` and `maxx-producer`, configure browser ingest keys and entity IDs using New Relic's generated snippet. The OTT website uses the optional generated JavaScript approach documented above. The admin and producer share one build, so select their config by hostname. The web service also needs Node server APM instrumentation. Disable replay and sensitive captures, review CSP, and use consent settings as required.
++- `apps/mobile`: `newrelic-react-native-agent`, create the Android Mobile entity `maxx-mobile-android`, and configure its mobile-app token, native Gradle plugin and JS startup. Test on real Android hardware, rebuild, and release the app update for native crash/performance data. If native Android TV is shipped, instrument it separately. Keep server license out of client binaries.
++
++## Stage 4: source cutover and deployment gate
++
++The current source no longer initializes or sends to Sentry. Web, Admin, Producer and Mobile JavaScript errors are posted to the existing first-party `/logs/client-error` endpoint. API 5xx and panics use the same recorder; the web Node server also submits normalized events directly to the official New Relic Logs API. Full Go/Node APM, separate portal Browser agents and the native Android agent remain future work. The mobile release must be rebuilt and distributed; previously installed binaries may continue sending to Sentry until updated.
++
++The admin has no All Apps Error Logs / Service Logs tabs; System Health links to New Relic. Security Audit Logs, backups, outbox, existing local database error records, and API error ingestion remain intact for diagnosis/rollback. Do not drop any tables, volumes, or historical GlitchTip data.
++
++**Before deploying the cutover:** provision the New Relic INGEST - LICENSE key privately in `.env.ott` (or `.env` for a single-file environment), set `NEW_RELIC_LOGS_ENABLED=true`, and regenerate the combined env where applicable. Verify both options by checking their presence, without printing the key. Deploy first on staging, generate representative UI and API error events, and check `FROM Log SELECT count(*) FACET app, level SINCE 30 minutes ago` for `API`, `WEB`, `ADMIN`, `PRODUCER`, `MOBILE`. Verify Browser page views separately. Do not remove the old running GlitchTip containers until replacement telemetry is confirmed and existing data is backed up. Stop them without deleting volumes after successful validation. Existing app error rows remain retained locally.
++
++If production telemetry fails, keep local diagnostics available and roll back the application release; no database schema changes are required by this migration.
+diff --git a/infra/newrelic/kafka.yaml b/infra/newrelic/kafka.yaml
+new file mode 100644
+index 0000000..6ef9f0b
+--- /dev/null
++++ b/infra/newrelic/kafka.yaml
+@@ -0,0 +1,24 @@
++receivers:
++  kafkametrics:
++    brokers: [kafka:9092]
++    cluster_alias: maxxpixels
++    protocol_version: 3.0.0
++    scrapers: [brokers, topics, consumers]
++    collection_interval: 60s
++processors:
++  memory_limiter:
++    check_interval: 5s
++    limit_mib: 128
++  batch:
++    timeout: 10s
++exporters:
++  otlphttp:
++    endpoint: ${env:NEW_RELIC_OTLP_ENDPOINT}
++    headers:
++      api-key: ${env:NEW_RELIC_LICENSE_KEY}
++service:
++  pipelines:
++    metrics:
++      receivers: [kafkametrics]
++      processors: [memory_limiter, batch]
++      exporters: [otlphttp]
+diff --git a/infra/newrelic/redis-games.yaml b/infra/newrelic/redis-games.yaml
+new file mode 100644
+index 0000000..703cf8d
+--- /dev/null
++++ b/infra/newrelic/redis-games.yaml
+@@ -0,0 +1,29 @@
++receivers:
++  redis:
++    endpoint: redis:6379
++    password: ${env:REDIS_PASSWORD}
++    collection_interval: 60s
++  prometheus:
++    config:
++      scrape_configs:
++        - job_name: maxx-games
++          scrape_interval: 60s
++          static_configs:
++            - targets: [games:8090]
++processors:
++  memory_limiter:
++    check_interval: 5s
++    limit_mib: 128
++  batch:
++    timeout: 10s
++exporters:
++  otlphttp:
++    endpoint: ${env:NEW_RELIC_OTLP_ENDPOINT}
++    headers:
++      api-key: ${env:NEW_RELIC_LICENSE_KEY}
++service:
++  pipelines:
++    metrics:
++      receivers: [redis, prometheus]
++      processors: [memory_limiter, batch]
++      exporters: [otlphttp]
+diff --git a/services/go-api/internal/games/handlers.go b/services/go-api/internal/games/handlers.go
+index cde8438..b12d67e 100644
+--- a/services/go-api/internal/games/handlers.go
++++ b/services/go-api/internal/games/handlers.go
+@@ -83,6 +83,9 @@ func (s *Service) Router() http.Handler {
+ 		player.Post(p, s.handleWalletVerify)
+ 	}
+ 
++	// Internal metrics; production port is bound to loopback / the Docker network.
++	r.Get("/metrics", httpx.MetricsHandler("games-service"))
++
+ 	// Health
+ 	health.Get("/healthz", s.handleHealth)
+ 	health.Get("/health", s.handleHealth)
+@@ -104,15 +107,20 @@ func writeErr(w http.ResponseWriter, err error) {
+ 	}
+ 	if errors.Is(err, context.DeadlineExceeded) || (appErr != nil && appErr.Status == http.StatusServiceUnavailable) {
+ 		w.Header().Set("Retry-After", "2")
+-		httpx.Error(w, http.StatusServiceUnavailable, "Games service is temporarily unavailable", "GAMES_BUSY")
++		ref := httpx.ErrorWithReference(w, http.StatusServiceUnavailable, "Games service is temporarily unavailable. Please try again shortly.", "GAMES_BUSY")
++		slog.Warn("games service busy", "ref", ref, "code", "GAMES_BUSY")
+ 		return
+ 	}
+ 	code := "INTERNAL_ERROR"
+ 	if appErr != nil {
+ 		code = appErr.Code
+ 	}
+-	slog.Error("games request failed", "code", code)
+-	httpx.Error(w, http.StatusInternalServerError, "Games request failed", "INTERNAL_ERROR")
++	message := "Unable to complete the games request. Please try again shortly."
++	if code == "DATABASE_ERROR" {
++		message = "Games data is temporarily unavailable. Please try again shortly."
++	}
++	ref := httpx.ErrorWithReference(w, http.StatusInternalServerError, message, "INTERNAL_ERROR")
++	slog.Error("games request failed", "code", code, "ref", ref, "error", err)
+ }
+ 
+ func writeBodyError(w http.ResponseWriter, err error) {
+diff --git a/services/go-api/pkg/httpx/response.go b/services/go-api/pkg/httpx/response.go
+index 3542435..924915d 100644
+--- a/services/go-api/pkg/httpx/response.go
++++ b/services/go-api/pkg/httpx/response.go
+@@ -2,6 +2,7 @@ package httpx
+ 
+ import (
+ 	"encoding/json"
++	"github.com/google/uuid"
+ 	"math"
+ 	"net/http"
+ 	"time"
+@@ -9,14 +10,15 @@ import (
+ 
+ // ApiResponse matches services/api/crates/common/src/response.rs 1:1 (dual data + result keys).
+ type ApiResponse struct {
+-	Success   bool   `json:"success"`
+-	Status    int    `json:"status"`
+-	Message   string `json:"message"`
+-	Data      any    `json:"data,omitempty"`
+-	Result    any    `json:"result,omitempty"`
+-	Code      string `json:"code,omitempty"`
+-	Errors    any    `json:"errors,omitempty"`
+-	Timestamp string `json:"timestamp"`
++	Success     bool   `json:"success"`
++	Status      int    `json:"status"`
++	Message     string `json:"message"`
++	Data        any    `json:"data,omitempty"`
++	Result      any    `json:"result,omitempty"`
++	Code        string `json:"code,omitempty"`
++	Errors      any    `json:"errors,omitempty"`
++	Timestamp   string `json:"timestamp"`
++	ReferenceID string `json:"referenceId,omitempty"`
+ }
+ 
+ // PageResponse matches NestJS / Rust PageResponse<T>.
+@@ -95,6 +97,14 @@ func Error(w http.ResponseWriter, status int, message string, code ...string) {
+ 	})
+ }
+ 
++// ErrorWithReference returns a safe server failure and its opaque support reference.
++func ErrorWithReference(w http.ResponseWriter, status int, message, code string) string {
++	ref := "ERR-" + uuid.NewString()
++	w.Header().Set("X-Error-Reference", ref)
++	WriteJSON(w, status, ApiResponse{Success: false, Status: status, Message: message, Code: code, ReferenceID: ref, Timestamp: time.Now().UTC().Format(time.RFC3339)})
++	return ref
++}
++
+ func DecodeJSON(r *http.Request, dst any) error {
+ 	defer r.Body.Close()
+ 	dec := json.NewDecoder(r.Body)
+diff --git a/services/go-monolith/cmd/all-in-one/main.go b/services/go-monolith/cmd/all-in-one/main.go
+index f041769..e5b0130 100644
+--- a/services/go-monolith/cmd/all-in-one/main.go
++++ b/services/go-monolith/cmd/all-in-one/main.go
+@@ -29,15 +29,6 @@ func main() {
+ 	}
+ 	logger.Init(cfg.Env)
+ 
+-	if cfg.SentryDSN != "" {
+-		if err := httpx.InitSentry(cfg.SentryDSN, cfg.SentryEnvironment, cfg.SentryRelease, cfg.SentryTracesSampleRate); err != nil {
+-			log.Printf("sentry init warning (non-fatal): %v", err)
+-		} else {
+-			log.Printf("sentry enabled env=%s release=%s", cfg.SentryEnvironment, cfg.SentryRelease)
+-			defer httpx.FlushSentry(3 * time.Second)
+-		}
+-	}
+-
+ 	// Connect Redis (rate limiting + cache). Fail-open if unavailable.
+ 	redisStore := cache.New(cfg.RedisURL, cfg.JWTSecret)
+ 	if err := redisStore.Ping(context.Background()); err != nil {
+@@ -157,13 +148,13 @@ func main() {
+ 		}
+ 		if c.AsyncDispatcher != nil {
+ 			c.AsyncDispatcher.Go("record-error-log", func(bgCtx context.Context) {
+-				c.AdminOpsDomainService.RecordAppErrorLog(bgCtx, payload)
++				c.AdminOpsDomainService.RecordServerErrorLog(bgCtx, payload)
+ 			})
+ 			return
+ 		}
+-		go c.AdminOpsDomainService.RecordAppErrorLog(context.Background(), payload)
++		go c.AdminOpsDomainService.RecordServerErrorLog(context.Background(), payload)
+ 	})
+-	handler = httpx.SentryMiddleware(cfg.JWTSecret)(handler)
++	handler = httpx.MonitoringMiddleware(cfg.JWTSecret)(handler)
+ 	handler = httpx.PortalSession(handler)
+ 	handler = httpx.TrustedProxy(os.Getenv("TRUSTED_PROXY_CIDRS"))(handler)
+ 	handler = httpx.BrowserSecurity(cfg.CORSAllowedOrigins)(handler)
+diff --git a/services/go-monolith/go.mod b/services/go-monolith/go.mod
+index 9944676..c37df08 100644
+--- a/services/go-monolith/go.mod
++++ b/services/go-monolith/go.mod
+@@ -35,7 +35,6 @@ require (
+ 	github.com/envoyproxy/go-control-plane/envoy v1.40.0 // indirect
+ 	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
+ 	github.com/felixge/httpsnoop v1.1.0 // indirect
+-	github.com/getsentry/sentry-go v0.50.0 // indirect
+ 	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
+ 	github.com/go-logr/logr v1.4.4 // indirect
+ 	github.com/go-logr/stdr v1.2.2 // indirect
+diff --git a/services/go-monolith/go.sum b/services/go-monolith/go.sum
+index 133f345..2f5a43a 100644
+--- a/services/go-monolith/go.sum
++++ b/services/go-monolith/go.sum
+@@ -41,8 +41,6 @@ github.com/envoyproxy/protoc-gen-validate v1.3.3 h1:MVQghNeW+LZcmXe7SY1V36Z+WFMD
+ github.com/envoyproxy/protoc-gen-validate v1.3.3/go.mod h1:TsndJ/ngyIdQRhMcVVGDDHINPLWB7C82oDArY51KfB0=
+ github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeORc=
+ github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
+-github.com/getsentry/sentry-go v0.50.0 h1:gkO59rn/i0RCAXUUTflC5QVbTQGPXbaFabs2olVzc9g=
+-github.com/getsentry/sentry-go v0.50.0/go.mod h1:+xsDuN+SoRN/xfs1hdq78wnrE3omIZf+FCuh9FOW1C8=
+ github.com/go-jose/go-jose/v4 v4.1.9 h1:pKfeQkig1NmgK4hJrZYXLEYURXfoJB61Larw0uIW4gY=
+ github.com/go-jose/go-jose/v4 v4.1.9/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
+ github.com/go-logr/logr v1.2.2/go.mod h1:jdQByPbusPIv2/zmleS9BjJVeZ6kBagPoEUsqbVz/1A=
+diff --git a/services/go-monolith/internal/controller/http_helpers.go b/services/go-monolith/internal/controller/http_helpers.go
+index ec26e44..c64ee7d 100644
+--- a/services/go-monolith/internal/controller/http_helpers.go
++++ b/services/go-monolith/internal/controller/http_helpers.go
+@@ -2,6 +2,7 @@ package controller
+ 
+ import (
+ 	"encoding/json"
++	"errors"
+ 	"log/slog"
+ 	"net"
+ 	"net/http"
+@@ -28,60 +29,46 @@ func WriteStatusJSON(w http.ResponseWriter, status int, payload interface{}) {
+ 
+ // WriteErrorJSON writes a standardized, sanitized JSON error payload.
+ func WriteErrorJSON(w http.ResponseWriter, status int, msg string) {
+-	safeMsg := httpx.SanitizePublicError(status, msg)
+-	body := map[string]interface{}{
+-		"error":   safeMsg,
+-		"message": safeMsg,
+-		"status":  status,
+-	}
+-	if status >= http.StatusInternalServerError {
+-		ref := httpx.NewErrorRef()
+-		body["referenceId"] = ref
+-		slog.Error("http error response", "status", status, "ref", ref, "raw", msg)
+-	}
+-	WriteStatusJSON(w, status, body)
++	writeErrorResponse(w, status, msg, nil, errors.New(msg))
+ }
+ 
+-// WriteServiceError maps a service-layer error cleanly to HTTP response without exposing technical internals.
++// WriteServiceError maps service errors to safe HTTP responses, retaining the cause internally.
+ func WriteServiceError(w http.ResponseWriter, err error) {
+ 	status, msg, payload := service.ExtractServiceError(err)
+-	ref := ""
+-	if status >= http.StatusInternalServerError {
+-		ref = httpx.NewErrorRef()
+-		if err != nil {
+-			httpx.AttachError(w, err)
+-		}
+-		slog.Error("service internal error", "status", status, "ref", ref, "err", err)
++	writeErrorResponse(w, status, msg, payload, err)
++}
++
++func writeErrorResponse(w http.ResponseWriter, status int, msg string, payload map[string]interface{}, cause error) {
++	if status < 400 || status > 599 {
++		status = http.StatusInternalServerError
+ 	}
+ 	safeMsg := httpx.SanitizePublicError(status, msg)
+-	if payload != nil {
+-		cleanPayload := make(map[string]interface{}, len(payload)+2)
++	body := map[string]interface{}{
++		"error": safeMsg, "message": safeMsg, "status": status,
++		"code": httpx.PublicErrorCode(status, msg), "success": false,
++	}
++	if status < http.StatusInternalServerError {
++		// Existing business error fields (e.g. rental/device-limit codes) remain compatible.
+ 		for k, v := range payload {
+-			cleanPayload[k] = v
++			body[k] = v
+ 		}
+-		if rawErrStr, ok := cleanPayload["error"].(string); ok {
+-			cleanPayload["error"] = httpx.SanitizePublicError(status, rawErrStr)
+-		} else if status >= http.StatusInternalServerError {
+-			cleanPayload["error"] = safeMsg
+-		}
+-		if rawMsgStr, ok := cleanPayload["message"].(string); ok {
+-			cleanPayload["message"] = httpx.SanitizePublicError(status, rawMsgStr)
+-		} else if status >= http.StatusInternalServerError {
+-			cleanPayload["message"] = safeMsg
++		for _, k := range []string{"error", "message"} {
++			if raw, ok := body[k].(string); ok {
++				body[k] = httpx.SanitizePublicError(status, raw)
++			} else {
++				body[k] = safeMsg
++			}
+ 		}
+-		if ref != "" {
+-			cleanPayload["referenceId"] = ref
++		body["status"], body["success"] = status, false
++		if code, ok := body["code"].(string); !ok || strings.TrimSpace(code) == "" {
++			body["code"] = httpx.PublicErrorCode(status, msg)
+ 		}
+-		WriteStatusJSON(w, status, cleanPayload)
+-		return
+-	}
+-	body := map[string]interface{}{
+-		"error":   safeMsg,
+-		"message": safeMsg,
+-		"status":  status,
+-	}
+-	if ref != "" {
++	} else {
++		ref := httpx.NewErrorRef()
+ 		body["referenceId"] = ref
++		w.Header().Set("X-Error-Reference", ref)
++		httpx.AttachError(w, cause)
++		slog.Error("http error response", "status", status, "ref", ref, "code", body["code"], "err", cause)
+ 	}
+ 	WriteStatusJSON(w, status, body)
+ }
+diff --git a/services/go-monolith/internal/controller/http_helpers_errors_test.go b/services/go-monolith/internal/controller/http_helpers_errors_test.go
+new file mode 100644
+index 0000000..947c199
+--- /dev/null
++++ b/services/go-monolith/internal/controller/http_helpers_errors_test.go
+@@ -0,0 +1,62 @@
++package controller
++
++import (
++	"encoding/json"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++
++	"github.com/maxxpixels/go-monolith/internal/service"
++	"github.com/maxxpixels/go-monolith/pkg/httpx"
++)
++
++func TestServiceErrorResponseAndMonitoring(t *testing.T) {
++	var captured httpx.ServerErrorRecord
++	httpx.SetServerErrorRecorder(func(rec httpx.ServerErrorRecord) { captured = rec })
++	t.Cleanup(func() { httpx.SetServerErrorRecorder(nil) })
++	cause := errors.New("database password=private-test-value")
++	err := service.NewServiceErrorWithCause(502, "Unable to check payment status", cause)
++	if !errors.Is(err, cause) {
++		t.Fatal("original cause lost")
++	}
++	handler := httpx.MonitoringMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { WriteServiceError(w, err) }))
++	w := httptest.NewRecorder()
++	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/payment", nil))
++	var body map[string]interface{}
++	if e := json.Unmarshal(w.Body.Bytes(), &body); e != nil {
++		t.Fatal(e)
++	}
++	if w.Code != 502 || body["message"] != "Unable to check payment status" || body["code"] != "PAYMENT_UNAVAILABLE" || body["success"] != false {
++		t.Fatalf("unexpected response: %d %v", w.Code, body)
++	}
++	if body["referenceId"] != captured.ReferenceID || w.Header().Get("X-Error-Reference") != captured.ReferenceID || captured.ReferenceID == "" {
++		t.Fatal("correlation missing")
++	}
++	if strings.Contains(w.Body.String(), "private-test-value") || !strings.Contains(captured.RawError, "private-test-value") {
++		t.Fatal("cause was exposed or lost")
++	}
++}
++
++func TestErrorEnvelopePreservesBusinessFieldsAndMasksInternalPayload(t *testing.T) {
++	w := httptest.NewRecorder()
++	WriteServiceError(w, service.NewServiceJSONError(403, map[string]interface{}{"code": "TVOD_RENTAL_REQUIRED", "message": "Rent this title to continue watching.", "contentId": 123}))
++	var body map[string]interface{}
++	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
++		t.Fatal(err)
++	}
++	if body["code"] != "TVOD_RENTAL_REQUIRED" || body["contentId"] != float64(123) || body["status"] != float64(403) {
++		t.Fatalf("business response changed: %v", body)
++	}
++	w = httptest.NewRecorder()
++	WriteServiceError(w, service.NewServiceJSONError(500, map[string]interface{}{"message": "internal private-test-value", "extra": "private-test-value"}))
++	if strings.Contains(w.Body.String(), "private-test-value") {
++		t.Fatal("internal payload leaked")
++	}
++	w = httptest.NewRecorder()
++	WriteServiceError(w, nil)
++	if w.Code != 500 {
++		t.Fatalf("nil error should produce safe 500, got %d", w.Code)
++	}
++}
+diff --git a/services/go-monolith/internal/controller/settings_controller.go b/services/go-monolith/internal/controller/settings_controller.go
+index 7b07b01..090d915 100644
+--- a/services/go-monolith/internal/controller/settings_controller.go
++++ b/services/go-monolith/internal/controller/settings_controller.go
+@@ -2,7 +2,6 @@ package controller
+ 
+ import (
+ 	"net/http"
+-	"os"
+ 	"strconv"
+ 	"strings"
+ 
+@@ -25,22 +24,6 @@ func (c *SettingsController) PublicSettings(w http.ResponseWriter, r *http.Reque
+ 		return
+ 	}
+ 	resp := c.svc.GetPublicSettings(r.Context())
+-	if dsn := strings.TrimSpace(os.Getenv("MOBILE_SENTRY_DSN")); dsn != "" {
+-		injectSettingIfMissing := func(m map[string]interface{}) {
+-			if m == nil {
+-				return
+-			}
+-			if existing, _ := m["mobile_sentry_dsn"].(string); strings.TrimSpace(existing) == "" {
+-				m["mobile_sentry_dsn"] = dsn
+-			}
+-		}
+-		if sMap, ok := resp["settings"].(map[string]interface{}); ok {
+-			injectSettingIfMissing(sMap)
+-		}
+-		if dMap, ok := resp["data"].(map[string]interface{}); ok {
+-			injectSettingIfMissing(dMap)
+-		}
+-	}
+ 	WriteJSON(w, resp)
+ }
+ 
+diff --git a/services/go-monolith/internal/service/admin_ops_domain_service.go b/services/go-monolith/internal/service/admin_ops_domain_service.go
+index c18fafe..bdf8fb4 100644
+--- a/services/go-monolith/internal/service/admin_ops_domain_service.go
++++ b/services/go-monolith/internal/service/admin_ops_domain_service.go
+@@ -7,6 +7,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"io"
++	"log/slog"
+ 	"math"
+ 	"net/http"
+ 	"os"
+@@ -26,6 +27,7 @@ import (
+ 	"github.com/maxxpixels/go-monolith/pkg/cache"
+ 	"github.com/maxxpixels/go-monolith/pkg/config"
+ 	"github.com/maxxpixels/go-monolith/pkg/httpx"
++	"github.com/maxxpixels/go-monolith/pkg/newrelic"
+ 	"golang.org/x/crypto/bcrypt"
+ 	"golang.org/x/sync/errgroup"
+ 	"gorm.io/gorm"
+@@ -37,14 +39,15 @@ const pushDisabledMessage = "Push notifications are disabled on the server. Chec
+ 
+ // AdminOpsDomainService manages admin users, devices, marketing, notifications, backups, security RBAC, ops chat, and platform ops.
+ type AdminOpsDomainService struct {
+-	repo       repositories.AdminOpsRepository
+-	db         *gorm.DB
+-	cfg        *config.AppConfig
+-	fcm        *notification.FCMClient
+-	email      *notification.EmailSender
+-	async      *async.Dispatcher
+-	redis      *cache.Store
+-	httpClient *http.Client
++	repo         repositories.AdminOpsRepository
++	db           *gorm.DB
++	cfg          *config.AppConfig
++	fcm          *notification.FCMClient
++	email        *notification.EmailSender
++	async        *async.Dispatcher
++	redis        *cache.Store
++	httpClient   *http.Client
++	newRelicLogs *newrelic.Logs
+ }
+ 
+ // NewAdminOpsDomainService creates an AdminOpsDomainService.
+@@ -65,14 +68,15 @@ func NewAdminOpsDomainService(
+ 		repo.EnsureAppErrorLogsTable()
+ 	}
+ 	return &AdminOpsDomainService{
+-		repo:       repo,
+-		db:         db,
+-		cfg:        cfg,
+-		fcm:        fcm,
+-		email:      email,
+-		async:      asyncDispatcher,
+-		redis:      redis,
+-		httpClient: &http.Client{Timeout: 30 * time.Second},
++		repo:         repo,
++		db:           db,
++		cfg:          cfg,
++		fcm:          fcm,
++		email:        email,
++		async:        asyncDispatcher,
++		redis:        redis,
++		httpClient:   &http.Client{Timeout: 30 * time.Second},
++		newRelicLogs: newrelic.FromEnv(),
+ 	}
+ }
+ 
+@@ -385,6 +389,15 @@ func truncateStr(s string, maxLen int) string {
+ 
+ // RecordAppErrorLog normalizes and persists a server or client error log into app_error_logs.
+ func (s *AdminOpsDomainService) RecordAppErrorLog(ctx context.Context, input map[string]interface{}) {
++	s.recordAppErrorLog(ctx, input, false)
++}
++
++// RecordServerErrorLog is reserved for internally captured Go failures.
++func (s *AdminOpsDomainService) RecordServerErrorLog(ctx context.Context, input map[string]interface{}) {
++	s.recordAppErrorLog(ctx, input, true)
++}
++
++func (s *AdminOpsDomainService) recordAppErrorLog(ctx context.Context, input map[string]interface{}, server bool) {
+ 	if s == nil || s.repo == nil || input == nil {
+ 		return
+ 	}
+@@ -431,6 +444,18 @@ func (s *AdminOpsDomainService) RecordAppErrorLog(ctx context.Context, input map
+ 		"created_at":   time.Now().UTC(),
+ 	}
+ 	_ = s.repo.InsertAppErrorLog(ctx, row)
++	// Dual-write during migration. Never send unconstrained client/error payloads.
++	if s.newRelicLogs != nil && s.async != nil {
++		event := newrelic.NewErrorLog(app, level, strings.ToUpper(strField("method", 16)), repository.ToInt64(input["statusCode"]))
++		if server {
++			event = event.WithServerDiagnostic(strField("referenceId", 32), strField("message", 2000), strField("rawError", 4000))
++		}
++		s.async.GoWithTimeout("new-relic-error-log", 3*time.Second, func(bg context.Context) {
++			if err := s.newRelicLogs.Send(bg, event); err != nil {
++				slog.Warn("New Relic error log delivery failed", "error", err)
++			}
++		})
++	}
+ }
+ 
+ func (s *AdminOpsDomainService) ListAppErrorLogs(ctx context.Context, limit int, app, level, q string, summary bool, id int64) ([]map[string]interface{}, error) {
+diff --git a/services/go-monolith/internal/service/commerce_domain_service.go b/services/go-monolith/internal/service/commerce_domain_service.go
+index 745ed8f..97dd122 100644
+--- a/services/go-monolith/internal/service/commerce_domain_service.go
++++ b/services/go-monolith/internal/service/commerce_domain_service.go
+@@ -628,7 +628,7 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
+ 		req.Header.Set("Content-Type", "application/json")
+ 		resp, err := s.httpClient.Do(req)
+ 		if err != nil {
+-			return nil, NewServiceError(502, "Failed to create Razorpay order: "+err.Error())
++			return nil, NewServiceErrorWithCause(502, "Unable to create payment order", err)
+ 		}
+ 		defer resp.Body.Close()
+ 		rb, _ := io.ReadAll(resp.Body)
+@@ -636,7 +636,7 @@ func (s *CommerceDomainService) CreatePaymentOrder(ctx context.Context, uid int6
+ 		_ = json.Unmarshal(rb, &rzp)
+ 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+ 			log.Printf("[RAZORPAY ORDER] status=%d body=%s", resp.StatusCode, string(rb))
+-			return nil, NewServiceError(502, "Failed to create Razorpay order")
++			return nil, NewServiceError(502, "Unable to create payment order")
+ 		}
+ 		rzpOrderID, _ = rzp["id"].(string)
+ 		isLive = true
+@@ -778,7 +778,7 @@ func (s *CommerceDomainService) checkCapturedPayment(ctx context.Context, paymen
+ 	req.SetBasicAuth(keyID, secret)
+ 	resp, err := s.httpClient.Do(req)
+ 	if err != nil {
+-		return NewServiceError(502, "Unable to check payment status")
++		return NewServiceErrorWithCause(502, "Unable to check payment status", err)
+ 	}
+ 	defer resp.Body.Close()
+ 	var payment struct {
+@@ -1052,13 +1052,13 @@ func (s *CommerceDomainService) ConfirmRefund(ctx context.Context, userID, id in
+ 		req.Header.Set("Content-Type", "application/json")
+ 		resp, err := s.httpClient.Do(req)
+ 		if err != nil {
+-			return NewServiceError(502, "Razorpay refund failed: "+err.Error())
++			return NewServiceErrorWithCause(502, "Unable to process refund", err)
+ 		}
+ 		defer resp.Body.Close()
+ 		rbody, _ := io.ReadAll(resp.Body)
+ 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+ 			log.Printf("[REFUND] rzp status=%d body=%s", resp.StatusCode, string(rbody))
+-			return NewServiceError(502, "Razorpay refund failed: "+string(rbody))
++			return NewServiceErrorWithCause(502, "Unable to process refund", fmt.Errorf("payment provider returned HTTP %d", resp.StatusCode))
+ 		}
+ 	}
+ 	return s.repo.AdminMarkPaymentRefunded(ctx, id, repository.ToInt64(pn["paymentOrderId"]), reason, time.Now().UTC())
+diff --git a/services/go-monolith/internal/service/playback_domain_service.go b/services/go-monolith/internal/service/playback_domain_service.go
+index b8143d7..07c22cc 100644
+--- a/services/go-monolith/internal/service/playback_domain_service.go
++++ b/services/go-monolith/internal/service/playback_domain_service.go
+@@ -398,7 +398,7 @@ func (s *PlaybackDomainService) playVideo(ctx context.Context, uid, contentID, e
+ 		streamURL, err = signBunnyPlayback(originalURL, s.bunnyHost, s.bunnyTokenKey, expiry)
+ 	}
+ 	if err != nil {
+-		return nil, NewServiceError(502, "Unable to prepare the playback URL")
++		return nil, NewServiceErrorWithCause(502, "Unable to prepare the playback URL", err)
+ 	}
+ 
+ 	resumePos := int64(0)
+@@ -444,7 +444,7 @@ func (s *PlaybackDomainService) playVideo(ctx context.Context, uid, contentID, e
+ 			if protected && reserved != sessionID {
+ 				streamURL, err = s.protectedPlaybackURL(originalURL, reserved, uid, playbackTTL, isAdmin)
+ 				if err != nil {
+-					return nil, NewServiceError(502, "Unable to prepare the playback URL")
++					return nil, NewServiceErrorWithCause(502, "Unable to prepare the playback URL", err)
+ 				}
+ 			}
+ 			sessionID = reserved
+diff --git a/services/go-monolith/internal/service/playback_media.go b/services/go-monolith/internal/service/playback_media.go
+index 7ae03c6..228f20e 100644
+--- a/services/go-monolith/internal/service/playback_media.go
++++ b/services/go-monolith/internal/service/playback_media.go
+@@ -110,7 +110,7 @@ func (s *PlaybackDomainService) PlaybackMedia(ctx context.Context, ticket, asset
+ 	base := &url.URL{Scheme: "https", Host: s.bunnyHost, Path: scope + asset}
+ 	upstream, err := signBunnyPlayback(base.String(), s.bunnyHost, s.bunnyTokenKey, time.Now().Add(time.Minute))
+ 	if err != nil {
+-		return result, NewServiceError(502, "Unable to prepare playback media")
++		return result, NewServiceErrorWithCause(502, "Unable to prepare playback media", err)
+ 	}
+ 	return PlaybackMediaAccess{Upstream: upstream, SessionID: claims.Subject, base: base, scope: scope,
+ 		proxy: s.mediaOrigin + PlaybackMediaPath + ticket}, nil
+diff --git a/services/go-monolith/internal/service/profile_email.go b/services/go-monolith/internal/service/profile_email.go
+index 2239ee5..4f86e9b 100644
+--- a/services/go-monolith/internal/service/profile_email.go
++++ b/services/go-monolith/internal/service/profile_email.go
+@@ -65,7 +65,7 @@ func (s *AuthDomainService) ChangeProfileEmail(ctx context.Context, userID int64
+ 		}
+ 		result, err := s.otpStore.ConsumeLoginOTP(ctx, profileEmailChallengeKey(userID, deviceID, previous, next, in.Challenge), in.Code)
+ 		if err != nil {
+-			return nil, NewServiceError(http.StatusServiceUnavailable, "Email verification is temporarily unavailable")
++			return nil, NewServiceErrorWithCause(http.StatusServiceUnavailable, "Email verification is temporarily unavailable", err)
+ 		}
+ 		if result != "verified" {
+ 			return nil, BadRequestErr("Verification code is invalid or expired")
+@@ -86,7 +86,7 @@ func (s *AuthDomainService) ChangeProfileEmail(ctx context.Context, userID int64
+ 	for _, rateKey := range []string{fmt.Sprintf("profile-email-send:user:%d", userID), fmt.Sprintf("profile-email-send:destination:%x", sha256.Sum256([]byte(next)))} {
+ 		allowed, _, err := s.redis.AllowRate(ctx, rateKey, 3, 10*time.Minute)
+ 		if err != nil {
+-			return nil, NewServiceError(http.StatusServiceUnavailable, "Email verification is temporarily unavailable")
++			return nil, NewServiceErrorWithCause(http.StatusServiceUnavailable, "Email verification is temporarily unavailable", err)
+ 		}
+ 		if !allowed {
+ 			return nil, NewServiceError(http.StatusTooManyRequests, "Too many code requests. Try again shortly.")
+@@ -100,12 +100,12 @@ func (s *AuthDomainService) ChangeProfileEmail(ctx context.Context, userID int64
+ 	key := profileEmailChallengeKey(userID, deviceID, previous, next, challenge)
+ 	const expiry = 5 * time.Minute
+ 	if err := s.otpStore.StoreLoginOTP(ctx, key, code, expiry); err != nil {
+-		return nil, NewServiceError(http.StatusServiceUnavailable, "Email verification is temporarily unavailable")
++		return nil, NewServiceErrorWithCause(http.StatusServiceUnavailable, "Email verification is temporarily unavailable", err)
+ 	}
+ 	deliveryCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+ 	defer cancel()
+ 	if err := s.portalEmail.SendSecure(deliveryCtx, next, "Verify your new MaxxPixels email address", "Your verification code is "+code+". It expires in five minutes."); err != nil {
+-		return nil, NewServiceError(http.StatusServiceUnavailable, "Unable to deliver the verification code")
++		return nil, NewServiceErrorWithCause(http.StatusServiceUnavailable, "Unable to deliver the verification code", err)
+ 	}
+ 	return map[string]interface{}{"challenge": challenge, "expiresInSeconds": int(expiry.Seconds())}, nil
+ }
+diff --git a/services/go-monolith/internal/service/service_errors.go b/services/go-monolith/internal/service/service_errors.go
+index b6e8da6..48315e1 100644
+--- a/services/go-monolith/internal/service/service_errors.go
++++ b/services/go-monolith/internal/service/service_errors.go
+@@ -15,12 +15,23 @@ type ServiceError struct {
+ 	Status  int
+ 	Message string
+ 	Payload map[string]interface{}
++	Cause   error
+ }
+ 
+ func (e *ServiceError) Error() string {
++	if e.Cause != nil {
++		return fmt.Sprintf("%s: %v", e.Message, e.Cause)
++	}
+ 	return e.Message
+ }
+ 
++func (e *ServiceError) Unwrap() error { return e.Cause }
++
++// NewServiceErrorWithCause keeps the technical cause separate from the user-facing message.
++func NewServiceErrorWithCause(status int, message string, cause error) *ServiceError {
++	return &ServiceError{Status: status, Message: message, Cause: cause}
++}
++
+ // NewServiceError builds a ServiceError.
+ func NewServiceError(status int, message string) *ServiceError {
+ 	return &ServiceError{Status: status, Message: message}
+@@ -39,8 +50,11 @@ func NewServiceJSONError(status int, payload map[string]interface{}) *ServiceErr
+ 
+ // ExtractServiceError unpacks a *ServiceError if present, defaulting to 500.
+ func ExtractServiceError(err error) (int, string, map[string]interface{}) {
++	if err == nil {
++		return 500, "", nil
++	}
+ 	var se *ServiceError
+-	if errors.As(err, &se) {
++	if errors.As(err, &se) && se != nil {
+ 		return se.Status, se.Message, se.Payload
+ 	}
+ 	return 500, err.Error(), nil
+diff --git a/services/go-monolith/internal/service/settings_domain_service.go b/services/go-monolith/internal/service/settings_domain_service.go
+index c9e3de6..2c7320a 100644
+--- a/services/go-monolith/internal/service/settings_domain_service.go
++++ b/services/go-monolith/internal/service/settings_domain_service.go
+@@ -40,7 +40,6 @@ var publicSettingKeys = map[string]bool{
+ 	"admob_banner_enabled": true, "admob_interstitial_enabled": true, "admob_inspector_enabled": true,
+ 	"admob_interstitial_id": true, "admob_rewarded_id": true, "meta_enabled": true,
+ 	"inmobi_enabled": true, "ad_mediation_mode": true, "ad_network_priority": true,
+-	"mobile_sentry_dsn": true, "sentry_mobile_dsn": true,
+ }
+ 
+ // GetPublicSettings returns non-secret system settings with admob_enabled defaulted safely.
+diff --git a/services/go-monolith/pkg/async/dispatcher.go b/services/go-monolith/pkg/async/dispatcher.go
+index 6dae95c..f3c24dc 100644
+--- a/services/go-monolith/pkg/async/dispatcher.go
++++ b/services/go-monolith/pkg/async/dispatcher.go
+@@ -7,7 +7,7 @@ import (
+ 	"sync"
+ 	"time"
+ 
+-	"github.com/getsentry/sentry-go"
++	"github.com/maxxpixels/go-monolith/pkg/newrelic"
+ )
+ 
+ const defaultTaskTimeout = 30 * time.Second
+@@ -74,11 +74,13 @@ func runTask(job task) {
+ 	defer func() {
+ 		if recover() != nil {
+ 			slog.Error("background task panicked", "task", job.name, "stack", string(debug.Stack()))
+-			sentry.WithScope(func(scope *sentry.Scope) {
+-				scope.SetTag("async.task", job.name)
+-				scope.SetLevel(sentry.LevelError)
+-				sentry.CaptureMessage("background task panicked")
+-			})
++			if logs := newrelic.FromEnv(); logs != nil {
++				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++				defer cancel()
++				if err := logs.Send(ctx, newrelic.NewErrorLog("API", "ERROR", "", 0)); err != nil {
++					slog.Warn("New Relic background error delivery failed")
++				}
++			}
+ 		}
+ 	}()
+ 	ctx, cancel := context.WithTimeout(context.Background(), job.timeout)
+diff --git a/services/go-monolith/pkg/config/config.go b/services/go-monolith/pkg/config/config.go
+index 3ee091f..a39ae82 100644
+--- a/services/go-monolith/pkg/config/config.go
++++ b/services/go-monolith/pkg/config/config.go
+@@ -83,12 +83,6 @@ type AppConfig struct {
+ 	MonetizationServiceURL string
+ 	PlatformServiceURL     string
+ 	GamesServiceURL        string
+-
+-	// Sentry / GlitchTip Error Tracking
+-	SentryDSN              string
+-	SentryEnvironment      string
+-	SentryRelease          string
+-	SentryTracesSampleRate float64
+ }
+ 
+ var current *AppConfig
+@@ -192,18 +186,6 @@ func Load(defaultPort int) (*AppConfig, error) {
+ 		MonetizationServiceURL: getEnv("MONETIZATION_SERVICE_URL", "http://localhost:8085"),
+ 		PlatformServiceURL:     getEnv("PLATFORM_SERVICE_URL", "http://localhost:8086"),
+ 		GamesServiceURL:        getEnv("GAMES_SERVICE_URL", "http://localhost:8090"),
+-
+-		SentryDSN:         strings.TrimSpace(os.Getenv("SENTRY_DSN")),
+-		SentryEnvironment: getEnv("SENTRY_ENVIRONMENT", envMode),
+-		SentryRelease:     getEnv("SENTRY_RELEASE", "maxx-api@1.0.0"),
+-		SentryTracesSampleRate: func() float64 {
+-			if raw := strings.TrimSpace(os.Getenv("SENTRY_TRACES_SAMPLE_RATE")); raw != "" {
+-				if parsed, err := strconv.ParseFloat(raw, 64); err == nil && parsed >= 0 && parsed <= 1 {
+-					return parsed
+-				}
+-			}
+-			return 0.1
+-		}(),
+ 	}
+ 
+ 	current = cfg
+diff --git a/services/go-monolith/pkg/httpx/errors.go b/services/go-monolith/pkg/httpx/errors.go
+index 3a477e9..04cb5cd 100644
+--- a/services/go-monolith/pkg/httpx/errors.go
++++ b/services/go-monolith/pkg/httpx/errors.go
+@@ -101,6 +101,12 @@ func FriendlyMessageForStatus(status int) string {
+ 		return "The requested item could not be found."
+ 	case 409:
+ 		return "This request conflicts with existing data. Please refresh and try again."
++	case 502:
++		return "A required service is temporarily unavailable. Please try again shortly."
++	case 503:
++		return "Service is temporarily unavailable. Please try again shortly."
++	case 504:
++		return "The request timed out. Please try again."
+ 	case 429:
+ 		return "Too many requests right now. Please wait a moment and try again."
+ 	default:
+@@ -111,11 +117,74 @@ func FriendlyMessageForStatus(status int) string {
+ 	}
+ }
+ 
++// Only exact, reviewed messages may leave the server for 5xx errors.
++var publicServerErrors = map[string]string{
++	"Unable to prepare playback media":                             "PLAYBACK_UNAVAILABLE",
++	"Unable to prepare the playback URL":                           "PLAYBACK_UNAVAILABLE",
++	"Payment verification is unavailable":                          "PAYMENT_UNAVAILABLE",
++	"Unable to check payment status":                               "PAYMENT_UNAVAILABLE",
++	"Unable to create payment order":                               "PAYMENT_UNAVAILABLE",
++	"Refund verification delivery is unavailable":                  "REFUND_UNAVAILABLE",
++	"Refund verification is unavailable":                           "REFUND_UNAVAILABLE",
++	"Could not deliver the refund verification code":               "REFUND_UNAVAILABLE",
++	"Unable to process refund":                                     "REFUND_UNAVAILABLE",
++	"Email verification is temporarily unavailable":                "VERIFICATION_UNAVAILABLE",
++	"Unable to deliver the verification code":                      "VERIFICATION_UNAVAILABLE",
++	"Authenticator sign-in is temporarily unavailable":             "VERIFICATION_UNAVAILABLE",
++	"Authenticator sign-in is unavailable for this session":        "VERIFICATION_UNAVAILABLE",
++	"Sign-in verification is temporarily unavailable":              "VERIFICATION_UNAVAILABLE",
++	"Unable to continue sign-in. Request a new verification code.": "VERIFICATION_UNAVAILABLE",
++	"Unable to send the sign-in code by SMS":                       "VERIFICATION_UNAVAILABLE",
++	"OTP service unavailable":                                      "VERIFICATION_UNAVAILABLE",
++	"Phone verification is unavailable":                            "VERIFICATION_UNAVAILABLE",
++	"OTP delivery queue is busy. Try again shortly.":               "VERIFICATION_UNAVAILABLE",
++	"Verification is temporarily unavailable":                      "VERIFICATION_UNAVAILABLE",
++	"Unable to send OTP":                                           "VERIFICATION_UNAVAILABLE",
++	"Notification queue is busy":                                   "NOTIFICATION_UNAVAILABLE",
++}
++
++// PublicErrorCode supplies stable machine-readable codes without exposing internals.
++func PublicErrorCode(status int, message string) string {
++	if status >= 500 {
++		if code, ok := publicServerErrors[strings.TrimSpace(message)]; ok {
++			return code
++		}
++	}
++	switch status {
++	case 400, 422:
++		return "VALIDATION_ERROR"
++	case 401:
++		return "AUTHENTICATION_REQUIRED"
++	case 403:
++		return "ACCESS_DENIED"
++	case 404:
++		return "NOT_FOUND"
++	case 409:
++		return "CONFLICT"
++	case 429:
++		return "RATE_LIMITED"
++	case 502:
++		return "UPSTREAM_ERROR"
++	case 503:
++		return "SERVICE_UNAVAILABLE"
++	case 504:
++		return "UPSTREAM_TIMEOUT"
++	default:
++		if status >= 500 || status <= 0 {
++			return "INTERNAL_ERROR"
++		}
++		return "REQUEST_FAILED"
++	}
++}
++
+ // SanitizePublicError ensures internal/technical/vendor errors are never exposed to end users or producers.
+-// For 5xx responses, it always returns a generic friendly message.
++// For 5xx responses, only explicitly reviewed messages or status-specific defaults pass.
+ // For 4xx responses, intentional business messages pass through unless empty or technical.
+ func SanitizePublicError(status int, raw string) string {
+ 	if status >= 500 || status <= 0 {
++		if _, ok := publicServerErrors[strings.TrimSpace(raw)]; ok {
++			return strings.TrimSpace(raw)
++		}
+ 		return FriendlyMessageForStatus(status)
+ 	}
+ 	trimmed := strings.TrimSpace(raw)
+diff --git a/services/go-monolith/pkg/httpx/errors_test.go b/services/go-monolith/pkg/httpx/errors_test.go
+index 481821e..fc806a3 100644
+--- a/services/go-monolith/pkg/httpx/errors_test.go
++++ b/services/go-monolith/pkg/httpx/errors_test.go
+@@ -6,7 +6,7 @@ import (
+ )
+ 
+ func TestSanitizePublicError_Masks5xxAndTechLeaks(t *testing.T) {
+-	// 5xx must ALWAYS mask regardless of message content
++	// Unreviewed 5xx details must always be masked
+ 	if got := SanitizePublicError(500, `pq: duplicate key value violates unique constraint "users_email_key"`); got != FriendlyMessageForStatus(500) {
+ 		t.Fatalf("expected friendly 500 message, got %q", got)
+ 	}
+diff --git a/services/go-monolith/pkg/httpx/sentry.go b/services/go-monolith/pkg/httpx/monitoring.go
+similarity index 60%
+rename from services/go-monolith/pkg/httpx/sentry.go
+rename to services/go-monolith/pkg/httpx/monitoring.go
+index d5ce368..873cdbb 100644
+--- a/services/go-monolith/pkg/httpx/sentry.go
++++ b/services/go-monolith/pkg/httpx/monitoring.go
+@@ -8,13 +8,11 @@ import (
+ 	"log/slog"
+ 	"net"
+ 	"net/http"
+-	"net/url"
+ 	"os"
++	"runtime/debug"
+ 	"strings"
+ 	"sync"
+-	"time"
+ 
+-	"github.com/getsentry/sentry-go"
+ 	"github.com/golang-jwt/jwt/v5"
+ )
+ 
+@@ -57,67 +55,7 @@ func emitServerErrorRecord(rec ServerErrorRecord) {
+ 
+ const maxCapturedErrorBodyBytes = 4096
+ 
+-// InitSentry initializes the global Sentry client when dsn is non-empty.
+-func InitSentry(dsn, environment, release string, tracesSampleRate float64) error {
+-	trimmed := strings.TrimSpace(dsn)
+-	if trimmed == "" {
+-		return nil
+-	}
+-	return sentry.Init(sentry.ClientOptions{
+-		Dsn:              trimmed,
+-		Environment:      strings.TrimSpace(environment),
+-		Release:          strings.TrimSpace(release),
+-		AttachStacktrace: true,
+-		EnableTracing:    tracesSampleRate > 0,
+-		TracesSampleRate: tracesSampleRate,
+-		BeforeSend: func(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
+-			if event != nil && event.Request != nil {
+-				filterSentryRequest(event.Request)
+-			}
+-			return event
+-		},
+-	})
+-}
+-
+-func filterSentryRequest(req *sentry.Request) {
+-	req.Cookies = ""
+-	for key := range req.Headers {
+-		switch strings.ToLower(key) {
+-		case "authorization", "proxy-authorization", "cookie", "set-cookie", "user-token", "x-api-key", "x-csrf-token",
+-			"accesskey", "x-razorpay-signature", "x-playforfun-signature", "x-pff-secret":
+-			req.Headers[key] = "[Filtered]"
+-		}
+-	}
+-	query, err := url.ParseQuery(req.QueryString)
+-	if err == nil {
+-		for key := range query {
+-			name := strings.ToLower(key)
+-			switch {
+-			case name == "code", name == "state", name == "email", name == "phone", name == "otp",
+-				strings.Contains(name, "token"), strings.Contains(name, "secret"), strings.Contains(name, "password"), strings.Contains(name, "signature"):
+-				query.Del(key)
+-			}
+-		}
+-		req.QueryString = query.Encode()
+-	} else {
+-		req.QueryString = ""
+-	}
+-	if u, err := url.Parse(req.URL); err == nil {
+-		u.RawQuery, u.Fragment = "", ""
+-		req.URL = u.String()
+-		p := strings.ToLower(u.Path)
+-		if strings.Contains(p, "/auth/") || strings.Contains(p, "/producer/collect/") || strings.Contains(p, "/admin/producers") {
+-			req.Data = ""
+-		}
+-	}
+-}
+-
+-// FlushSentry waits for buffered Sentry events to flush on shutdown.
+-func FlushSentry(timeout time.Duration) {
+-	sentry.Flush(timeout)
+-}
+-
+-type sentryResponseWriter struct {
++type monitoringResponseWriter struct {
+ 	http.ResponseWriter
+ 	status      int
+ 	wroteHeader bool
+@@ -125,15 +63,19 @@ type sentryResponseWriter struct {
+ 	errBuf      bytes.Buffer
+ }
+ 
+-func (w *sentryResponseWriter) WriteHeader(code int) {
+-	if !w.wroteHeader {
+-		w.status = code
+-		w.wroteHeader = true
++func (w *monitoringResponseWriter) WriteHeader(code int) {
++	if w.wroteHeader {
++		return
++	}
++	w.status = code
++	w.wroteHeader = true
++	if code >= 500 && w.Header().Get("X-Error-Reference") == "" {
++		w.Header().Set("X-Error-Reference", NewErrorRef())
+ 	}
+ 	w.ResponseWriter.WriteHeader(code)
+ }
+ 
+-func (w *sentryResponseWriter) Write(b []byte) (int, error) {
++func (w *monitoringResponseWriter) Write(b []byte) (int, error) {
+ 	if !w.wroteHeader {
+ 		w.status = http.StatusOK
+ 		w.wroteHeader = true
+@@ -149,26 +91,29 @@ func (w *sentryResponseWriter) Write(b []byte) (int, error) {
+ 	return w.ResponseWriter.Write(b)
+ }
+ 
+-func (w *sentryResponseWriter) SetCapturedError(err error) {
++func (w *monitoringResponseWriter) SetCapturedError(err error) {
+ 	if err != nil && w.capturedErr == nil {
+ 		w.capturedErr = err
+ 	}
+ }
+ 
+-func (w *sentryResponseWriter) Flush() {
++func (w *monitoringResponseWriter) Flush() {
+ 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
++		if !w.wroteHeader {
++			w.WriteHeader(http.StatusOK)
++		}
+ 		f.Flush()
+ 	}
+ }
+ 
+-func (w *sentryResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
++func (w *monitoringResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+ 	if h, ok := w.ResponseWriter.(http.Hijacker); ok {
+ 		return h.Hijack()
+ 	}
+ 	return nil, nil, fmt.Errorf("hijack not supported")
+ }
+ 
+-func (w *sentryResponseWriter) Unwrap() http.ResponseWriter {
++func (w *monitoringResponseWriter) Unwrap() http.ResponseWriter {
+ 	return w.ResponseWriter
+ }
+ 
+@@ -180,7 +125,7 @@ type responseWriterUnwrapper interface {
+ 	Unwrap() http.ResponseWriter
+ }
+ 
+-// AttachError records the underlying Go error onto the active SentryMiddleware response writer.
++// AttachError records the underlying Go error onto the active MonitoringMiddleware response writer.
+ func AttachError(w http.ResponseWriter, err error) {
+ 	if w == nil || err == nil {
+ 		return
+@@ -199,8 +144,10 @@ func AttachError(w http.ResponseWriter, err error) {
+ 	}
+ }
+ 
+-func extractSentryUser(r *http.Request, configuredSecret string) sentry.User {
+-	user := sentry.User{
++type monitoringUser struct{ ID, Email, IPAddress string }
++
++func extractMonitoringUser(r *http.Request, configuredSecret string) monitoringUser {
++	user := monitoringUser{
+ 		IPAddress: clientIP(r),
+ 	}
+ 	tokStr := ""
+@@ -283,40 +230,27 @@ func extractRefFromBody(raw string) string {
+ 	return ""
+ }
+ 
+-// SentryMiddleware binds a per-request Sentry hub, captures JWT user context, recovers panics, and reports HTTP 5xx responses with the underlying Go error and response payload.
+-func SentryMiddleware(jwtSecret ...string) func(http.Handler) http.Handler {
++// MonitoringMiddleware captures JWT user context locally, recovers panics, and reports HTTP 5xx responses through the server recorder.
++func MonitoringMiddleware(jwtSecret ...string) func(http.Handler) http.Handler {
+ 	secret := ""
+ 	if len(jwtSecret) > 0 {
+ 		secret = jwtSecret[0]
+ 	}
+ 	return func(next http.Handler) http.Handler {
+ 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-			hub := sentry.CurrentHub().Clone()
+ 			reportedPath := r.URL.Path
+-			reportedRequest := r
+ 			if strings.HasPrefix(reportedPath, "/api/v1/playback/media/") {
+ 				reportedPath = "/api/v1/playback/media/"
+ 			} else if base, _, ok := strings.Cut(reportedPath, "/producer/collect/"); ok {
+ 				reportedPath = base + "/producer/collect/"
+ 			}
+-			if reportedPath != r.URL.Path {
+-				reportedRequest = r.Clone(r.Context())
+-				reportedRequest.URL.Path, reportedRequest.URL.RawPath, reportedRequest.URL.RawQuery = reportedPath, "", ""
+-				reportedRequest.RequestURI = reportedPath
+-			}
+-			hub.Scope().SetRequest(reportedRequest)
+-			reqUser := extractSentryUser(r, secret)
+-			if reqUser.ID != "" || reqUser.Email != "" || reqUser.IPAddress != "" {
+-				hub.Scope().SetUser(reqUser)
+-			}
+-			ctx := sentry.SetHubOnContext(r.Context(), hub)
+-			rw := &sentryResponseWriter{ResponseWriter: w, status: http.StatusOK}
++			reqUser := extractMonitoringUser(r, secret)
++			rw := &monitoringResponseWriter{ResponseWriter: w, status: http.StatusOK}
+ 
+ 			defer func() {
+ 				if rec := recover(); rec != nil {
+ 					ref := NewErrorRef()
+ 					slog.Error("http handler panicked", "method", r.Method, "path", reportedPath, "ref", ref, "recover", rec)
+-					hub.RecoverWithContext(ctx, rec)
+ 					friendly := FriendlyMessageForStatus(http.StatusInternalServerError)
+ 					emitServerErrorRecord(ServerErrorRecord{
+ 						App:         "API",
+@@ -330,29 +264,42 @@ func SentryMiddleware(jwtSecret ...string) func(http.Handler) http.Handler {
+ 						IPAddress:   reqUser.IPAddress,
+ 						Message:     friendly,
+ 						RawError:    fmt.Sprintf("panic: %v", rec),
++						StackTrace:  string(debug.Stack()),
+ 					})
+ 					if !rw.wroteHeader {
+ 						rw.Header().Set("Content-Type", "application/json")
++						rw.Header().Set("X-Error-Reference", ref)
+ 						rw.WriteHeader(http.StatusInternalServerError)
+ 						_ = json.NewEncoder(rw).Encode(map[string]interface{}{
+ 							"status":      http.StatusInternalServerError,
+ 							"error":       friendly,
+ 							"message":     friendly,
+ 							"referenceId": ref,
++							"code":        "INTERNAL_ERROR",
++							"success":     false,
+ 						})
+ 					}
+ 				}
+ 			}()
+ 
+-			next.ServeHTTP(rw, r.WithContext(ctx))
++			next.ServeHTTP(rw, r)
+ 
+ 			if rw.status >= http.StatusInternalServerError {
+ 				bodyStr := strings.TrimSpace(rw.errBuf.String())
+-				ref := extractRefFromBody(bodyStr)
++				ref := rw.Header().Get("X-Error-Reference")
++				if ref == "" {
++					ref = extractRefFromBody(bodyStr)
++				}
++				if ref == "" {
++					ref = NewErrorRef()
++				}
+ 				rawErrStr := bodyStr
+ 				if rw.capturedErr != nil {
+ 					rawErrStr = rw.capturedErr.Error()
+ 				}
++				if rw.capturedErr == nil {
++					slog.Error("http server error", "status", rw.status, "ref", ref, "method", r.Method, "path", reportedPath)
++				}
+ 				detail := extractMessageFromBody(bodyStr)
+ 				if detail == "" {
+ 					detail = FriendlyMessageForStatus(rw.status)
+@@ -370,31 +317,7 @@ func SentryMiddleware(jwtSecret ...string) func(http.Handler) http.Handler {
+ 					Message:     detail,
+ 					RawError:    rawErrStr,
+ 				})
+-				hub.WithScope(func(scope *sentry.Scope) {
+-					scope.SetLevel(sentry.LevelError)
+-					scope.SetTag("http.method", r.Method)
+-					scope.SetTag("http.path", reportedPath)
+-					scope.SetTag("http.status_code", fmt.Sprintf("%d", rw.status))
+-					if ref != "" {
+-						scope.SetTag("error.ref", ref)
+-					}
+-					errCtx := sentry.Context{
+-						"endpoint": fmt.Sprintf("%s %s", r.Method, reportedPath),
+-					}
+-					if bodyStr != "" {
+-						errCtx["response_body"] = bodyStr
+-					}
+-					scope.SetContext("http_error", errCtx)
+-					if rw.capturedErr != nil {
+-						hub.CaptureException(rw.capturedErr)
+-						return
+-					}
+-					msg := fmt.Sprintf("HTTP %d: %s %s", rw.status, r.Method, reportedPath)
+-					if detail != "" {
+-						msg = fmt.Sprintf("%s — %s", msg, detail)
+-					}
+-					hub.CaptureMessage(msg)
+-				})
++
+ 			}
+ 		})
+ 	}
+diff --git a/services/go-monolith/pkg/httpx/sentry_test.go b/services/go-monolith/pkg/httpx/monitoring_test.go
+similarity index 56%
+rename from services/go-monolith/pkg/httpx/sentry_test.go
+rename to services/go-monolith/pkg/httpx/monitoring_test.go
+index ce7bb77..b7bd257 100644
+--- a/services/go-monolith/pkg/httpx/sentry_test.go
++++ b/services/go-monolith/pkg/httpx/monitoring_test.go
+@@ -1,59 +1,23 @@
+ package httpx
+ 
+ import (
+-	"context"
+ 	"errors"
+ 	"net/http"
+ 	"net/http/httptest"
+-	"sync"
+ 	"testing"
+-	"time"
+ 
+-	"github.com/getsentry/sentry-go"
+ 	"github.com/golang-jwt/jwt/v5"
+ )
+ 
+-type transportSpy struct {
+-	mu     sync.Mutex
+-	events []*sentry.Event
+-}
+-
+-func (s *transportSpy) Configure(sentry.ClientOptions) {}
+-
+-func (s *transportSpy) SendEvent(event *sentry.Event) {
+-	s.mu.Lock()
+-	defer s.mu.Unlock()
+-	s.events = append(s.events, event)
+-}
+-
+-func (s *transportSpy) Flush(time.Duration) bool { return true }
+-
+-func (s *transportSpy) FlushWithContext(context.Context) bool { return true }
+-
+-func (s *transportSpy) Close() {}
+-
+-func (s *transportSpy) Events() []*sentry.Event {
+-	s.mu.Lock()
+-	defer s.mu.Unlock()
+-	out := make([]*sentry.Event, len(s.events))
+-	copy(out, s.events)
+-	return out
+-}
+-
+-func TestSentryMiddleware(t *testing.T) {
+-	spy := &transportSpy{}
+-	if err := sentry.Init(sentry.ClientOptions{
+-		Dsn:       "http://public@example.com/1",
+-		Transport: spy,
+-	}); err != nil {
+-		t.Fatalf("sentry.Init failed: %v", err)
+-	}
+-
++func TestMonitoringMiddleware(t *testing.T) {
++	var events []ServerErrorRecord
++	SetServerErrorRecorder(func(event ServerErrorRecord) { events = append(events, event) })
++	t.Cleanup(func() { SetServerErrorRecorder(nil) })
+ 	const testSecret = "test-jwt-secret"
+-	mw := SentryMiddleware(testSecret)
++	mw := MonitoringMiddleware(testSecret)
+ 
+-	t.Run("recovers panic and captures sentry event", func(t *testing.T) {
+-		before := len(spy.Events())
++	t.Run("recovers panic and captures monitoring event", func(t *testing.T) {
++		before := len(events)
+ 		h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 			panic("boom test panic")
+ 		}))
+@@ -64,17 +28,17 @@ func TestSentryMiddleware(t *testing.T) {
+ 		if rec.Code != http.StatusInternalServerError {
+ 			t.Fatalf("expected 500 status, got %d", rec.Code)
+ 		}
+-		if len(spy.Events()) != before+1 {
+-			t.Fatalf("expected 1 captured sentry event, got %d", len(spy.Events())-before)
++		if len(events) != before+1 {
++			t.Fatalf("expected 1 captured monitoring event, got %d", len(events)-before)
+ 		}
+ 	})
+ 
+ 	t.Run("captures 5xx responses without capturing 200 or 404", func(t *testing.T) {
+-		before := len(spy.Events())
++		before := len(events)
+ 
+ 		okH := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 			if _, isFlusher := w.(http.Flusher); !isFlusher {
+-				t.Error("expected sentryResponseWriter to preserve http.Flusher")
++				t.Error("expected monitoringResponseWriter to preserve http.Flusher")
+ 			}
+ 			w.WriteHeader(http.StatusOK)
+ 		}))
+@@ -91,25 +55,24 @@ func TestSentryMiddleware(t *testing.T) {
+ 		nfRec := httptest.NewRecorder()
+ 		notFoundH.ServeHTTP(nfRec, httptest.NewRequest(http.MethodGet, "/missing", nil))
+ 
+-		if len(spy.Events()) != before {
+-			t.Fatalf("expected 0 events for 200/404, got %d", len(spy.Events())-before)
++		if len(events) != before {
++			t.Fatalf("expected 0 events for 200/404, got %d", len(events)-before)
+ 		}
+ 
+ 		errRec := httptest.NewRecorder()
+ 		errH.ServeHTTP(errRec, httptest.NewRequest(http.MethodPost, "/api/v1/upstream-fail", nil))
+ 
+-		events := spy.Events()
+ 		if len(events) != before+1 {
+ 			t.Fatalf("expected 1 event for 502, got %d", len(events)-before)
+ 		}
+ 		last := events[len(events)-1]
+-		if last.Tags["http.status_code"] != "502" {
+-			t.Fatalf("expected http.status_code tag 502, got %q", last.Tags["http.status_code"])
++		if last.Status != 502 {
++			t.Fatalf("expected http.status_code tag 502, got %d", last.Status)
+ 		}
+ 	})
+ 
+ 	t.Run("captures attached Go error, response body, and JWT user", func(t *testing.T) {
+-		before := len(spy.Events())
++		before := len(events)
+ 		tok := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+ 			"user_id": 77,
+ 			"email":   "user77@maxxpixels.com",
+@@ -134,19 +97,19 @@ func TestSentryMiddleware(t *testing.T) {
+ 		rec := httptest.NewRecorder()
+ 		h.ServeHTTP(rec, req)
+ 
+-		events := spy.Events()
+ 		if len(events) != before+1 {
+ 			t.Fatalf("expected 1 event, got %d", len(events)-before)
+ 		}
+ 		last := events[len(events)-1]
+-		if len(last.Exception) == 0 || last.Exception[0].Value != "db connection refused" {
+-			t.Fatalf("expected captured Go exception 'db connection refused', got %+v", last.Exception)
++		if last.RawError != "db connection refused" {
++			t.Fatalf("expected attached Go error, got %q", last.RawError)
+ 		}
+-		if last.User.ID != "77" || last.User.Email != "user77@maxxpixels.com" {
+-			t.Fatalf("expected user 77 / user77@maxxpixels.com, got %+v", last.User)
++		if last.UserID != "77" || last.UserEmail != "user77@maxxpixels.com" {
++			t.Fatalf("expected JWT actor, got %+v", last)
+ 		}
+-		if got := last.Contexts["http_error"]["response_body"]; got != `{"error":"database error"}` {
+-			t.Fatalf("expected response_body context, got %v", got)
++		if last.Message != "database error" {
++			t.Fatalf("expected local error summary, got %q", last.Message)
+ 		}
++
+ 	})
+ }
+diff --git a/services/go-monolith/pkg/httpx/response.go b/services/go-monolith/pkg/httpx/response.go
+index 411514d..be6fd44 100644
+--- a/services/go-monolith/pkg/httpx/response.go
++++ b/services/go-monolith/pkg/httpx/response.go
+@@ -10,14 +10,15 @@ import (
+ 
+ // ApiResponse matches services/api/crates/common/src/response.rs 1:1 (dual data + result keys).
+ type ApiResponse struct {
+-	Success   bool   `json:"success"`
+-	Status    int    `json:"status"`
+-	Message   string `json:"message"`
+-	Data      any    `json:"data,omitempty"`
+-	Result    any    `json:"result,omitempty"`
+-	Code      string `json:"code,omitempty"`
+-	Errors    any    `json:"errors,omitempty"`
+-	Timestamp string `json:"timestamp"`
++	Success     bool   `json:"success"`
++	Status      int    `json:"status"`
++	Message     string `json:"message"`
++	Data        any    `json:"data,omitempty"`
++	Result      any    `json:"result,omitempty"`
++	Code        string `json:"code,omitempty"`
++	Errors      any    `json:"errors,omitempty"`
++	Timestamp   string `json:"timestamp"`
++	ReferenceID string `json:"referenceId,omitempty"`
+ }
+ 
+ // PageResponse matches NestJS / Rust PageResponse<T>.
+@@ -83,20 +84,20 @@ func Created(w http.ResponseWriter, data any, message ...string) {
+ }
+ 
+ func Error(w http.ResponseWriter, status int, message string, code ...string) {
+-	if status >= http.StatusInternalServerError && message != "" {
+-		AttachError(w, fmt.Errorf("HTTP %d: %s", status, message))
+-	}
+-	c := ""
+-	if len(code) > 0 {
++	c := PublicErrorCode(status, message)
++	if len(code) > 0 && code[0] != "" {
+ 		c = code[0]
+ 	}
+-	WriteJSON(w, status, ApiResponse{
+-		Success:   false,
+-		Status:    status,
+-		Message:   message,
+-		Code:      c,
+-		Timestamp: time.Now().UTC().Format(time.RFC3339),
+-	})
++	response := ApiResponse{
++		Success: false, Status: status, Message: SanitizePublicError(status, message),
++		Code: c, Timestamp: time.Now().UTC().Format(time.RFC3339),
++	}
++	if status >= http.StatusInternalServerError {
++		AttachError(w, fmt.Errorf("HTTP %d: %s", status, message))
++		response.ReferenceID = NewErrorRef()
++		w.Header().Set("X-Error-Reference", response.ReferenceID)
++	}
++	WriteJSON(w, status, response)
+ }
+ 
+ func DecodeJSON(r *http.Request, dst any) error {
+diff --git a/services/go-monolith/pkg/newrelic/logs.go b/services/go-monolith/pkg/newrelic/logs.go
+new file mode 100644
+index 0000000..49a578b
+--- /dev/null
++++ b/services/go-monolith/pkg/newrelic/logs.go
+@@ -0,0 +1,132 @@
++// Package newrelic provides opt-in, privacy-minimized delivery to New Relic Logs.
++package newrelic
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"fmt"
++	"github.com/maxxpixels/go-monolith/pkg/httpx"
++	"net/http"
++	"os"
++	"regexp"
++	"strings"
++	"time"
++)
++
++// ErrorLog deliberately omits customer identifiers, arbitrary messages, URLs,
++// request bodies, payment data, stack traces and user-supplied attributes.
++type ErrorLog struct {
++	Timestamp   int64  `json:"timestamp"`
++	Message     string `json:"message"`
++	App         string `json:"app"`
++	Level       string `json:"level"`
++	Service     string `json:"service.name"`
++	Method      string `json:"http.method,omitempty"`
++	Status      int64  `json:"http.statusCode,omitempty"`
++	Code        string `json:"error.code,omitempty"`
++	ReferenceID string `json:"error.referenceId,omitempty"`
++	Category    string `json:"error.category,omitempty"`
++}
++
++func NewErrorLog(app, level, method string, status int64) ErrorLog {
++	switch app {
++	case "API", "WEB", "MOBILE", "PRODUCER", "ADMIN":
++	default:
++		app = "API"
++	}
++	switch level {
++	case "INFO", "WARN", "ERROR":
++	default:
++		level = "ERROR"
++	}
++	switch method {
++	case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS":
++	default:
++		method = ""
++	}
++	if status < 100 || status > 599 {
++		status = 0
++	}
++	return ErrorLog{Timestamp: time.Now().UnixMilli(), Message: "MaxxPixels " + app + " reported " + level, App: app, Level: level, Service: "maxx-monolith", Method: method, Status: status}
++}
++
++var errorReference = regexp.MustCompile(`^ERR-[0-9A-F]{6}$`)
++
++// WithServerDiagnostic enriches events with fixed categories, never raw error content.
++func (event ErrorLog) WithServerDiagnostic(ref, publicMessage, raw string) ErrorLog {
++	if errorReference.MatchString(ref) {
++		event.ReferenceID = ref
++	}
++	event.Code = httpx.PublicErrorCode(int(event.Status), publicMessage)
++	lower := strings.ToLower(raw)
++	switch {
++	case strings.HasPrefix(lower, "panic:"):
++		event.Category = "PANIC"
++	case strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timeout"):
++		event.Category = "TIMEOUT"
++	case strings.Contains(lower, "sqlstate") || strings.Contains(lower, "postgres") || strings.Contains(lower, "database") || strings.Contains(lower, "db connection") || strings.Contains(lower, "pq:"):
++		event.Category = "DATABASE"
++	case strings.Contains(lower, "redis"):
++		event.Category = "CACHE"
++	case event.Status == 502 || event.Status == 504:
++		event.Category = "UPSTREAM"
++	case event.Status == 503:
++		event.Category = "UNAVAILABLE"
++	default:
++		event.Category = "INTERNAL"
++	}
++	event.Message = "MaxxPixels API error: " + event.Code + " (" + event.Category + ")"
++	return event
++}
++
++type Logs struct {
++	key, endpoint string
++	client        *http.Client
++}
++
++// FromEnv leaves logging disabled by default. Region is explicitly restricted to
++// official ingest endpoints so the server license cannot be redirected.
++func FromEnv() *Logs {
++	if !strings.EqualFold(strings.TrimSpace(os.Getenv("NEW_RELIC_LOGS_ENABLED")), "true") {
++		return nil
++	}
++	key := strings.TrimSpace(os.Getenv("NEW_RELIC_LICENSE_KEY"))
++	if key == "" {
++		return nil
++	}
++	endpoint := "https://log-api.newrelic.com/log/v1"
++	switch strings.ToUpper(strings.TrimSpace(os.Getenv("NEW_RELIC_REGION"))) {
++	case "", "US":
++	case "EU":
++		endpoint = "https://log-api.eu.newrelic.com/log/v1"
++	default:
++		return nil
++	}
++	return &Logs{key: key, endpoint: endpoint, client: &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
++}
++
++func (l *Logs) Send(ctx context.Context, event ErrorLog) error {
++	if l == nil {
++		return nil
++	}
++	payload, err := json.Marshal(event)
++	if err != nil {
++		return err
++	}
++	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.endpoint, bytes.NewReader(payload))
++	if err != nil {
++		return err
++	}
++	req.Header.Set("Content-Type", "application/json")
++	req.Header.Set("Api-Key", l.key)
++	res, err := l.client.Do(req)
++	if err != nil {
++		return fmt.Errorf("New Relic log delivery failed")
++	}
++	defer res.Body.Close()
++	if res.StatusCode < 200 || res.StatusCode >= 300 {
++		return fmt.Errorf("New Relic log delivery returned HTTP %d", res.StatusCode)
++	}
++	return nil
++}
+diff --git a/services/go-monolith/pkg/newrelic/logs_test.go b/services/go-monolith/pkg/newrelic/logs_test.go
+new file mode 100644
+index 0000000..b5487e3
+--- /dev/null
++++ b/services/go-monolith/pkg/newrelic/logs_test.go
+@@ -0,0 +1,93 @@
++package newrelic
++
++import (
++	"context"
++	"encoding/json"
++	"io"
++	"net/http"
++	"strings"
++	"testing"
++)
++
++type roundTripFunc func(*http.Request) (*http.Response, error)
++
++func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
++
++func TestSend(t *testing.T) {
++	var event ErrorLog
++	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
++		if r.Header.Get("Api-Key") != "test-key" {
++			t.Error("missing authentication")
++		}
++		if r.Method != http.MethodPost {
++			t.Error("wrong HTTP method")
++		}
++		if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
++			t.Error(err)
++		}
++		return &http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(strings.NewReader(""))}, nil
++	})}
++	l := &Logs{key: "test-key", endpoint: "https://log-api.newrelic.com/log/v1", client: client}
++	if err := l.Send(context.Background(), NewErrorLog("MOBILE", "ERROR", "POST", 500)); err != nil {
++		t.Fatal(err)
++	}
++	if event.App != "MOBILE" || event.Status != 500 || event.Message != "MaxxPixels MOBILE reported ERROR" {
++		t.Fatalf("unexpected event: %+v", event)
++	}
++}
++func TestDisabledAndInvalidFields(t *testing.T) {
++	t.Setenv("NEW_RELIC_LOGS_ENABLED", "false")
++	t.Setenv("NEW_RELIC_LICENSE_KEY", "test-key")
++	if FromEnv() != nil {
++		t.Fatal("enabled without opt-in")
++	}
++	event := NewErrorLog("secret", "secret", "secret", -1)
++	if event.App != "API" || event.Level != "ERROR" || event.Status != 0 || event.Method != "" {
++		t.Fatalf("unsanitized event: %+v", event)
++	}
++}
++
++// Test each first-party app label through the same outbound transport contract.
++func TestAllApplicationLabels(t *testing.T) {
++	for _, app := range []string{"API", "WEB", "ADMIN", "PRODUCER", "MOBILE"} {
++		t.Run(app, func(t *testing.T) {
++			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
++				var payload map[string]interface{}
++				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
++					t.Fatal(err)
++				}
++				if payload["app"] != app || payload["level"] != "ERROR" {
++					t.Fatalf("wrong app event: %v", payload)
++				}
++				for _, forbidden := range []string{"userEmail", "userId", "path", "stackTrace", "rawError", "extra"} {
++					if _, ok := payload[forbidden]; ok {
++						t.Fatalf("unexpected private field %s", forbidden)
++					}
++				}
++				return &http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(strings.NewReader(""))}, nil
++			})}
++			logs := &Logs{key: "test-key", endpoint: "https://log-api.newrelic.com/log/v1", client: client}
++			if err := logs.Send(context.Background(), NewErrorLog(app, "ERROR", "GET", 500)); err != nil {
++				t.Fatal(err)
++			}
++		})
++	}
++}
++
++func TestServerDiagnosticPrivacyAndCorrelation(t *testing.T) {
++	event := NewErrorLog("API", "ERROR", "POST", 502).WithServerDiagnostic("ERR-A1B2C3", "Unable to check payment status", "database password=private-test-value")
++	if event.Code != "PAYMENT_UNAVAILABLE" || event.Category != "DATABASE" || event.ReferenceID != "ERR-A1B2C3" {
++		t.Fatalf("unexpected diagnostic: %+v", event)
++	}
++	payload, err := json.Marshal(event)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if strings.Contains(string(payload), "private-test-value") || strings.Contains(string(payload), "password=") {
++		t.Fatal("raw error leaked")
++	}
++	other := NewErrorLog("API", "ERROR", "GET", 500).WithServerDiagnostic("customer@example.com", "private-test-value", "panic: private-test-value")
++	if other.ReferenceID != "" || other.Category != "PANIC" || other.Code != "INTERNAL_ERROR" {
++		t.Fatalf("unsafe diagnostic: %+v", other)
++	}
++}
