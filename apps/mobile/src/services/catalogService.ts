@@ -7,6 +7,8 @@ import {
   HomeBanner,
   HomeSection,
   parseCatalogItem,
+  parseCatalogEpisodes,
+  CatalogEpisode,
 } from '../types';
 import { ApiClient } from './apiClient';
 import { AuthService } from './authService';
@@ -176,7 +178,7 @@ export class CatalogService {
     );
   }
 
-  public static async getContentDetail(itemOrId: any): Promise<CatalogItem | null> {
+  public static async getContentDetail(itemOrId: any, strict = false): Promise<CatalogItem | null> {
     const rawId =
       typeof itemOrId === 'object' && itemOrId
         ? itemOrId.id || itemOrId.videoId || itemOrId.contentId || itemOrId.slug
@@ -191,17 +193,29 @@ export class CatalogService {
         });
         if (result && typeof result === 'object') {
           const itemData = (result as any).data || (result as any).result || result;
-          return this.mapContentToCatalogItem(Array.isArray(itemData) ? itemData[0] : itemData);
+          const raw = Array.isArray(itemData) ? itemData[0] : itemData;
+          if (!raw || !(raw.id ?? raw.content_id ?? raw.contentId ?? raw.video_id ?? raw.videoId ?? raw.resource_id ?? raw.show_id)) throw new Error("Invalid title response");
+          const item = this.mapContentToCatalogItem(raw);
+          return item;
         }
       }
     } catch (e) {
+      if (strict) throw e;
       console.warn('getContentDetail error:', e);
     }
 
+    if (strict) throw new Error('Unable to load the latest title details.');
     if (typeof itemOrId === 'object' && itemOrId) {
       return parseCatalogItem(itemOrId);
     }
     return null;
+  }
+
+  public static async getSeasonEpisodes(seasonId: number): Promise<CatalogEpisode[]> {
+    if (!Number.isSafeInteger(seasonId) || seasonId <= 0) throw new Error('Invalid season');
+    const result = await ApiClient.getApi(`catalog/seasons/${seasonId}/episodes`, { anonymous: true });
+    if (!Array.isArray(result) && ![result?.episodes, result?.data, result?.result, result?.items].some(Array.isArray)) throw new Error('Invalid episode list response');
+    return parseCatalogEpisodes(result);
   }
 
   public static async searchContent(query: string): Promise<CatalogItem[]> {

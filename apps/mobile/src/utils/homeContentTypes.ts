@@ -1,5 +1,5 @@
 import { MAIN_TYPES, MAIN_TYPE_IDS, MainTypeItem } from '../constants/catalogConstants';
-import type { CatalogContentType, CatalogItem, HomeTypeId } from '../types';
+import { isSeriesCatalogItem, type CatalogContentType, type CatalogItem, type HomeTypeId } from '../types';
 import { getItemMainType } from './contentUtils';
 
 export interface HomeContentType extends Omit<MainTypeItem, 'id'> {
@@ -43,7 +43,7 @@ export function buildHomeContentTypes(types: CatalogContentType[]): HomeContentT
 
 export function getHomeContentTypeId(item: CatalogItem, types: HomeContentType[]): HomeTypeId {
   // A declared series must never be classified as a movie via a stale taxonomy ID.
-  if (normalizeContentType(item.contentType) === 'series' || item.seasons?.length) return MAIN_TYPE_IDS.SERIES;
+  if (isSeriesCatalogItem(item)) return MAIN_TYPE_IDS.SERIES;
   if (item.contentTypeId) {
     const byId = types.find((type) => type.backendId === item.contentTypeId);
     if (byId) return byId.id;

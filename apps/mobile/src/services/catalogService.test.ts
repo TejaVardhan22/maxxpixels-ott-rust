@@ -60,3 +60,16 @@ it('uses the CMS row type even when a curated title resembles a system row', asy
     { sectionType: 'CONTINUE_WATCHING', title: 'Resume Here', data: [] },
   ]);
 });
+
+it('fetches published episodes for season headers with no embedded episode list', async () => {
+  jest.mocked(ApiClient.getApi).mockResolvedValue({ data: [{ episode_id: 21, episode_number: 1, title: 'First episode', rent_price: 10, validity_hours: 48 }] });
+  await expect(CatalogService.getSeasonEpisodes(3)).resolves.toMatchObject([{ id: 21, episodeNumber: 1, rentPrice: 10, validityHours: 48 }]);
+  expect(ApiClient.getApi).toHaveBeenCalledWith('catalog/seasons/3/episodes', { anonymous: true });
+});
+
+it('surfaces an incomplete or failed detail response when strict loading is requested', async () => {
+  jest.mocked(ApiClient.getApi).mockRejectedValue(new Error('Backend unavailable'));
+  await expect(CatalogService.getContentDetail({ id: 136, name: 'Sunday Funday' }, true)).rejects.toThrow('Backend unavailable');
+  jest.mocked(ApiClient.getApi).mockResolvedValue({ error: 'Missing season data' });
+  await expect(CatalogService.getSeasonEpisodes(3)).rejects.toThrow('Invalid episode list response');
+});

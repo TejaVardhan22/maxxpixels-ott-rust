@@ -1,4 +1,4 @@
-import { CatalogItem, CatalogLanguage } from '../types';
+import { CatalogItem, CatalogLanguage, isSeriesCatalogItem } from '../types';
 import { BASE_INDIAN_LANGUAGES, MAIN_TYPE_IDS } from '../constants/catalogConstants';
 
 /**
@@ -7,6 +7,7 @@ import { BASE_INDIAN_LANGUAGES, MAIN_TYPE_IDS } from '../constants/catalogConsta
  */
 export function getItemMainType(item: CatalogItem): number {
   if (!item) return MAIN_TYPE_IDS.MOVIES;
+  if (isSeriesCatalogItem(item)) return MAIN_TYPE_IDS.SERIES;
   const tId = Number((item as any).type_id || item.typeId || (item as any).type || (item as any).video_type || item.videoType || 0);
   const cType = String((item as any).contentType || (item as any).content_type || '').toUpperCase().trim();
   const name = String(item.name || (item as any).title || '').toLowerCase();
@@ -37,8 +38,7 @@ export function getItemMainType(item: CatalogItem): number {
     name.includes('podcast') ||
     categoryName.includes('podcast') ||
     genres.some((g: string) => g.includes('podcast')) ||
-    desc.includes('podcast') ||
-    desc.includes('episode')
+    desc.includes('podcast')
   ) {
     return MAIN_TYPE_IDS.PODCASTS;
   }

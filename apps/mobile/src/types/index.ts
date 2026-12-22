@@ -192,6 +192,35 @@ export interface CatalogItem {
   status?: string;
 }
 
+// Keep one shared series discriminator for details, filters and legacy API rows.
+export function isSeriesCatalogItem(value: any): boolean {
+  if (!value) return false;
+  const normalized = (raw: any) => String(typeof raw === 'object' && raw !== null ? raw.slug || raw.code || raw.name || '' : raw ?? '').toUpperCase().replace(/[\s_-]+/g, '');
+  const series = new Set(['SERIES','WEBSERIES','TVSERIES','SHOW','SHOWS','TVSHOW','TVSHOWS','WEBSHOW','WEBSHOWS']);
+  if (value.isSeries === true || value.is_series === true || Number(value.isSeries ?? value.is_series) === 1 ||
+      [value.contentType, value.content_type, value.type].some(raw => series.has(normalized(raw))) ||
+      (Array.isArray(value.seasons) && value.seasons.length > 0) || (Array.isArray(value.season) && value.season.length > 0)) return true;
+  if ([value.contentType, value.content_type, value.type].some(raw => /^[A-Z]+$/.test(normalized(raw)))) return false;
+  // Legacy typeId 6 identifies shows; videoType alone is not authoritative (2 is music on mobile).
+  return Number(value.typeId ?? value.type_id ?? value.videoType ?? value.video_type) === 6;
+}
+
+export function parseCatalogEpisodes(raw: any): CatalogEpisode[] {
+  const rows = Array.isArray(raw) ? raw : [raw?.episodes, raw?.items, raw?.data, raw?.result].find(Array.isArray) || [];
+  const seen = new Set<number>();
+  return rows.filter((episode: any) => episode && (!episode.status || String(episode.status).toUpperCase() === 'PUBLISHED')).map((episode: any) => ({
+    id: Number(episode.id ?? episode.episodeId ?? episode.episode_id),
+    title: String(episode.title || episode.name || ''),
+    episodeNumber: Number(episode.episodeNumber ?? episode.episode_number ?? 1),
+    rentPrice: Number(episode.rentPrice ?? episode.rent_price ?? 0),
+    validityHours: Number(episode.validityHours ?? episode.validity_hours ?? 0),
+    thumbnailUrl: AppConfig.normalizeMediaUrl(episode.thumbnailUrl || episode.thumbnail_url || episode.stillImageUrl || episode.still_image_url || episode.landscape || episode.image),
+    description: episode.description || episode.synopsis,
+    durationSeconds: Number(episode.durationSeconds ?? episode.duration_seconds ?? (Number(episode.durationMinutes ?? episode.duration_minutes ?? 0) * 60)),
+  })).filter((episode: CatalogEpisode) => Number.isSafeInteger(episode.id) && episode.id > 0 && !seen.has(episode.id) && Boolean(seen.add(episode.id)))
+    .sort((a: CatalogEpisode, b: CatalogEpisode) => a.episodeNumber - b.episodeNumber || a.id - b.id);
+}
+
 export function parseCatalogItem(json: any): CatalogItem {
   let castList: CatalogCastMember[] | undefined;
   if (Array.isArray(json.cast)) {
@@ -222,6 +251,8 @@ export function parseCatalogItem(json: any): CatalogItem {
     json.landscape_image_url ||
     json.bannerUrl ||
     json.banner_url ||
+    json.bannerImageUrl ||
+    json.banner_image_url ||
     json.banner;
   const rawImg =
     json.image ||
@@ -283,11 +314,7 @@ export function parseCatalogItem(json: any): CatalogItem {
   let ctUpper = String(typeof rawContentType === 'object' && rawContentType
     ? rawContentType.slug || rawContentType.code || rawContentType.name || ''
     : rawContentType || '').toUpperCase().trim();
-  const seriesAliases = ['SERIES','WEBSERIES','TVSERIES','SHOW','SHOWS','TVSHOW','TVSHOWS','WEBSHOW','WEBSHOWS','WEB SERIES','WEB-SERIES'];
-  const isSeries = json.isSeries === true || json.is_series === true ||
-    [ctUpper, String(json.type ?? ''), String(json.content_type ?? '')].some(v => seriesAliases.includes(String(v ?? '').toUpperCase().replace(/[\s_-]+/g, ''))) ||
-    (Array.isArray(json.seasons) && json.seasons.length > 0) ||
-    (Array.isArray(json.season) && json.season.length > 0);
+  const isSeries = isSeriesCatalogItem(json);
   if (isSeries) ctUpper = 'SERIES';
 
   if (ctUpper === 'MOVIE' || ctUpper === 'FILM') {
@@ -338,17 +365,14 @@ export function parseCatalogItem(json: any): CatalogItem {
       ? rawDesc
       : undefined;
 
+  const mode = String(json.monetization || json.accessType || json.access_type || (json.is_rent || json.isRent ? 'TVOD' : (json.is_premium || json.isPremium ? 'SVOD' : 'AVOD'))).trim().toUpperCase();
+  const rentPrice = json.rentPrice ?? json.rent_price ?? json.price;
   return {
     id: parsedId,
-    seasons: (Array.isArray(json.seasons) ? json.seasons : Array.isArray(json.season) ? json.season : []).map((season: any) => ({
-      id: Number(season.id), title: String(season.title || season.name || ''), seasonNumber: Number(season.seasonNumber ?? season.season_number ?? 1),
-      episodes: (Array.isArray(season.episodes) ? season.episodes : []).map((episode: any) => ({
-        id: Number(episode.id), title: String(episode.title || episode.name || ''), episodeNumber: Number(episode.episodeNumber ?? episode.episode_number ?? 1),
-        rentPrice: Number(episode.rentPrice ?? episode.rent_price ?? 0), validityHours: Number(episode.validityHours ?? episode.validity_hours ?? 0),
-        thumbnailUrl: AppConfig.normalizeMediaUrl(episode.thumbnailUrl || episode.thumbnail_url || episode.stillImageUrl),
-        description: episode.description || episode.synopsis, durationSeconds: Number(episode.durationSeconds ?? episode.duration_seconds ?? 0),
-      })).filter((episode: CatalogEpisode) => episode.id > 0).sort((a: CatalogEpisode,b: CatalogEpisode) => a.episodeNumber-b.episodeNumber),
-    })).filter((season: CatalogSeason) => season.id > 0).sort((a: CatalogSeason,b: CatalogSeason) => a.seasonNumber-b.seasonNumber),
+    seasons: (Array.isArray(json.seasons) && json.seasons.length ? json.seasons : Array.isArray(json.season) ? json.season : []).filter((season: any) => season && (!season.status || String(season.status).toUpperCase() === 'PUBLISHED')).map((season: any) => ({
+      id: Number(season.id ?? season.seasonId ?? season.season_id), title: String(season.title || season.name || ''), seasonNumber: Number(season.seasonNumber ?? season.season_number ?? 1),
+      episodes: parseCatalogEpisodes(season.episodes ?? season.episode ?? season.items),
+    })).filter((season: CatalogSeason) => Number.isSafeInteger(season.id) && season.id > 0).sort((a: CatalogSeason,b: CatalogSeason) => a.seasonNumber-b.seasonNumber || a.id-b.id),
     slug: rawSlug,
     typeId: parsedTypeId || 1,
     videoType: parsedVideoType,
@@ -375,16 +399,14 @@ export function parseCatalogItem(json: any): CatalogItem {
     stopTime: json.stop_time || json.stopTime || json.position_seconds || json.positionSeconds ? parseInt(String(json.stop_time || json.stopTime || json.position_seconds || json.positionSeconds), 10) : undefined,
     percentage: json.percentage !== undefined && json.percentage !== null ? parseFloat(String(json.percentage)) : undefined,
     isPremium: json.is_premium || json.isPremium || json.premium ? 1 : 0,
-    isRent: (json.is_rent || json.isRent || (json.monetization && String(json.monetization).toUpperCase() === 'TVOD')) ? 1 : 0,
-    is_rent: (json.is_rent || json.isRent || (json.monetization && String(json.monetization).toUpperCase() === 'TVOD')) ? 1 : 0,
+    isRent: mode === 'TVOD' ? 1 : 0,
+    is_rent: mode === 'TVOD' ? 1 : 0,
     isRented: (json.is_rented === 1 || json.isRented === 1 || json.is_rented === true || json.isRented === true || json.rent_buy === 1 || json.rentBuy === 1 || json.rent_buy === true || json.rentBuy === true) ? 1 : 0,
     is_rented: (json.is_rented === 1 || json.isRented === 1 || json.is_rented === true || json.isRented === true || json.rent_buy === 1 || json.rentBuy === 1 || json.rent_buy === true || json.rentBuy === true) ? 1 : 0,
     rentBuy: (json.is_rented === 1 || json.isRented === 1 || json.is_rented === true || json.isRented === true || json.rent_buy === 1 || json.rentBuy === 1 || json.rent_buy === true || json.rentBuy === true) ? 1 : 0,
     rentExpiryDate: json.rent_expiry_date || json.rentExpiryDate || json.expiresAt || json.validUntil ? String(json.rent_expiry_date || json.rentExpiryDate || json.expiresAt || json.validUntil) : undefined,
-    monetization: json.monetization || (json.is_rent || json.isRent ? 'TVOD' : (json.is_premium || json.isPremium ? 'SVOD' : 'AVOD')),
-    rentPrice: json.is_rent || json.isRent || String(json.monetization).toUpperCase() === 'TVOD'
-      ? ((json.rentPrice ?? json.rent_price ?? json.price) == null ? undefined : Number(json.rentPrice ?? json.rent_price ?? json.price))
-      : undefined,
+    monetization: mode,
+    rentPrice: mode === 'TVOD' && rentPrice != null && Number.isFinite(Number(rentPrice)) ? Number(rentPrice) : undefined,
     rentDay: Number(json.rentDay ?? json.rent_day) || undefined,
     rentValidityHours: Number(json.validityHours ?? json.validity_hours ?? json.rentalDurationHours ??
       json.rental_duration_hours ?? json.rentValidityHours) || undefined,
