@@ -120,12 +120,10 @@ export interface CatalogEpisode {
   title: string;
   episodeNumber: number;
   rentPrice?: number;
-  purchasePrice?: number;
   validityHours?: number;
   thumbnailUrl?: string;
   description?: string;
   durationSeconds?: number;
-  accessType?: string;
 }
 export interface CatalogSeason {
   id: number;
@@ -169,7 +167,6 @@ export interface CatalogItem {
   isRented?: number;
   is_rented?: number;
   rentPrice?: number;
-  purchasePrice?: number;
   rentDay?: number;
   rentValidityHours?: number;
   rentCurrency?: string;
@@ -282,15 +279,16 @@ export function parseCatalogItem(json: any): CatalogItem {
     json.trailer_url;
 
   let parsedTypeId = parseInt(String(json.type_id || json.typeId || 0), 10);
-  const rawContentType = json.contentType ?? json.content_type ?? json.type;
+  const rawContentType = json.contentType ?? json.content_type ?? json.type ?? json.video_type;
   let ctUpper = String(typeof rawContentType === 'object' && rawContentType
     ? rawContentType.slug || rawContentType.code || rawContentType.name || ''
     : rawContentType || '').toUpperCase().trim();
-  const seriesAliases = ['SERIES','WEBSERIES','TVSERIES','SHOW','SHOWS','TVSHOW','TVSHOWS','WEBSHOW','WEBSHOWS'];
-  if (json.isSeries === true || json.is_series === true ||
-    [ctUpper, json.type, json.content_type].some(v => seriesAliases.includes(String(v ?? '').toUpperCase().replace(/[\s_-]+/g, ''))) ||
+  const seriesAliases = ['SERIES','WEBSERIES','TVSERIES','SHOW','SHOWS','TVSHOW','TVSHOWS','WEBSHOW','WEBSHOWS','WEB SERIES','WEB-SERIES'];
+  const isSeries = json.isSeries === true || json.is_series === true ||
+    [ctUpper, String(json.type ?? ''), String(json.content_type ?? '')].some(v => seriesAliases.includes(String(v ?? '').toUpperCase().replace(/[\s_-]+/g, ''))) ||
     (Array.isArray(json.seasons) && json.seasons.length > 0) ||
-    (Array.isArray(json.season) && json.season.length > 0)) ctUpper = 'SERIES';
+    (Array.isArray(json.season) && json.season.length > 0);
+  if (isSeries) ctUpper = 'SERIES';
 
   if (ctUpper === 'MOVIE' || ctUpper === 'FILM') {
     parsedTypeId = 1;
@@ -387,7 +385,6 @@ export function parseCatalogItem(json: any): CatalogItem {
     rentPrice: json.is_rent || json.isRent || String(json.monetization).toUpperCase() === 'TVOD'
       ? ((json.rentPrice ?? json.rent_price ?? json.price) == null ? undefined : Number(json.rentPrice ?? json.rent_price ?? json.price))
       : undefined,
-    purchasePrice: json.purchasePrice ?? json.purchase_price ?? (json.purchase_price !== undefined ? Number(json.purchase_price) : undefined),
     rentDay: Number(json.rentDay ?? json.rent_day) || undefined,
     rentValidityHours: Number(json.validityHours ?? json.validity_hours ?? json.rentalDurationHours ??
       json.rental_duration_hours ?? json.rentValidityHours) || undefined,

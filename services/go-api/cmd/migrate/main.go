@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -35,7 +33,6 @@ Usage:
 Commands:
   up              Apply all pending migrations (default)
   up-by-one       Apply the next single migration
-  up-version <n>  Apply exactly one approved migration (requires an explicit database target)
   down            Roll back the most recent migration
   status          Print applied & pending migrations
   version         Print current schema version
@@ -59,16 +56,6 @@ Examples:
 	if t != "all" && t != "ott" && t != "games" {
 		slog.Error("invalid -target; expected all, ott, or games", "target", *target)
 		os.Exit(1)
-	}
-
-	var version int64
-	if cmd == "up-version" {
-		var err error
-		version, err = strconv.ParseInt(flag.Arg(1), 10, 64)
-		if t == "all" || flag.NArg() != 2 || err != nil || version <= 0 {
-			slog.Error("up-version requires -target=ott or -target=games and one positive version")
-			os.Exit(1)
-		}
 	}
 
 	if cmd == "create" {
@@ -108,7 +95,7 @@ Examples:
 			slog.Error("failed initializing OTT goose provider", "err", err)
 			os.Exit(1)
 		}
-		runCommand(ctx, "OTT", provider, cmd, version)
+		runCommand(ctx, "OTT", provider, cmd)
 	}
 
 	if t == "all" || t == "games" {
@@ -127,11 +114,11 @@ Examples:
 			slog.Error("failed initializing Games goose provider", "err", err)
 			os.Exit(1)
 		}
-		runCommand(ctx, "Games", provider, cmd, version)
+		runCommand(ctx, "Games", provider, cmd)
 	}
 }
 
-func runCommand(ctx context.Context, label string, provider *goose.Provider, cmd string, version int64) {
+func runCommand(ctx context.Context, label string, provider *goose.Provider, cmd string) {
 	switch cmd {
 	case "up":
 		results, err := provider.Up(ctx)
@@ -144,17 +131,6 @@ func runCommand(ctx context.Context, label string, provider *goose.Provider, cmd
 			fmt.Printf("  UP  %04d  %-48s  (%dms)\n", r.Source.Version, r.Source.Path, r.Duration.Milliseconds())
 		}
 		printStatus(ctx, label, provider)
-	case "up-version":
-		r, err := provider.ApplyVersion(ctx, version, true)
-		if errors.Is(err, goose.ErrAlreadyApplied) {
-			fmt.Printf("[%s] Migration %04d already applied\n", label, version)
-			return
-		}
-		if err != nil {
-			slog.Error("goose up-version failed", "db", label, "version", version, "err", err)
-			os.Exit(1)
-		}
-		fmt.Printf("[%s] UP  %04d  %s (%dms)\n", label, r.Source.Version, r.Source.Path, r.Duration.Milliseconds())
 	case "up-by-one":
 		r, err := provider.UpByOne(ctx)
 		if err != nil {

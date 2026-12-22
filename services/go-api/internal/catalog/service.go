@@ -163,14 +163,7 @@ func (s *Service) GetDetail(ctx context.Context, idOrSlug string) (map[string]an
 	g.Go(func() error {
 		var ser models.Series
 		if s.db.WithContext(gctx).Where("content_id = ?", content.ID).First(&ser).Error == nil {
-			if err := s.db.WithContext(gctx).Where("series_id = ?", ser.ID).Order("season_number ASC").Find(&seasons).Error; err == nil {
-				for i := range seasons {
-					var eps []models.Episode
-					if err := s.db.WithContext(gctx).Where("season_id = ?", seasons[i].ID).Order("episode_number ASC").Find(&eps).Error; err == nil {
-						seasons[i].Episodes = eps
-					}
-				}
-			}
+			_ = s.db.WithContext(gctx).Where("series_id = ?", ser.ID).Order("season_number ASC").Find(&seasons).Error
 		}
 		return nil
 	})

@@ -73,41 +73,31 @@ export const DetailsScreen: React.FC = () => {
   const metadataY = useRef(0);
   const episodesY = useRef(0);
   const [rentalStatus, setRentalStatus] = useState<{ key: string; status: TVODRentalStatus }>();
-  const [purchaseStatus, setPurchaseStatus] = useState<{ key: string; status: { active: boolean; expiresAt: string | null } }>();
   const [checkingRental, setCheckingRental] = useState(false);
-  const [checkingPurchase, setCheckingPurchase] = useState(false);
   const rentalCheckInProgress = useRef(false);
-  const purchaseCheckInProgress = useRef(false);
   const rentalRequestId = useRef(0);
-  const purchaseRequestId = useRef(0);
   const [expandedSynopsis, setExpandedSynopsis] = useState(false);
   const [activeTab, setActiveTab] = useState<'more' | 'trailers' | 'cast'>('more');
   const [recommendations, setRecommendations] = useState<CatalogItem[]>([]);
   const [failedLogo, setFailedLogo] = useState(false);
 
   const activeMovieId = route.params?.movie?.id || route.params?.id || movie.id;
-  const isSeries = movie.contentType === 'SERIES' || Boolean(movie.seasons?.length);
+  const isSeries = String(movie.contentType || '').toUpperCase() === 'SERIES' ||
+    Boolean(movie.seasons?.length) ||
+    (movie.typeId === 6);
   const [seasonId, setSeasonId] = useState<number | undefined>();
   const activeSeason = movie.seasons?.find(s => s.id === seasonId) || movie.seasons?.[0];
   useEffect(() => { setSeasonId(undefined); }, [activeMovieId]);
   const isFocused = useIsFocused();
-  const isTvod = movie.isRent === 1 || movie.is_rent === 1 ||
-    String(movie.monetization || '').toUpperCase() === 'TVOD';
-  const isBuyable = movie.purchasePrice != null && movie.purchasePrice > 0;
+  // Only TVOD monetization should trigger rental/payment flow.
+  // AVOD/FREE content must never ask for payment regardless of isRent flag.
+  const isTvod = String(movie.monetization || '').toUpperCase() === 'TVOD' &&
+    (movie.isRent === 1 || movie.is_rent === 1);
   const rentalContentId = Number(movie.id);
-  const buyContentId = Number(movie.id);
-  const rentalKey = `${user?.id ?? ''}:${movie.id}:rent`;
-  const buyKey = `${user?.id ?? ''}:${movie.id}:buy`;
+  const rentalKey = `${user?.id ?? ''}:${movie.id}`;
   const rental = isLoggedIn && rentalStatus?.key === rentalKey ? rentalStatus.status : undefined;
-  const purchase = isLoggedIn && purchaseStatus?.key === buyKey ? purchaseStatus.status : undefined;
-  const rentalExpiresAt = rental?.expiresAt ? Date.parse(rental.expiresAt) : undefined;
-  const purchaseExpiresAt = purchase?.expiresAt ? Date.parse(purchase.expiresAt) : undefined;
-  const isRented = rental?.active === true && (rentalExpiresAt == null || rentalExpiresAt > Date.now());
-  const isPurchased = purchase?.active === true && (purchaseExpiresAt == null || purchaseExpiresAt > Date.now());
-  const hasAccess = isRented || isPurchased;
-
-  // Alias for backward compat in effects
-  const expiresAt = rentalExpiresAt;
+  const expiresAt = rental?.expiresAt ? Date.parse(rental.expiresAt) : undefined;
+  const isRented = rental?.active === true && (expiresAt == null || expiresAt > Date.now());
 
   const refreshRental = async () => {
     const request = ++rentalRequestId.current;
@@ -119,27 +109,11 @@ export const DetailsScreen: React.FC = () => {
     return status;
   };
 
-  const refreshPurchase = async () => {
-    const request = ++purchaseRequestId.current;
-    if (!Number.isSafeInteger(buyContentId) || buyContentId <= 0) throw new Error('Invalid purchase title.');
-    const status = await PaymentService.getRentalStatus(buyContentId);
-    if (request === purchaseRequestId.current && AuthService.currentUser?.id === user?.id) {
-      setPurchaseStatus({ key: buyKey, status });
-    }
-    return status;
-  };
-
   useEffect(() => {
     if (!isFocused || !isLoggedIn || !isTvod || !Number.isSafeInteger(rentalContentId) || rentalContentId <= 0) return;
     void refreshRental().catch(() => {});
     return () => { rentalRequestId.current++; };
   }, [isFocused, isLoggedIn, isTvod, rentalKey]);
-
-  useEffect(() => {
-    if (!isFocused || !isLoggedIn || !isBuyable || !Number.isSafeInteger(buyContentId) || buyContentId <= 0) return;
-    void refreshPurchase().catch(() => {});
-    return () => { purchaseRequestId.current++; };
-  }, [isFocused, isLoggedIn, isBuyable, buyKey]);
 
   useEffect(() => {
     if (!rental?.active || expiresAt == null || !Number.isFinite(expiresAt)) return;
@@ -206,66 +180,23 @@ export const DetailsScreen: React.FC = () => {
     };
   }, [activeMovieId, isFocused]);
 
-  const launchPlayer = () => {
-    const selectedEpisode = episodeRef.current ?? activeSeason?.episodes[0] ?? movie.seasons?.flatMap(season => season.episodes)[0];
-    if (isSeries && !selectedEpisode) { Toast.info('No published episodes are available yet.', 'Web Series'); return; }
-    const effectiveVideoUrl =
-      movie.videoUrl ||
-      movie.streamUrl ||
-      route.params?.movie?.videoUrl ||
-      route.params?.movie?.streamUrl ||
-      (movie as any).masterPlaylistUrl ||
-      '';
-
-    navigation.navigate('Player', {
-      videoId: movie.id,
-      contentId: movie.id,
-      videoType: movie.videoType,
-      title: selectedEpisode?.title || movie.name,
-      videoUrl: selectedEpisode ? "" : effectiveVideoUrl,
-      streamUrl: effectiveVideoUrl,
-      item: {
-        ...route.params?.movie,
-        ...movie,
-        episodeId: selectedEpisode?.id,
-        videoUrl: selectedEpisode ? "" : effectiveVideoUrl,
-        streamUrl: selectedEpisode ? "" : effectiveVideoUrl,
-      },
-    });
-  };
-
-  // Use a ref to track the selected episode for launchPlayer
-  const episodeRef = useRef<CatalogEpisode | undefined>(undefined);
-
   const handlePlayOrRent = async (episode?: CatalogEpisode) => {
-    if (episode) episodeRef.current = episode;
     const target = episode ? { ...movie, episodeId: episode.id, name: episode.title,
-      rentPrice: episode.rentPrice, purchasePrice: episode.purchasePrice, rentValidityHours: episode.validityHours, rentDay: undefined } : movie;
-    // 1. Mandatory Login Guard: Users must sign in to stream or rent/buy content
+      rentPrice: episode.rentPrice, rentValidityHours: episode.validityHours, rentDay: undefined } : movie;
+    // 1. Mandatory Login Guard: Users must sign in to stream or rent content
     if (!isLoggedIn) {
       Toast.info('Please sign in or create an account to start watching.', 'Login Required');
       navigation.navigate('Login');
       return;
     }
 
-    // Already have access (rented or purchased)
-    if (hasAccess) {
-      launchPlayer();
-      return;
-    }
-
-    if (rentalCheckInProgress.current || rentalCheckoutInProgress.current || purchaseCheckInProgress.current || purchaseCheckInProgress.current) return;
-
-    const isEpisode = !!episode;
-    const targetId = isEpisode ? episode!.id : rentalContentId;
-
-    // Check rental status
-    let activeRental: boolean = isRented;
+    if (rentalCheckInProgress.current || rentalCheckoutInProgress.current) return;
+    let activeRental = isRented;
     if (isTvod && !activeRental) {
       rentalCheckInProgress.current = true;
       setCheckingRental(true);
       try {
-        const status = isEpisode ? await PaymentService.getRentalStatus(targetId, episode!.id) : await refreshRental();
+        const status = episode ? await PaymentService.getRentalStatus(rentalContentId, episode.id) : await refreshRental();
         if (AuthService.currentUser?.id !== user?.id) return;
         activeRental = status.active;
       } catch {
@@ -277,278 +208,155 @@ export const DetailsScreen: React.FC = () => {
       }
     }
 
-    // Check purchase status
-    let activePurchase: boolean = isPurchased;
-    if (isBuyable && !activePurchase) {
-      purchaseCheckInProgress.current = true;
-      setCheckingPurchase(true);
-      try {
-        const status = isEpisode ? await PaymentService.getRentalStatus(targetId, episode!.id) : await refreshPurchase();
-        if (AuthService.currentUser?.id !== user?.id) return;
-        activePurchase = status.active;
-      } catch {
-        Toast.error('Unable to check your purchase. Please try again.', 'Purchase Status Unavailable');
+    if (isTvod && !activeRental) {
+      const rentalOffer = getRentalOffer(target);
+      if (!rentalOffer) {
+        Toast.error('Rental pricing or duration is unavailable for this title.', 'Rental Unavailable');
         return;
-      } finally {
-        purchaseCheckInProgress.current = false;
-        setCheckingPurchase(false);
       }
-    }
-
-    if (activeRental || activePurchase) {
-      launchPlayer();
-      return;
-    }
-
-    // Offer Rent and/or Buy
-    const rentalOffer = isTvod ? getRentalOffer(target) : null;
-    const purchaseOffer = isBuyable ? {
-      price: target.purchasePrice ?? movie.purchasePrice ?? 0,
-      currency: target.rentCurrency || 'INR',
-    } : null;
-
-    if (!rentalOffer && !purchaseOffer) {
-      Toast.error('No pricing available for this title.', 'Unavailable');
-      return;
-    }
-
-    const choice = await new Promise<'rent' | 'buy' | null>(resolve => {
-      const options: any[] = [];
-      if (rentalOffer) {
-        options.push({
-          text: `Rent for ${rentalOffer.priceLabel} (${rentalOffer.durationLabel})`,
-          onPress: () => resolve('rent'),
-        });
-      }
-      if (purchaseOffer) {
-        const priceLabel = new Intl.NumberFormat('en-IN', { style: 'currency', currency: purchaseOffer.currency }).format(purchaseOffer.price);
-        options.push({
-          text: `Buy for ${priceLabel} (Permanent Access)`,
-          onPress: () => resolve('buy'),
-        });
-      }
-      options.push({ text: 'Cancel', onPress: () => resolve(null) });
 
       SweetAlert.confirm(
-        'Watch Title',
-        `How would you like to watch "${target.name}"?`,
-        options[0]?.text || 'OK',
+        'Rent Title',
+        `Would you like to rent "${target.name}" for ${rentalOffer.priceLabel} for ${rentalOffer.durationLabel}?`,
+        'Rent Now',
         'Cancel'
       ).then(async (confirmed) => {
-        if (!confirmed) {
-          resolve(null);
-          return;
-        }
-        // If only one paid option, auto-select it
-        if (options.length === 2) {
-          resolve(options[0].text.startsWith('Rent') ? 'rent' : 'buy');
+        if (!confirmed || rentalCheckoutInProgress.current) return;
+        rentalCheckoutInProgress.current = true;
+        try {
+          Toast.info('Preparing rental order...', 'Please wait');
+          const order = await PaymentService.createRentOrder(target);
+
+          if (order.isFree) {
+            setRentalStatus(undefined);
+            await refreshRental().catch(() => {});
+            Toast.success('Your movie rental is ready! Enjoy watching.', 'Rental Activated');
+            return;
+          }
+
+          if (order.amountPaise !== Math.round(rentalOffer.price * 100) ||
+              order.currency !== rentalOffer.currency ||
+              (order.validityHours != null && order.validityHours !== rentalOffer.hours)) {
+            const latest = await CatalogService.getContentDetail(movie.id);
+            if (latest) setMovie(previous => ({ ...previous, ...latest }));
+            throw new Error('The rental terms changed. Check the updated price and duration and try again.');
+          }
+
+          const options: any = {
+            description: `Rental: ${target.name}`,
+            image: movie.thumbnail || 'https://maxxpixels.com/logo.png',
+            currency: order.currency || 'INR',
+            key: order.keyId,
+            amount: order.amountPaise,
+            name: 'MaxxPixels OTT',
+            order_id: order.orderId,
+            prefill: {
+              email: AuthService.currentUser?.email || '',
+              contact: AuthService.currentUser?.phoneNumber || (AuthService.currentUser as any)?.mobile_number || '',
+              name: AuthService.currentUser?.fullName || (AuthService.currentUser as any)?.name || '',
+            },
+            notes: {
+              content_id: String(movie.id),
+              content_title: String(movie.name),
+              rental_hours: String(rentalOffer.hours),
+              user_id: String(AuthService.currentUser?.id || ''),
+              type: 'rent',
+            },
+            theme: { color: AppTheme.primary || '#e50914' },
+          };
+
+          let data: any;
+          try {
+            data = await RazorpayCheckout.open(options);
+          } catch (razorpayErr: any) {
+            console.warn('[Razorpay] Rental checkout closed or failed:', razorpayErr);
+            let errMsg = 'Payment process was cancelled or failed.';
+            let rawDesc = razorpayErr?.description || razorpayErr?.message || razorpayErr;
+            if (typeof rawDesc === 'object' && rawDesc !== null) {
+              rawDesc = rawDesc?.description || rawDesc?.error?.description || JSON.stringify(rawDesc);
+            }
+            if (typeof rawDesc === 'string') {
+              if (rawDesc.trim().startsWith('{')) {
+                try {
+                  const parsed = JSON.parse(rawDesc);
+                  const innerDesc = parsed?.error?.description || parsed?.description || parsed?.error?.reason;
+                  if (innerDesc) errMsg = innerDesc;
+                } catch {
+                  errMsg = rawDesc;
+                }
+              } else {
+                errMsg = rawDesc;
+              }
+            }
+            if (errMsg === 'Payment Failed' || razorpayErr?.error?.reason === 'payment_cancelled') {
+              errMsg = 'Payment was cancelled or could not be completed.';
+            }
+            Toast.error(errMsg, 'Payment Cancelled');
+            return;
+          }
+
+          if (data && data.razorpay_payment_id) {
+            Toast.info('Confirming rental access...', 'Almost there');
+            await PaymentService.verifyPayment({
+              orderId: order.orderId,
+              paymentId: data.razorpay_payment_id,
+              signature: data.razorpay_signature,
+              transactionType: 'rent',
+            });
+
+            setRentalStatus(undefined);
+            await refreshRental().catch(() => {});
+            Toast.success('Your movie rental is ready! Enjoy watching.', 'Rental Activated');
+          }
+        } catch (e: any) {
+          if (e?.payload?.code === 'TVOD_ALREADY_RENTED') {
+            if (!episode) setRentalStatus({ key: rentalKey, status: { active: true, expiresAt: e.payload.expiresAt ?? null } });
+            Toast.info('Your rental is still active. You can watch it now.', 'Rental Active');
+          } else {
+            Toast.error(e.message || 'Unable to complete rental transaction.', 'Rental Failed');
+          }
+        } finally {
+          rentalCheckoutInProgress.current = false;
         }
       });
-    });
-
-    if (choice === 'rent') {
-      await handleRentFlow(target, rentalOffer!);
-    } else if (choice === 'buy') {
-      await handleBuyFlow(target, purchaseOffer!);
+      return;
     }
-  };
 
-  const handleRentFlow = async (target: any, rentalOffer: any) => {
-    if (rentalCheckoutInProgress.current) return;
-    rentalCheckoutInProgress.current = true;
-    try {
-      Toast.info('Preparing rental order...', 'Please wait');
-      const order = await PaymentService.createRentOrder(target);
+    // The playback endpoint checks the current entitlement for signed-in viewers.
+    const mode = String(movie.monetization || '').trim().toUpperCase();
+    const isPremiumTitle = mode !== 'AVOD' && mode !== 'FREE' &&
+      (movie.isPremium === 1 || (movie as any).is_premium === 1 || mode === 'SVOD');
 
-      if (order.isFree) {
-        setRentalStatus(undefined);
-        await refreshRental().catch(() => {});
-        launchPlayer();
-        Toast.success('Your rental is ready! Enjoy watching.', 'Rental Activated');
-        return;
-      }
+    const launchPlayer = () => {
+      const selectedEpisode = episode ?? activeSeason?.episodes[0] ?? movie.seasons?.flatMap(season => season.episodes)[0];
+      if (isSeries && !selectedEpisode) { Toast.info('No published episodes are available yet.', 'Web Series'); return; }
+      const effectiveVideoUrl =
+        movie.videoUrl ||
+        movie.streamUrl ||
+        route.params?.movie?.videoUrl ||
+        route.params?.movie?.streamUrl ||
+        (movie as any).masterPlaylistUrl ||
+        '';
 
-      if (order.amountPaise !== Math.round(rentalOffer.price * 100) ||
-          order.currency !== rentalOffer.currency ||
-          (order.validityHours != null && order.validityHours !== rentalOffer.hours)) {
-        const latest = await CatalogService.getContentDetail(movie.id);
-        if (latest) setMovie(previous => ({ ...previous, ...latest }));
-        throw new Error('The rental terms changed. Check the updated price and duration and try again.');
-      }
-
-      const options: any = {
-        description: `Rental: ${target.name}`,
-        image: movie.thumbnail || 'https://maxxpixels.com/logo.png',
-        currency: order.currency || 'INR',
-        key: order.keyId,
-        amount: order.amountPaise,
-        name: 'MaxxPixels OTT',
-        order_id: order.orderId,
-        prefill: {
-          email: AuthService.currentUser?.email || '',
-          contact: AuthService.currentUser?.phoneNumber || (AuthService.currentUser as any)?.mobile_number || '',
-          name: AuthService.currentUser?.fullName || (AuthService.currentUser as any)?.name || '',
+      navigation.navigate('Player', {
+        videoId: movie.id,
+        contentId: movie.id,
+        videoType: movie.videoType,
+        title: selectedEpisode?.title || movie.name,
+        videoUrl: selectedEpisode ? "" : effectiveVideoUrl,
+        streamUrl: effectiveVideoUrl,
+        item: {
+          ...route.params?.movie,
+          ...movie,
+          episodeId: selectedEpisode?.id,
+          videoUrl: selectedEpisode ? "" : effectiveVideoUrl,
+          streamUrl: selectedEpisode ? "" : effectiveVideoUrl,
         },
-        notes: {
-          content_id: String(movie.id),
-          content_title: String(movie.name),
-          rental_hours: String(rentalOffer.hours),
-          user_id: String(AuthService.currentUser?.id || ''),
-          type: 'rent',
-        },
-        theme: { color: AppTheme.primary || '#e50914' },
-      };
+      });
+    };
 
-      let data: any;
-      try {
-        data = await RazorpayCheckout.open(options);
-      } catch (razorpayErr: any) {
-        console.warn('[Razorpay] Rental checkout closed or failed:', razorpayErr);
-        let errMsg = 'Payment process was cancelled or failed.';
-        let rawDesc = razorpayErr?.description || razorpayErr?.message || razorpayErr;
-        if (typeof rawDesc === 'object' && rawDesc !== null) {
-          rawDesc = rawDesc?.description || rawDesc?.error?.description || JSON.stringify(rawDesc);
-        }
-        if (typeof rawDesc === 'string') {
-          if (rawDesc.trim().startsWith('{')) {
-            try {
-              const parsed = JSON.parse(rawDesc);
-              const innerDesc = parsed?.error?.description || parsed?.description || parsed?.error?.reason;
-              if (innerDesc) errMsg = innerDesc;
-            } catch {
-              errMsg = rawDesc;
-            }
-          } else {
-            errMsg = rawDesc;
-          }
-        }
-        if (errMsg === 'Payment Failed' || razorpayErr?.error?.reason === 'payment_cancelled') {
-          errMsg = 'Payment was cancelled or could not be completed.';
-        }
-        Toast.error(errMsg, 'Payment Cancelled');
-        return;
-      }
-
-      if (data && data.razorpay_payment_id) {
-        Toast.info('Confirming rental access...', 'Almost there');
-        await PaymentService.verifyPayment({
-          orderId: order.orderId,
-          paymentId: data.razorpay_payment_id,
-          signature: data.razorpay_signature,
-          transactionType: 'rent',
-        });
-
-        setRentalStatus(undefined);
-        await refreshRental().catch(() => {});
-        launchPlayer();
-        Toast.success('Your rental is ready! Enjoy watching.', 'Rental Activated');
-      }
-    } catch (e: any) {
-      if (e?.payload?.code === 'TVOD_ALREADY_RENTED') {
-        setRentalStatus({ key: rentalKey, status: { active: true, expiresAt: e.payload.expiresAt ?? null } });
-        launchPlayer();
-        Toast.info('Your rental is still active. You can watch it now.', 'Rental Active');
-      } else {
-        Toast.error(e.message || 'Unable to complete rental transaction.', 'Rental Failed');
-      }
-    } finally {
-      rentalCheckoutInProgress.current = false;
-    }
-  };
-
-  const handleBuyFlow = async (target: any, purchaseOffer: any) => {
-    if (purchaseCheckInProgress.current) return;
-    purchaseCheckInProgress.current = true;
-    try {
-      Toast.info('Preparing purchase order...', 'Please wait');
-      const order = await PaymentService.createBuyOrder(target);
-
-      if (order.isFree) {
-        setPurchaseStatus(undefined);
-        await refreshPurchase().catch(() => {});
-        launchPlayer();
-        Toast.success('Your purchase is ready! Enjoy watching.', 'Purchase Activated');
-        return;
-      }
-
-      const priceInPaise = Math.round(purchaseOffer.price * 100);
-      if (order.amountPaise !== priceInPaise || order.currency !== purchaseOffer.currency) {
-        const latest = await CatalogService.getContentDetail(movie.id);
-        if (latest) setMovie(previous => ({ ...previous, ...latest }));
-        throw new Error('The purchase terms changed. Check the updated price and try again.');
-      }
-
-      const options: any = {
-        description: `Purchase: ${target.name}`,
-        image: movie.thumbnail || 'https://maxxpixels.com/logo.png',
-        currency: order.currency || 'INR',
-        key: order.keyId,
-        amount: order.amountPaise,
-        name: 'MaxxPixels OTT',
-        order_id: order.orderId,
-        prefill: {
-          email: AuthService.currentUser?.email || '',
-          contact: AuthService.currentUser?.phoneNumber || (AuthService.currentUser as any)?.mobile_number || '',
-          name: AuthService.currentUser?.fullName || (AuthService.currentUser as any)?.name || '',
-        },
-        notes: {
-          content_id: String(movie.id),
-          content_title: String(movie.name),
-          user_id: String(AuthService.currentUser?.id || ''),
-          type: 'buy',
-        },
-        theme: { color: AppTheme.primary || '#e50914' },
-      };
-
-      let data: any;
-      try {
-        data = await RazorpayCheckout.open(options);
-      } catch (razorpayErr: any) {
-        console.warn('[Razorpay] Purchase checkout closed or failed:', razorpayErr);
-        let errMsg = 'Payment process was cancelled or failed.';
-        let rawDesc = razorpayErr?.description || razorpayErr?.message || razorpayErr;
-        if (typeof rawDesc === 'object' && rawDesc !== null) {
-          rawDesc = rawDesc?.description || rawDesc?.error?.description || JSON.stringify(rawDesc);
-        }
-        if (typeof rawDesc === 'string') {
-          if (rawDesc.trim().startsWith('{')) {
-            try {
-              const parsed = JSON.parse(rawDesc);
-              const innerDesc = parsed?.error?.description || parsed?.description || parsed?.error?.reason;
-              if (innerDesc) errMsg = innerDesc;
-            } catch {
-              errMsg = rawDesc;
-            }
-          } else {
-            errMsg = rawDesc;
-          }
-        }
-        if (errMsg === 'Payment Failed' || razorpayErr?.error?.reason === 'payment_cancelled') {
-          errMsg = 'Payment was cancelled or could not be completed.';
-        }
-        Toast.error(errMsg, 'Payment Cancelled');
-        return;
-      }
-
-      if (data && data.razorpay_payment_id) {
-        Toast.info('Confirming purchase access...', 'Almost there');
-        await PaymentService.verifyPayment({
-          orderId: order.orderId,
-          paymentId: data.razorpay_payment_id,
-          signature: data.razorpay_signature,
-          transactionType: 'buy',
-        });
-
-        setPurchaseStatus(undefined);
-        await refreshPurchase().catch(() => {});
-        launchPlayer();
-        Toast.success('Your purchase is ready! Enjoy watching.', 'Purchase Activated');
-      }
-    } catch (e: any) {
-      Toast.error(e.message || 'Unable to complete purchase transaction.', 'Purchase Failed');
-    } finally {
-      purchaseCheckInProgress.current = false;
-    }
+    if (isTvod || isPremiumTitle) launchPlayer();
+    else AdMobService.showInterstitial(launchPlayer, 'watch_now_details');
   };
 
   const handleWatchTrailer = () => {
@@ -628,10 +436,10 @@ export const DetailsScreen: React.FC = () => {
   };
 
   const backdrop = getBackgroundUrl(movie) || getPosterUrl(movie);
-  const needsRentalCheck = isTvod && isLoggedIn && !rental && !purchase;
-  const isRentable = isTvod && !isRented && !isPurchased && !needsRentalCheck;
+  const needsRentalCheck = isTvod && isLoggedIn && !rental;
+  const isRentable = isTvod && !isRented && !needsRentalCheck;
   const rentalOffer = isRentable ? getRentalOffer(movie) : null;
-  const episodeOnly = isSeries && isTvod && movie.rentPrice === 0 && !isRented && !isPurchased;
+  const episodeOnly = isSeries && isTvod && movie.rentPrice === 0 && !isRented;
 
   // Format duration string
   const formatDuration = (seconds?: number) => {
@@ -760,13 +568,6 @@ export const DetailsScreen: React.FC = () => {
                   RENTED{rental?.expiresAt ? ` · Until ${new Date(rental.expiresAt).toLocaleString()}` : ''}
                 </Text>
               </View>
-            ) : isPurchased ? (
-              <View style={[styles.vipBadge, { backgroundColor: 'rgba(16, 185, 129, 0.18)', borderColor: '#10B981' }]}>
-                <Check size={11} color="#10B981" />
-                <Text style={[styles.vipBadgeText, { color: '#10B981' }]}>
-                  PURCHASED{purchase?.expiresAt ? ` · Until ${new Date(purchase.expiresAt).toLocaleString()}` : ''}
-                </Text>
-              </View>
             ) : movie.isPremium === 1 ? (
               <View style={styles.vipBadge}>
                 <Crown size={11} color={AppTheme.gold} />
@@ -804,17 +605,17 @@ export const DetailsScreen: React.FC = () => {
             </Text>
           </View>
 
-          {/* 3. Primary Watch / Rent / Buy Action Button */}
+          {/* 3. Primary Watch / Rent Action Button */}
           <TouchableOpacity
             activeOpacity={0.88}
             onPress={() => episodeOnly ? detailScroll.current?.scrollTo({ y: metadataY.current + episodesY.current, animated: true }) : void handlePlayOrRent()}
-            disabled={checkingRental || checkingPurchase}
+            disabled={checkingRental}
             style={[
               styles.primaryWatchButton,
-              (isRentable || isBuyable) && { backgroundColor: AppTheme.gold, shadowColor: AppTheme.gold },
+              isRentable && { backgroundColor: AppTheme.gold, shadowColor: AppTheme.gold },
             ]}
           >
-            {isRentable || isBuyable ? (
+            {isRentable ? (
               <ShoppingBag size={20} color={AppTheme.textDark} />
             ) : (
               <Play size={20} color="#FFFFFF" fill="#FFFFFF" />
@@ -822,14 +623,12 @@ export const DetailsScreen: React.FC = () => {
             <Text
               style={[
                 styles.primaryWatchButtonText,
-                (isRentable || isBuyable) && { color: AppTheme.textDark },
+                isRentable && { color: AppTheme.textDark },
               ]}
             >
-              {episodeOnly ? 'Choose an episode' : checkingRental ? 'Checking rental…' : checkingPurchase ? 'Checking purchase…' : needsRentalCheck ? 'Check Rental Access' : isRentable
+              {episodeOnly ? 'Choose an episode' : checkingRental ? 'Checking rental…' : needsRentalCheck ? 'Check Rental Access' : isRentable
                 ? (rentalOffer ? `${isSeries ? "Rent complete series" : "Rent"} for ${rentalOffer.priceLabel} • ${rentalOffer.durationLabel}` : 'Rental Unavailable')
-                : isBuyable
-                  ? `Buy for ${new Intl.NumberFormat('en-IN', { style: 'currency', currency: movie.rentCurrency || 'INR' }).format(movie.purchasePrice ?? 0)} (Permanent)`
-                  : isSeries ? 'Play episode' : 'Watch Now'}
+                : isSeries ? 'Play episode' : 'Watch Now'}
             </Text>
           </TouchableOpacity>
 
