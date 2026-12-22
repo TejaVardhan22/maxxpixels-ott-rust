@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { openGoogleDriveSignIn } from "../providers/googleDrive";
 import { Button, Input, Space, Modal, Segmented, List, Tag, message, Spin, Image, Progress } from "antd";
 import { UploadOutlined, CloudOutlined, LinkOutlined, SearchOutlined } from "@ant-design/icons";
-import { apiUpload, authHeaders } from "../providers/api";
+import { apiUpload, apiRequest, authHeaders } from "../providers/api";
 import { uploadVideo } from "../providers/videoUpload";
 
 interface MediaUploadProps {
@@ -67,7 +67,7 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
   };
 
   const handleDirectUpload = async (file: File) => {
-    if (uploadController.current) return;
+    if (uploadController.current || importingId) return;
     const controller = new AbortController();
     uploadController.current = controller;
     setUploading(true);
@@ -80,7 +80,7 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
         message.success("Video uploaded. Bunny Stream is encoding it for playback.");
         return;
       }
-      const data = await apiUpload(`/storage/upload?folder=${encodeURIComponent(folder)}`, file);
+      const data = await apiUpload(`/storage/upload?folder=${encodeURIComponent(folder)}`, file, "file", controller.signal);
       const url = data?.url || data?.hlsUrl || data?.streamUrl || data?.path || "";
       if (url) {
         onChange?.(url);
@@ -99,15 +99,16 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
   };
 
   const handleImportDrive = async (file: any) => {
+    if (uploadController.current || importingId) return;
     setImportingId(file.id);
+    onUploadingChange?.(true);
     try {
       if (type === "image") {
-        const res = await fetch("/api/gdrive/import-image", {
+        const data = await apiRequest("/api/gdrive/import-image", {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ fileId: file.id, fileName: file.name, folder }),
         });
-        const data = await res.json();
         const url = data?.url || data?.data?.url;
         if (url) {
           onChange?.(url);
@@ -117,12 +118,11 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
           message.error(data?.error || "Image import failed");
         }
       } else {
-        const res = await fetch("/api/stream-gdrive", {
+        const data = await apiRequest("/api/stream-gdrive", {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ fileId: file.id, title: file.name }),
         });
-        const data = await res.json();
         const url = data?.hlsUrl || data?.streamUrl || data?.guid;
         if (url) {
           onChange?.(url);
@@ -159,6 +159,7 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
       message.error(e?.message || "Drive import failed");
     } finally {
       setImportingId(null);
+      onUploadingChange?.(false);
     }
   };
 
@@ -182,7 +183,7 @@ export const MediaUpload: React.FC<MediaUploadProps> = ({
         }}>
           Upload
         </Button>
-        <Button icon={<CloudOutlined />} disabled={uploading} onClick={() => setDriveOpen(true)}>
+        <Button icon={<CloudOutlined />} disabled={uploading || Boolean(importingId)} onClick={() => setDriveOpen(true)}>
           Drive
         </Button>
       </Space.Compact>

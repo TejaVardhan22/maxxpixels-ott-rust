@@ -792,6 +792,57 @@ func (r *catalogAdminGormRepo) ListSeries(ctx context.Context) ([]map[string]int
 	return rows, nil
 }
 
+// resolveSeriesStorageID translates the public content ID used by Admin into
+// the legacy series primary key referenced by seasons.series_id. On writes the
+// content row is locked so concurrent first-season requests cannot race.
+func (r *catalogAdminGormRepo) resolveSeriesStorageID(ctx context.Context, db *gorm.DB, contentID int64, create bool) (int64, error) {
+	var parent struct{ ID int64 }
+	q := db.WithContext(ctx).Table("contents").Select("id").Where("id = ? AND (UPPER(COALESCE(content_type,''))='SERIES' OR UPPER(COALESCE(type,''))='SERIES')", contentID)
+	if create {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := q.Take(&parent).Error; err != nil {
+		return 0, err
+	}
+	var series struct{ ID int64 }
+	err := db.WithContext(ctx).Table("series").Select("id").
+		Where("content_id = ? OR (id = ? AND content_id IS NULL)", contentID, contentID).
+		Order("CASE WHEN content_id IS NOT NULL THEN 0 ELSE 1 END, id").Take(&series).Error
+	if err == nil {
+		return series.ID, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, err
+	}
+	// Never treat another title's series primary key as this content's parent.
+	var occupied int64
+	if err := db.WithContext(ctx).Table("series").Where("id = ?", contentID).Count(&occupied).Error; err != nil {
+		return 0, err
+	}
+	if occupied != 0 {
+		return 0, ErrSeriesMappingConflict
+	}
+	if !create {
+		// Legacy installations without a foreign key may already have seasons
+		// keyed directly by content ID. Reads must not create records.
+		return contentID, nil
+	}
+	row := r.schema.FilterColumns("series", map[string]interface{}{
+		"id": contentID, "content_id": contentID, "total_seasons": 0,
+		"total_episodes": 0, "is_ongoing": true,
+	})
+	if row["id"] == nil || row["content_id"] == nil {
+		return 0, fmt.Errorf("series schema missing required identity columns")
+	}
+	if err := db.WithContext(ctx).Table("series").Create(&row).Error; err != nil {
+		return 0, err
+	}
+	return contentID, nil
+}
+
+var ErrSeriesMappingConflict = errors.New("series content mapping conflicts with an existing title")
+var ErrSeasonNumberConflict = errors.New("season number already exists")
+
 func (r *catalogAdminGormRepo) CreateSeries(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
 	r.ensureSlug(ctx, body)
 	body["content_type"] = "SERIES"
@@ -805,20 +856,20 @@ func (r *catalogAdminGormRepo) CreateSeries(ctx context.Context, body map[string
 	}
 	body["updated_at"] = now
 	clean := r.schema.FilterColumns("contents", body)
-	if err := r.db.WithContext(ctx).Table("contents").Create(&clean).Error; err != nil {
-		return nil, err
-	}
-	var createdID int64
-	if slug, ok := clean["slug"].(string); ok && slug != "" {
-		_ = r.db.WithContext(ctx).Table("contents").Select("id").Where("slug = ?", slug).Order("id DESC").Limit(1).Scan(&createdID).Error
-	}
-	if createdID == 0 {
-		if title, ok := clean["title"].(string); ok && title != "" {
-			_ = r.db.WithContext(ctx).Table("contents").Select("id").Where("title = ?", title).Order("id DESC").Limit(1).Scan(&createdID).Error
+	delete(clean, "id")
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Table("contents").Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}}}).Create(&clean).Error; err != nil {
+			return err
 		}
-	}
-	if createdID > 0 {
-		clean["id"] = createdID
+		createdID := ToInt64(clean["id"])
+		if createdID <= 0 {
+			return fmt.Errorf("series creation did not return a content ID")
+		}
+		_, err := r.resolveSeriesStorageID(ctx, tx, createdID, true)
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
 	return NormalizeRow(clean), nil
 }
@@ -841,14 +892,31 @@ func (r *catalogAdminGormRepo) UpdateSeries(ctx context.Context, id int64, body 
 }
 
 func (r *catalogAdminGormRepo) DeleteSeriesCascade(ctx context.Context, id int64) error {
-	_ = r.db.WithContext(ctx).Table("episodes").Where("season_id IN (?)", r.db.Table("seasons").Select("id").Where("series_id = ?", id)).Delete(nil).Error
-	_ = r.db.WithContext(ctx).Table("seasons").Where("series_id = ?", id).Delete(nil).Error
-	return r.db.WithContext(ctx).Table("contents").Where("id = ?", id).Delete(nil).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		storageID, err := r.resolveSeriesStorageID(ctx, tx, id, false)
+		if err != nil {
+			return err
+		}
+		if err := tx.Table("episodes").Where("season_id IN (?)", tx.Table("seasons").Select("id").Where("series_id = ?", storageID)).Delete(nil).Error; err != nil {
+			return err
+		}
+		if err := tx.Table("seasons").Where("series_id = ?", storageID).Delete(nil).Error; err != nil {
+			return err
+		}
+		if err := tx.Table("series").Where("id = ? AND (content_id = ? OR (id = ? AND content_id IS NULL))", storageID, id, id).Delete(nil).Error; err != nil {
+			return err
+		}
+		return tx.Table("contents").Where("id = ?", id).Delete(nil).Error
+	})
 }
 
 func (r *catalogAdminGormRepo) ListSeasons(ctx context.Context, seriesID int64) ([]map[string]interface{}, error) {
+	storageID, err := r.resolveSeriesStorageID(ctx, r.db, seriesID, false)
+	if err != nil {
+		return nil, err
+	}
 	rows := make([]map[string]interface{}, 0)
-	if err := r.db.WithContext(ctx).Table("seasons").Where("series_id = ?", seriesID).Order("season_number ASC, id ASC").Find(&rows).Error; err != nil {
+	if err := r.db.WithContext(ctx).Table("seasons").Where("series_id = ?", storageID).Order("season_number ASC, id ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	for i := range rows {
@@ -858,7 +926,6 @@ func (r *catalogAdminGormRepo) ListSeasons(ctx context.Context, seriesID int64) 
 }
 
 func (r *catalogAdminGormRepo) CreateSeason(ctx context.Context, seriesID int64, body map[string]interface{}) (map[string]interface{}, error) {
-	body["series_id"] = seriesID
 	if _, ok := body["created_at"]; !ok {
 		body["created_at"] = time.Now().UTC()
 	}
@@ -866,30 +933,74 @@ func (r *catalogAdminGormRepo) CreateSeason(ctx context.Context, seriesID int64,
 	if s, ok := body["release_date"].(string); ok && strings.TrimSpace(s) == "" {
 		body["release_date"] = nil
 	}
-	clean := r.schema.FilterColumns("seasons", body)
-	if err := r.db.WithContext(ctx).Table("seasons").Create(&clean).Error; err != nil {
+	// Resolve/create the parent and insert the season atomically. This repairs
+	// existing contents-only web series without a schema change.
+	var clean map[string]interface{}
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		storageID, err := r.resolveSeriesStorageID(ctx, tx, seriesID, true)
+		if err != nil {
+			return err
+		}
+		body["series_id"] = storageID
+		var duplicate int64
+		if err := tx.Table("seasons").Where("series_id = ? AND season_number = ?", storageID, body["season_number"]).Count(&duplicate).Error; err != nil {
+			return err
+		}
+		if duplicate > 0 {
+			return ErrSeasonNumberConflict
+		}
+		clean = r.schema.FilterColumns("seasons", body)
+		delete(clean, "id")
+		if err := tx.Table("seasons").Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}}}).Create(&clean).Error; err != nil {
+			return err
+		}
+		if ToInt64(clean["id"]) <= 0 {
+			return fmt.Errorf("season creation did not return an ID")
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
-	}
-	var seasonID int64
-	_ = r.db.WithContext(ctx).Table("seasons").Select("id").Where("series_id = ?", seriesID).Order("id DESC").Limit(1).Scan(&seasonID).Error
-	if seasonID > 0 {
-		clean["id"] = seasonID
 	}
 	return NormalizeRow(clean), nil
 }
 
 func (r *catalogAdminGormRepo) UpdateSeason(ctx context.Context, seriesID, seasonID int64, body map[string]interface{}) error {
+	storageID, err := r.resolveSeriesStorageID(ctx, r.db, seriesID, false)
+	if err != nil {
+		return err
+	}
+	delete(body, "series_id")
 	body["updated_at"] = time.Now().UTC()
 	if s, ok := body["release_date"].(string); ok && strings.TrimSpace(s) == "" {
 		body["release_date"] = nil
 	}
 	clean := r.schema.FilterColumns("seasons", body)
-	return r.db.WithContext(ctx).Table("seasons").Where("id = ? AND series_id = ?", seasonID, seriesID).Updates(clean).Error
+	result := r.db.WithContext(ctx).Table("seasons").Where("id = ? AND series_id = ?", seasonID, storageID).Updates(clean)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 func (r *catalogAdminGormRepo) DeleteSeasonCascade(ctx context.Context, seriesID, seasonID int64) error {
-	_ = r.db.WithContext(ctx).Table("episodes").Where("season_id = ?", seasonID).Delete(nil).Error
-	return r.db.WithContext(ctx).Table("seasons").Where("id = ? AND series_id = ?", seasonID, seriesID).Delete(nil).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		storageID, err := r.resolveSeriesStorageID(ctx, tx, seriesID, false)
+		if err != nil {
+			return err
+		}
+		var season struct{ ID int64 }
+		if err := tx.Table("seasons").Select("id").Where("id = ? AND series_id = ?", seasonID, storageID).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&season).Error; err != nil {
+			return err
+		}
+		if err := tx.Table("episodes").Where("season_id = ?", seasonID).Delete(nil).Error; err != nil {
+			return err
+		}
+		return tx.Table("seasons").Where("id = ? AND series_id = ?", seasonID, storageID).Delete(nil).Error
+	})
 }
 
 func (r *catalogAdminGormRepo) ListPublicEpisodes(ctx context.Context, seasonID int64) ([]map[string]interface{}, error) {
@@ -924,15 +1035,24 @@ func (r *catalogAdminGormRepo) CreateEpisode(ctx context.Context, seasonID int64
 		body["created_at"] = time.Now().UTC()
 	}
 	body["updated_at"] = time.Now().UTC()
-	if err := r.db.WithContext(ctx).Table("episodes").Create(&body).Error; err != nil {
+	if date, ok := body["release_date"].(string); ok && strings.TrimSpace(date) == "" {
+		body["release_date"] = nil
+	}
+	clean := r.schema.FilterColumns("episodes", body)
+	delete(clean, "id")
+	if err := r.db.WithContext(ctx).Table("episodes").Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}}}).Create(&clean).Error; err != nil {
 		return nil, err
 	}
-	return NormalizeRow(body), nil
+	return NormalizeRow(clean), nil
 }
 
 func (r *catalogAdminGormRepo) UpdateEpisode(ctx context.Context, seasonID, episodeID int64, body map[string]interface{}) error {
 	body["updated_at"] = time.Now().UTC()
-	return r.db.WithContext(ctx).Table("episodes").Where("id = ? AND season_id = ?", episodeID, seasonID).Updates(body).Error
+	delete(body, "season_id")
+	if date, ok := body["release_date"].(string); ok && strings.TrimSpace(date) == "" {
+		body["release_date"] = nil
+	}
+	return r.db.WithContext(ctx).Table("episodes").Where("id = ? AND season_id = ?", episodeID, seasonID).Updates(r.schema.FilterColumns("episodes", body)).Error
 }
 
 func (r *catalogAdminGormRepo) DeleteEpisode(ctx context.Context, seasonID, episodeID int64) error {

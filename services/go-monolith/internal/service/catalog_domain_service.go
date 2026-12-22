@@ -297,7 +297,8 @@ func (s *CatalogDomainService) ListSeries(ctx context.Context) ([]map[string]int
 
 func (s *CatalogDomainService) CreateSeries(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
 	delete(body, "id")
-	return s.repo.CreateSeries(ctx, repository.NormalizeContentWriteBody(body))
+	row, err := s.repo.CreateSeries(ctx, repository.NormalizeContentWriteBody(body))
+	return row, mapSeriesWriteError(err)
 }
 
 func (s *CatalogDomainService) GetSeries(ctx context.Context, id int64) (map[string]interface{}, error) {
@@ -314,27 +315,82 @@ func (s *CatalogDomainService) UpdateSeries(ctx context.Context, id int64, body 
 }
 
 func (s *CatalogDomainService) DeleteSeries(ctx context.Context, id int64) error {
-	return s.repo.DeleteSeriesCascade(ctx, id)
+	return mapSeriesWriteError(s.repo.DeleteSeriesCascade(ctx, id))
 }
 
 func (s *CatalogDomainService) ListSeasons(ctx context.Context, seriesID int64) ([]map[string]interface{}, error) {
-	return s.repo.ListSeasons(ctx, seriesID)
+	rows, err := s.repo.ListSeasons(ctx, seriesID)
+	return rows, mapSeriesWriteError(err)
 }
 
 func (s *CatalogDomainService) CreateSeason(ctx context.Context, seriesID int64, body map[string]interface{}) (map[string]interface{}, error) {
 	clean := repository.NormalizeSnakeBody(body, SeasonCols)
 	delete(clean, "id")
-	return s.repo.CreateSeason(ctx, seriesID, clean)
+	delete(clean, "series_id")
+	if err := validateSeasonWrite(clean, true); err != nil {
+		return nil, err
+	}
+	row, err := s.repo.CreateSeason(ctx, seriesID, clean)
+	return row, mapSeriesWriteError(err)
 }
 
 func (s *CatalogDomainService) UpdateSeason(ctx context.Context, seriesID, seasonID int64, body map[string]interface{}) error {
 	clean := repository.NormalizeSnakeBody(body, SeasonCols)
 	delete(clean, "id")
-	return s.repo.UpdateSeason(ctx, seriesID, seasonID, clean)
+	delete(clean, "series_id")
+	if err := validateSeasonWrite(clean, false); err != nil {
+		return err
+	}
+	return mapSeriesWriteError(s.repo.UpdateSeason(ctx, seriesID, seasonID, clean))
 }
 
 func (s *CatalogDomainService) DeleteSeason(ctx context.Context, seriesID, seasonID int64) error {
-	return s.repo.DeleteSeasonCascade(ctx, seriesID, seasonID)
+	return mapSeriesWriteError(s.repo.DeleteSeasonCascade(ctx, seriesID, seasonID))
+}
+
+func validateSeasonWrite(body map[string]interface{}, required bool) error {
+	if raw, exists := body["season_number"]; exists || required {
+		number := repository.ToInt64(raw)
+		if number <= 0 || number > 2147483647 {
+			return BadRequestErr("Enter a positive whole season number.")
+		}
+		if v, ok := raw.(float64); ok && v != float64(number) {
+			return BadRequestErr("Enter a positive whole season number.")
+		}
+		body["season_number"] = number
+	}
+	if raw, exists := body["release_date"]; exists && raw != nil {
+		date, ok := raw.(string)
+		if !ok {
+			return BadRequestErr("Enter a valid season release date.")
+		}
+		date = strings.TrimSpace(date)
+		if date == "" {
+			body["release_date"] = nil
+		} else if _, err := time.Parse("2006-01-02", date); err != nil {
+			return BadRequestErr("Enter a valid season release date (YYYY-MM-DD).")
+		} else {
+			body["release_date"] = date
+		}
+	}
+	return nil
+}
+
+func mapSeriesWriteError(err error) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return NotFoundErr("Web series or season not found.")
+	}
+	if errors.Is(err, repository.ErrSeriesMappingConflict) {
+		return ConflictErr("This web series has a conflicting catalog relationship. Contact support.")
+	}
+	if errors.Is(err, repository.ErrSeasonNumberConflict) {
+		return ConflictErr("A season with this number already exists.")
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return ConflictErr("These series or season details already exist.")
+	}
+	return err
 }
 
 func (s *CatalogDomainService) ListEpisodes(ctx context.Context, seasonID int64) ([]map[string]interface{}, error) {

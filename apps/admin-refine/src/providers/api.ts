@@ -149,7 +149,7 @@ async function requestPortalResponse(
 
   let res: Response;
   try {
-    res = await transport(resolveUrl(path), { ...options, headers });
+    res = await transport(resolveUrl(path), { credentials: "same-origin", ...options, headers });
   } catch (err) {
     if (options.signal?.aborted) throw err;
     if (navigator.onLine !== false) {
@@ -274,10 +274,15 @@ export const apiPut = <T = any>(path: string, body?: any) =>
   apiRequest<T>(path, { method: "PUT", body: body !== undefined ? JSON.stringify(body) : undefined });
 export const apiDelete = <T = any>(path: string) => apiRequest<T>(path, { method: "DELETE" });
 
-export async function apiUpload(path: string, file: File, fieldName = "file"): Promise<any> {
+export async function apiUpload(path: string, file: File, fieldName = "file", signal?: AbortSignal): Promise<any> {
+  // Resolve an expired cookie before nginx buffers the multipart body. The
+  // ordinary portal request path performs a single authorized refresh/retry.
+  if (path.startsWith("/storage/upload")) {
+    await apiRequest("/admin/session", { method: "GET", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000) });
+  }
   const fd = new FormData();
   fd.append(fieldName, file);
-  return apiRequest(path, { method: "POST", body: fd });
+  return apiRequest(path, { method: "POST", body: fd, signal });
 }
 
 export async function apiUploadProducerDocument(file: File, folder: string, onProgress: (percent: number) => void): Promise<string> {

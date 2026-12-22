@@ -64,6 +64,11 @@ export const SeriesPage: React.FC = () => {
   const [rows, setRows] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
+  const [mediaBusy, setMediaBusy] = useState<Record<string, boolean>>({});
+  const mediaStatus = (key: string) => (busy: boolean) => setMediaBusy(prev => ({ ...prev, [key]: busy }));
+  const seriesUploading = Boolean(mediaBusy.seriesPoster || mediaBusy.seriesBanner || mediaBusy.seriesTrailer);
+  const seasonUploading = Boolean(mediaBusy.seasonPoster);
+  const episodeUploading = Boolean(mediaBusy.episodeVideo || mediaBusy.episodeThumbnail);
 
   // Master data dropdowns (DB-driven, matching MovieFormPage)
   const [categories, setCategories] = useState<string[]>([]);
@@ -178,6 +183,7 @@ export const SeriesPage: React.FC = () => {
   };
 
   const handleSaveSeries = async (values: any) => {
+    if (seriesUploading) { message.warning("Wait for the media upload to finish."); return; }
     if (values.status === "SCHEDULED" && !values.scheduledPublishAt) {
       message.warning("Pick a Schedule Publish Date & Time");
       return;
@@ -263,6 +269,7 @@ export const SeriesPage: React.FC = () => {
   };
 
   const handleCreateSeason = async (vals: any) => {
+    if (seasonUploading) { message.warning("Wait for the season poster upload to finish."); return; }
     if (!activeSeries?.id) return;
     setSeasonSaving(true);
     try {
@@ -272,6 +279,7 @@ export const SeriesPage: React.FC = () => {
       await loadSeasons(activeSeries);
       if (created?.id) {
         setActiveSeasonId(String(created.id));
+        await loadSeasonEpisodes(activeSeries.id, created.id);
       }
     } catch (e: any) {
       message.error(e?.message || "Failed to create season");
@@ -324,6 +332,7 @@ export const SeriesPage: React.FC = () => {
   };
 
   const handleSaveEpisode = async (vals: any) => {
+    if (episodeUploading) { message.warning("Wait for the episode media upload to finish."); return; }
     if (!activeSeries?.id || !activeSeasonId) return;
     const sid = Number(activeSeasonId);
     setEpSaving(true);
@@ -489,7 +498,7 @@ export const SeriesPage: React.FC = () => {
         extra={
           <Space>
             <Button onClick={() => setDrawerOpen(false)}>Cancel</Button>
-            <Button type="primary" loading={saving} onClick={() => form.submit()}>
+            <Button type="primary" loading={saving} disabled={seriesUploading} onClick={() => form.submit()}>
               {editing ? "Save Changes" : "Create & Add Episodes"}
             </Button>
           </Space>
@@ -584,17 +593,17 @@ export const SeriesPage: React.FC = () => {
           <Divider>Artwork &amp; Trailer (Bunny Storage / Bunny Stream / Google Drive)</Divider>
 
           <Form.Item name="posterUrl" label="Vertical Poster (2:3 Ratio)" rules={[{ required: true, message: "Poster is required" }]}>
-            <MediaUpload type="image" folder="posters" />
+            <MediaUpload type="image" folder="posters" onUploadingChange={mediaStatus("seriesPoster")} />
           </Form.Item>
           {watchedPoster && <Image src={watchedPoster} width={90} height={125} style={{ objectFit: "cover", borderRadius: 6, marginBottom: 12 }} />}
 
           <Form.Item name="bannerUrl" label="Landscape Banner (16:9 Ratio)" rules={[{ required: true, message: "Banner is required" }]}>
-            <MediaUpload type="image" folder="banners" />
+            <MediaUpload type="image" folder="banners" onUploadingChange={mediaStatus("seriesBanner")} />
           </Form.Item>
           {watchedBanner && <Image src={watchedBanner} width={220} height={124} style={{ objectFit: "cover", borderRadius: 6, marginBottom: 12 }} />}
 
           <Form.Item name="trailerUrl" label="Series Trailer (Bunny Stream / Drive)">
-            <MediaUpload type="video" folder="trailers" />
+            <MediaUpload type="video" folder="trailers" onUploadingChange={mediaStatus("seriesTrailer")} />
           </Form.Item>
         </Form>
       </Drawer>
@@ -746,6 +755,7 @@ export const SeriesPage: React.FC = () => {
         onCancel={() => setSeasonModalOpen(false)}
         onOk={() => seasonForm.submit()}
         confirmLoading={seasonSaving}
+        okButtonProps={{ disabled: seasonUploading }}
       >
         <Form form={seasonForm} layout="vertical" onFinish={handleCreateSeason}>
           <Row gutter={12}>
@@ -767,7 +777,7 @@ export const SeriesPage: React.FC = () => {
             <Input.TextArea rows={2} />
           </Form.Item>
           <Form.Item name="posterUrl" label="Season Poster (Optional)">
-            <MediaUpload type="image" folder="posters" />
+            <MediaUpload type="image" folder="posters" onUploadingChange={mediaStatus("seasonPoster")} />
           </Form.Item>
         </Form>
       </Modal>
@@ -779,6 +789,7 @@ export const SeriesPage: React.FC = () => {
         onCancel={() => setEpModalOpen(false)}
         onOk={() => epForm.submit()}
         confirmLoading={epSaving}
+        okButtonProps={{ disabled: episodeUploading }}
         width={640}
       >
         <Form form={epForm} layout="vertical" onFinish={handleSaveEpisode}>
@@ -800,11 +811,11 @@ export const SeriesPage: React.FC = () => {
             label="Episode Video (Upload to Bunny Stream, Google Drive, or HLS URL)"
             rules={[{ required: true, message: "Upload or link the episode video" }]}
           >
-            <MediaUpload type="video" folder="episodes" placeholder="Upload video, import from Drive, or paste .m3u8 URL" />
+            <MediaUpload type="video" folder="episodes" onUploadingChange={mediaStatus("episodeVideo")} placeholder="Upload video, import from Drive, or paste .m3u8 URL" />
           </Form.Item>
 
           <Form.Item name="thumbnailUrl" label="Episode Thumbnail / Still (16:9 Image)" rules={[{ required: true, message: "Thumbnail is required" }]}>
-            <MediaUpload type="image" folder="posters" />
+            <MediaUpload type="image" folder="posters" onUploadingChange={mediaStatus("episodeThumbnail")} />
           </Form.Item>
 
           <Row gutter={12}>
@@ -878,14 +889,14 @@ export const SeriesPage: React.FC = () => {
                 />
               )}
             </Space>
-            <Descriptions bordered size="small" column={2}>
+            <Descriptions bordered size="small" column={{ xs: 1, sm: 2 }}>
               <Descriptions.Item label="ID">{viewItem.id}</Descriptions.Item>
               <Descriptions.Item label="Status"><Tag color="blue">{viewItem.status || "DRAFT"}</Tag></Descriptions.Item>
               <Descriptions.Item label="Language">{viewItem.originalLanguage || viewItem.language || "-"}</Descriptions.Item>
               <Descriptions.Item label="Access"><Tag color="purple">{viewItem.monetization || "SVOD"}</Tag></Descriptions.Item>
               <Descriptions.Item label="Age Rating">{viewItem.ageRating || "-"}</Descriptions.Item>
               <Descriptions.Item label="Release Date">{viewItem.releaseDate ? String(viewItem.releaseDate).slice(0, 10) : "-"}</Descriptions.Item>
-              <Descriptions.Item label="Producer" span={2}>{viewItem.producer || viewItem.productionHouse || "-"}</Descriptions.Item>
+              <Descriptions.Item label="Producer" span={{ xs: 1, sm: 2 }}>{viewItem.producer || viewItem.productionHouse || "-"}</Descriptions.Item>
             </Descriptions>
             {viewItem.description && (
               <>
