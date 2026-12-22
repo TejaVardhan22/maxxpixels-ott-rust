@@ -456,7 +456,8 @@ func (s *CatalogDomainService) CreateEpisode(ctx context.Context, seasonID int64
 	if err := validateEpisodeRental(clean); err != nil {
 		return nil, err
 	}
-	return s.repo.CreateEpisode(ctx, seasonID, clean)
+	created, err := s.repo.CreateEpisode(ctx, seasonID, clean)
+	return created, mapEpisodeWriteError(err)
 }
 
 func (s *CatalogDomainService) UpdateEpisode(ctx context.Context, seasonID, episodeID int64, body map[string]interface{}) error {
@@ -465,7 +466,24 @@ func (s *CatalogDomainService) UpdateEpisode(ctx context.Context, seasonID, epis
 	if err := validateEpisodeRental(clean); err != nil {
 		return err
 	}
-	return s.repo.UpdateEpisode(ctx, seasonID, episodeID, clean)
+	return mapEpisodeWriteError(s.repo.UpdateEpisode(ctx, seasonID, episodeID, clean))
+}
+
+func mapEpisodeWriteError(err error) error {
+	if errors.Is(err, repository.ErrEpisodeRentalSchemaNotReady) {
+		return NewServiceJSONError(409, map[string]interface{}{
+			"code":    "EPISODE_RENTAL_SCHEMA_NOT_READY",
+			"message": "Episode rental pricing is not enabled on this server. Ask your administrator to apply Goose migration 0016, then retry.",
+		})
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return NotFoundErr("Episode not found in this season.")
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return ConflictErr("An episode with these details already exists in this season.")
+	}
+	return err
 }
 
 func validateEpisodeRental(body map[string]interface{}) error {

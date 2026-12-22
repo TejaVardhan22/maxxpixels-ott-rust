@@ -1,6 +1,10 @@
 package service
 
-import "testing"
+import (
+	"github.com/maxxpixels/go-monolith/internal/repository"
+	"gorm.io/gorm"
+	"testing"
+)
 
 func TestEpisodeRentalValidation(t *testing.T) {
 	for _, tc := range []struct {
@@ -19,5 +23,19 @@ func TestEpisodeRentalValidation(t *testing.T) {
 				t.Fatalf("unexpected validation result for %v", tc.body)
 			}
 		})
+	}
+}
+
+func TestEpisodeWriteErrorMapping(t *testing.T) {
+	status, msg, payload := ExtractServiceError(mapEpisodeWriteError(repository.ErrEpisodeRentalSchemaNotReady))
+	if status != 409 || msg == "" || payload["code"] != "EPISODE_RENTAL_SCHEMA_NOT_READY" {
+		t.Fatalf("unexpected migration error response: %d %s %v", status, msg, payload)
+	}
+	status, _, _ = ExtractServiceError(mapEpisodeWriteError(gorm.ErrRecordNotFound))
+	if status != 404 {
+		t.Fatalf("expected 404, got %d", status)
+	}
+	if mapEpisodeWriteError(nil) != nil {
+		t.Fatal("nil error should remain nil")
 	}
 }

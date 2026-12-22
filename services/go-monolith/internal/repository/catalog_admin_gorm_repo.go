@@ -1106,6 +1106,37 @@ func (r *catalogAdminGormRepo) ListEpisodes(ctx context.Context, seasonID int64)
 	return rows, nil
 }
 
+// ErrEpisodeRentalSchemaNotReady prevents advertising paid episode rentals before
+// both pricing and episode-scoped payment/entitlement storage are installed.
+var ErrEpisodeRentalSchemaNotReady = errors.New("episode rental schema is not ready (Goose migration 0016 required)")
+
+func (r *catalogAdminGormRepo) checkEpisodeRentalSchema(body map[string]interface{}) error {
+	if ToFloat64Any(body["rent_price"]) <= 0 {
+		return nil
+	}
+	for table, required := range map[string][]string{
+		"episodes":          {"rent_price", "validity_hours"},
+		"payment_orders":    {"episode_id"},
+		"content_purchases": {"episode_id"},
+	} {
+		cols := r.schema.TableColumns(table)
+		for _, col := range required {
+			if !cols[col] {
+				// A migration may have been applied since startup.
+				r.schema.InvalidateTable(table)
+				cols = r.schema.TableColumns(table)
+				break
+			}
+		}
+		for _, col := range required {
+			if !cols[col] {
+				return ErrEpisodeRentalSchemaNotReady
+			}
+		}
+	}
+	return nil
+}
+
 func (r *catalogAdminGormRepo) CreateEpisode(ctx context.Context, seasonID int64, body map[string]interface{}) (map[string]interface{}, error) {
 	body["season_id"] = seasonID
 	if _, ok := body["created_at"]; !ok {
@@ -1115,10 +1146,10 @@ func (r *catalogAdminGormRepo) CreateEpisode(ctx context.Context, seasonID int64
 	if date, ok := body["release_date"].(string); ok && strings.TrimSpace(date) == "" {
 		body["release_date"] = nil
 	}
-	clean := r.schema.FilterColumns("episodes", body)
-	if ToFloat64Any(body["rent_price"]) > 0 && (clean["rent_price"] == nil || clean["validity_hours"] == nil) {
-		return nil, fmt.Errorf("episode rental migration must be applied before configuring a price")
+	if err := r.checkEpisodeRentalSchema(body); err != nil {
+		return nil, err
 	}
+	clean := r.schema.FilterColumns("episodes", body)
 	delete(clean, "id")
 	if err := r.db.WithContext(ctx).Table("episodes").Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}}}).Create(&clean).Error; err != nil {
 		return nil, err
@@ -1132,10 +1163,10 @@ func (r *catalogAdminGormRepo) UpdateEpisode(ctx context.Context, seasonID, epis
 	if date, ok := body["release_date"].(string); ok && strings.TrimSpace(date) == "" {
 		body["release_date"] = nil
 	}
-	clean := r.schema.FilterColumns("episodes", body)
-	if ToFloat64Any(body["rent_price"]) > 0 && (clean["rent_price"] == nil || clean["validity_hours"] == nil) {
-		return fmt.Errorf("episode rental migration must be applied before configuring a price")
+	if err := r.checkEpisodeRentalSchema(body); err != nil {
+		return err
 	}
+	clean := r.schema.FilterColumns("episodes", body)
 	res := r.db.WithContext(ctx).Table("episodes").Where("id = ? AND season_id = ?", episodeID, seasonID).Updates(clean)
 	if res.Error != nil {
 		return res.Error
