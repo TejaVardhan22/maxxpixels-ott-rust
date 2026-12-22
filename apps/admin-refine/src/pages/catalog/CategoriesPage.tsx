@@ -221,6 +221,7 @@ const TaxonomyTab: React.FC<{ endpoint: string; label: string; idField?: string 
           { title: "Name", dataIndex: "name" },
           { title: "Slug", dataIndex: "slug" },
           { title: "Order", dataIndex: "displayOrder", width: 90 },
+          { title: "Active", width: 95, render: (_, r) => <Tag color={r.isActive === false || r.is_active === false ? "default" : "green"}>{r.isActive === false || r.is_active === false ? "Inactive" : "Active"}</Tag> },
           {
             title: "Actions",
             width: 120,

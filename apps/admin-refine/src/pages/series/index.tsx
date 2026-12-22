@@ -87,7 +87,6 @@ export const SeriesPage: React.FC = () => {
   const [editing, setEditing] = useState<any>(null);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
-  const watchedMonetization = Form.useWatch("monetization", form) || "SVOD";
   const watchedStatus = Form.useWatch("status", form) || "PUBLISHED";
   const watchedPoster = Form.useWatch("posterUrl", form) || "";
   const watchedBanner = Form.useWatch("bannerUrl", form) || "";
@@ -180,7 +179,7 @@ export const SeriesPage: React.FC = () => {
         releaseDate: d.releaseDate ? String(d.releaseDate).slice(0, 10) : d.releaseYear ? `${d.releaseYear}-01-01` : "",
         monetization: d.monetization || d.accessType || "SVOD",
         rentPrice: d.rentPrice ?? 0,
-        validityHours: d.validityHours || 48,
+        validityHours: Number(d.validityHours ?? d.validity_hours) || undefined,
         scheduledPublishAt: d.scheduledPublishAt,
         expiresAt: d.expiresAt,
         status: d.status || "PUBLISHED",
@@ -196,6 +195,10 @@ export const SeriesPage: React.FC = () => {
 
   const handleSaveSeries = async (values: any) => {
     if (seriesUploading) { message.warning("Wait for the media upload to finish."); return; }
+    if (values.monetization === "TVOD" && (!Number.isFinite(values.rentPrice) || values.rentPrice < 1 || !Number.isSafeInteger(values.validityHours) || values.validityHours <= 0)) {
+      message.error("Enter both the full-series rental price and rental duration in hours.");
+      return;
+    }
     if (values.status === "SCHEDULED" && !values.scheduledPublishAt) {
       message.warning("Pick a Schedule Publish Date & Time");
       return;
@@ -598,8 +601,8 @@ export const SeriesPage: React.FC = () => {
               </Form.Item>
             </Col>
             <Col xs={24} md={8}>
-              <Form.Item name="monetization" label="Monetization">
-                <Select options={["SVOD", "AVOD", "TVOD", "FREE"].map((v) => ({ label: v, value: v }))} />
+              <Form.Item name="monetization" label="Monetization" rules={[{ required: true }]} >
+                <Select options={[{label: "Subscription (SVOD)",value:"SVOD"},{label:"Ads (AVOD)",value:"AVOD"},{label:"Rental (TVOD)",value:"TVOD"},{label:"Free",value:"FREE"}]} />
               </Form.Item>
             </Col>
             <Col xs={24} md={8}>
@@ -607,17 +610,25 @@ export const SeriesPage: React.FC = () => {
                 <Select options={["PUBLISHED", "DRAFT", "SCHEDULED", "ARCHIVED"].map((v) => ({ label: v, value: v }))} />
               </Form.Item>
             </Col>
-            {watchedMonetization === "TVOD" && (
-              <Col xs={24} md={8}>
-                <Form.Item name="rentPrice" label="Complete series price (₹)" rules={[{ required: true, type: "number", min: 1, message: "Enter at least ₹1" }]} extra="Unlocks every episode for the rental duration.">
-                  <InputNumber min={1} precision={2} style={{ width: "100%" }} />
-                </Form.Item>
-                <Form.Item name="validityHours" label="Series rental validity (hours)" rules={[{ required: true, type: "number", min: 1 }]}>
-                  <InputNumber min={1} precision={0} style={{ width: "100%" }} />
-                </Form.Item>
-              </Col>
-            )}
           </Row>
+          <Form.Item noStyle shouldUpdate={(prev, next) => prev.monetization !== next.monetization}>
+            {({ getFieldValue }) => getFieldValue("monetization") === "TVOD" ? (
+              <Card size="small" title="TVOD rental settings" style={{ marginBottom: 16 }}>
+                <Row gutter={16}>
+                  <Col xs={24} sm={12}>
+                    <Form.Item name="rentPrice" label="Complete series price (₹)" rules={[{ required: true, type: "number", min: 1, message: "Enter at least ₹1" }]} extra="Unlocks every episode for the rental duration.">
+                      <InputNumber min={1} precision={2} style={{ width: "100%" }} />
+                    </Form.Item>
+                  </Col>
+                  <Col xs={24} sm={12}>
+                    <Form.Item name="validityHours" label="Rental duration (hours)" rules={[{ required: true, type: "integer", min: 1, message: "Enter the number of hours." }]} extra="24 = 1 day; 48 = 2 days; 168 = 7 days.">
+                      <InputNumber min={1} precision={0} style={{ width: "100%" }} placeholder="e.g. 48" />
+                    </Form.Item>
+                  </Col>
+                </Row>
+              </Card>
+            ) : null}
+          </Form.Item>
           {watchedStatus === "SCHEDULED" && (
             <Row gutter={16}>
               <Col xs={24} md={12}>

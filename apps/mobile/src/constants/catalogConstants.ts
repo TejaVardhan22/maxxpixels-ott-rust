@@ -43,7 +43,7 @@ export const MAIN_TYPES: MainTypeItem[] = [
   { id: MAIN_TYPE_IDS.MOVIES, label: 'Movies', icon: Film, typeKey: 'movie' },
   { id: MAIN_TYPE_IDS.PODCASTS, label: 'Podcasts', icon: Mic, typeKey: 'podcast' },
   { id: MAIN_TYPE_IDS.SONGS, label: 'Songs', icon: Music, typeKey: 'song' },
-  { id: MAIN_TYPE_IDS.SERIES, label: 'Series', icon: Tv, typeKey: 'series' },
+  { id: MAIN_TYPE_IDS.SERIES, label: 'Web Series', icon: Tv, typeKey: 'series' },
   { id: MAIN_TYPE_IDS.MICRO_DRAMA, label: 'Micro-Drama', icon: Smartphone, typeKey: 'micro' },
   { id: MAIN_TYPE_IDS.SHORTS, label: 'Shorts', icon: Video, typeKey: 'short' },
   { id: MAIN_TYPE_IDS.AI_CINEMA, label: 'AI Cinema', icon: Sparkles, typeKey: 'ai' },

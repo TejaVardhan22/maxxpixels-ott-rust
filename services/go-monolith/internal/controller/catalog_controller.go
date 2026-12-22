@@ -226,6 +226,11 @@ func (c *CatalogController) PublicCatalogRouter(w http.ResponseWriter, r *http.R
 		WriteJSON(w, resp)
 		return
 	}
+	// Older clients also use /catalog/content/{slug}. Resolve the slug, not the literal word content.
+	if len(parts) == 2 && parts[0] == "content" {
+		c.writeCatalogDetail(w, r, parts[1])
+		return
+	}
 	// Handle /catalog/{idOrSlug}
 	c.writeCatalogDetail(w, r, parts[0])
 }

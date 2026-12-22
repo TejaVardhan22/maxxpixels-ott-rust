@@ -65,7 +65,7 @@ function normalizeTypeSlug(raw: string | null | undefined): string {
   if (v === '3' || v === 'short-films' || v === 'short_film' || v === 'shorts' || v === 'short') return 'short_film';
   if (v === '4' || v === 'microdrama' || v === 'micro-drama' || v === 'micro_drama') return 'microdrama';
   if (v === '5' || v === 'podcasts' || v === 'podcast') return 'podcast';
-  if (v === '6' || v === 'series' || v === 'web-series' || v === 'shows' || v === 'show') return 'series';
+  if (v === '6' || /^(series|webseries|tvseries|shows?|tvshows?|webshows?)$/.test(v.replace(/[\s_-]+/g, ''))) return 'series';
   return v;
 }
 
@@ -149,7 +149,16 @@ function NavbarContent() {
     refetchOnMount: 'always',
   });
 
-  const mainTypes = contentTypesQ.data ?? [];
+  const mainTypes = useMemo(() => {
+    const types = contentTypesQ.data ?? [];
+    const series = types.find(ct => normalizeTypeSlug(ct.slug) === 'series');
+    if (!series) return types; // Navigation remains controlled by the active admin taxonomy.
+    const rest = types.filter(ct => normalizeTypeSlug(ct.slug) !== 'series');
+    const movieIndex = rest.findIndex(ct => normalizeTypeSlug(ct.slug) === 'movie');
+    // Web Series should not disappear into the More menu just because its DB ID is newer.
+    rest.splice(movieIndex >= 0 && movieIndex < 4 ? movieIndex + 1 : 0, 0, { ...series, slug: 'series', title: 'Web Series' });
+    return rest;
+  }, [contentTypesQ.data]);
 
   // Deduplicate backend languages by lowercase name and put Kannada first (default)
   const apiLanguages = useMemo<Language[]>(() => {

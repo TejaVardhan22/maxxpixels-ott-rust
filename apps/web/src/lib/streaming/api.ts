@@ -326,7 +326,7 @@ export async function fetchTitleById(id: string, ctx: SessionContext = guest): P
       ? `api/v1/catalog/content/id/${id}`
       : parsed.videoId > 0
         ? `api/v1/catalog/content/id/${parsed.videoId}`
-        : `api/v1/catalog/content/${encodeURIComponent(id)}`;
+        : `api/v1/catalog/${encodeURIComponent(id)}`;
 
     const res = await getJson<any>(targetPath);
     const data = res?.data ?? res?.result ?? res;

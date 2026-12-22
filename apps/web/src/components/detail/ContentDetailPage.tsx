@@ -130,18 +130,20 @@ function ContentDetailInner({
       if (!slugParam && vid <= 0) return null;
       const lookupKey = slugParam || String(vid);
 
+      // The canonical catalog returns nested seasons, published episodes and
+      // the same authoritative rental terms used by checkout. The legacy
+      // /content detail response only contains a subset of the title fields.
+      const fetchDetail = async (key: string): Promise<ContentItem | null> => {
+        const response = await fetch(`/api/v1/catalog/${encodeURIComponent(key)}`, { cache: 'no-store' });
+        if (!response.ok) return null;
+        const json = await response.json();
+        const candidate = json?.data ?? json?.result ?? json?.content ?? json;
+        const rawItem = Array.isArray(candidate) ? candidate[0] : candidate;
+        return rawItem?.id ? rawItem as ContentItem : null;
+      };
       try {
-        let response = await fetch(`/api/v1/content/${encodeURIComponent(lookupKey)}`);
-        if (!response.ok) {
-          response = await fetch(`/api/v1/content/slug/${encodeURIComponent(lookupKey)}`);
-        }
-        if (response.ok) {
-          const json = await response.json();
-          const rawItem = json?.data ?? json?.result?.[0] ?? json?.result ?? json;
-          if (rawItem && (rawItem.id || rawItem.name || rawItem.title)) {
-            return rawItem as ContentItem;
-          }
-        }
+        const detail = await fetchDetail(lookupKey);
+        if (detail) return detail;
       } catch {}
 
       if (slugParam) {
@@ -167,14 +169,16 @@ function ContentDetailInner({
               cleanSearch.toLowerCase().includes(itTitle)
             );
           });
-          if (match) return match as ContentItem;
-          if (items.length === 1) return items[0] as ContentItem;
+          const selected = match ?? (items.length === 1 ? items[0] : undefined);
+          const selectedId = selected?.id ?? selected?.video_id;
+          // Search responses are summaries, not authoritative rental offers.
+          if (selectedId) return fetchDetail(String(selectedId));
         }
       }
 
       return null;
     },
-    enabled: Boolean(slugParam) || vid <= 0,
+    enabled: Boolean(slugParam) || vid > 0,
     staleTime: 60_000,
   });
 

@@ -19,6 +19,7 @@ import {
   useProfile,
   queryKeys,
   resolveImageUrl,
+  isSeriesContent,
 } from '@ott/shared';
 import type { Section, ContentItem, Banner, Category, PortalBanner } from '@ott/shared';
 import { BannerSkeleton, RailSkeleton } from '@/components/ui/Skeleton';
@@ -78,6 +79,8 @@ function mergeManagedPortalBanner(fallback: Banner, managed?: PortalBanner): Ban
 
 function resolveItemTypeId(item: any): number {
   if (!item) return 0;
+  // Explicit series taxonomy overrides stale legacy playback IDs.
+  if (isSeriesContent(item) && (item.isSeries || item.is_series || item.contentType || item.content_type || item.type || item.seasons?.length || item.season?.length)) return 6;
   const numericCandidates = [item.type_id, item.typeId, item.video_type, item.videoType];
   for (const val of numericCandidates) {
     const n = Number(val);

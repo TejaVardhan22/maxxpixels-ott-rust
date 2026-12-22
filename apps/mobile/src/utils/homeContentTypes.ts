@@ -14,7 +14,7 @@ export function normalizeContentType(value: unknown): string {
   if (/^(albums?|songs?|music|music_video|music_&_albums)$/.test(slug)) return 'album';
   if (/^(shorts?|short_films?)$/.test(slug)) return 'short_film';
   if (/^(micro|microdramas?|micro_dramas?)$/.test(slug)) return 'microdrama';
-  if (/^(shows?|series|web_series|tv_series|tv_shows?)$/.test(slug)) return 'series';
+  if (/^(shows?|series|web_?series|tv_?series|tv_?shows?|web_?shows?)$/.test(slug)) return 'series';
   if (slug === 'podcasts') return 'podcast';
   if (slug === 'ai' || slug.startsWith('ai_')) return 'ai';
   return slug;
@@ -32,7 +32,7 @@ export function buildHomeContentTypes(types: CatalogContentType[]): HomeContentT
     fromBackend.push({
       id: fallback?.id ?? `content-type:${type.id}`,
       slug,
-      label: type.name,
+      label: slug === 'series' ? 'Web Series' : type.name,
       icon: fallback?.icon ?? MAIN_TYPES[1].icon,
       typeKey: fallback?.typeKey ?? slug,
       backendId: type.id,
@@ -42,6 +42,8 @@ export function buildHomeContentTypes(types: CatalogContentType[]): HomeContentT
 }
 
 export function getHomeContentTypeId(item: CatalogItem, types: HomeContentType[]): HomeTypeId {
+  // A declared series must never be classified as a movie via a stale taxonomy ID.
+  if (normalizeContentType(item.contentType) === 'series' || item.seasons?.length) return MAIN_TYPE_IDS.SERIES;
   if (item.contentTypeId) {
     const byId = types.find((type) => type.backendId === item.contentTypeId);
     if (byId) return byId.id;

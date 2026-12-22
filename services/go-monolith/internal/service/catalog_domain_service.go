@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -297,7 +298,11 @@ func (s *CatalogDomainService) ListSeries(ctx context.Context) ([]map[string]int
 
 func (s *CatalogDomainService) CreateSeries(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error) {
 	delete(body, "id")
-	row, err := s.repo.CreateSeries(ctx, repository.NormalizeContentWriteBody(body))
+	clean := repository.NormalizeContentWriteBody(body)
+	if err := validateSeriesRental(clean); err != nil {
+		return nil, err
+	}
+	row, err := s.repo.CreateSeries(ctx, clean)
 	return row, mapSeriesWriteError(err)
 }
 
@@ -311,7 +316,55 @@ func (s *CatalogDomainService) GetSeries(ctx context.Context, id int64) (map[str
 
 func (s *CatalogDomainService) UpdateSeries(ctx context.Context, id int64, body map[string]interface{}) error {
 	delete(body, "id")
-	return s.repo.UpdateSeries(ctx, id, repository.NormalizeContentWriteBody(body))
+	clean := repository.NormalizeContentWriteBody(body)
+	// Partial edits must validate against persisted terms, rather than require
+	// clients to resend an unchanged price or duration.
+	if _, mode := clean["monetization"]; mode || hasSeriesRentalField(clean) {
+		current, err := s.repo.GetSeries(ctx, id)
+		if err != nil {
+			return mapSeriesWriteError(err)
+		}
+		terms := map[string]interface{}{
+			"monetization":   repository.FirstNonNil(current["monetization"], current["access_type"], current["accessType"]),
+			"rent_price":     repository.FirstNonNil(current["rent_price"], current["rentPrice"]),
+			"validity_hours": repository.FirstNonNil(current["validity_hours"], current["validityHours"]),
+		}
+		for k, v := range clean {
+			terms[k] = v
+		}
+		if _, modeSet := clean["monetization"]; !modeSet {
+			if access, ok := clean["access_type"]; ok {
+				terms["monetization"] = access
+			}
+		}
+		if err := validateSeriesRental(terms); err != nil {
+			return err
+		}
+	}
+	return mapSeriesWriteError(s.repo.UpdateSeries(ctx, id, clean))
+}
+
+func hasSeriesRentalField(body map[string]interface{}) bool {
+	_, price := body["rent_price"]
+	_, hours := body["validity_hours"]
+	_, access := body["access_type"]
+	return price || hours || access
+}
+
+func validateSeriesRental(body map[string]interface{}) error {
+	mode := repository.FirstNonNil(body["monetization"], body["access_type"])
+	if !strings.EqualFold(strings.TrimSpace(fmt.Sprint(mode)), "TVOD") {
+		return nil
+	}
+	price := repository.ToFloat64Any(body["rent_price"])
+	if math.IsNaN(price) || math.IsInf(price, 0) || price < 1 || price > 99999999 {
+		return BadRequestErr("Enter a complete series rental price of at least ₹1.")
+	}
+	hours := repository.ToFloat64Any(body["validity_hours"])
+	if math.IsNaN(hours) || math.IsInf(hours, 0) || hours < 1 || hours > math.MaxInt32 || math.Trunc(hours) != hours {
+		return BadRequestErr("Enter the series rental validity in whole hours.")
+	}
+	return nil
 }
 
 func (s *CatalogDomainService) DeleteSeries(ctx context.Context, id int64) error {
