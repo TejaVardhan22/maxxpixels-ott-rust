@@ -89,13 +89,12 @@ import kotlinx.coroutines.launch
 @Composable
 fun HomeScreen(
     repository: MaxxRepository,
-    initialLanguage: String = "kannada",
     initialTypeId: Int = 0,
     onOpenDetails: (Long) -> Unit,
     onPlayItem: (Long, String) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenNotifications: () -> Unit,
-    onOpenCategory: (title: String, typeId: Int, language: String) -> Unit,
+    onOpenCategory: (title: String, typeId: Int) -> Unit,
     onOpenSubscription: () -> Unit,
     onOpenGames: () -> Unit,
     onOpenPortalHub: () -> Unit,
@@ -105,7 +104,6 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
 
     var selectedTypeId by remember(initialTypeId) { mutableIntStateOf(initialTypeId) }
-    var selectedLanguage by remember(initialLanguage) { mutableStateOf(initialLanguage) }
     var savedIds by remember { mutableStateOf(setOf<Long>()) }
 
     var loading by remember { mutableStateOf(true) }
@@ -114,12 +112,12 @@ fun HomeScreen(
     var sections by remember { mutableStateOf<List<HomeSection>>(emptyList()) }
     var types by remember { mutableStateOf<List<ContentTypeItem>>(emptyList()) }
 
-    fun load(typeId: Int = selectedTypeId, lang: String = selectedLanguage) {
+    fun load(typeId: Int = selectedTypeId) {
         loading = banners.isEmpty() && sections.isEmpty()
         errorMsg = null
         scope.launch {
-            val apiLang = if (lang == "all-indian") "non-kannada" else lang
-            when (val res = repository.loadHomeCatalog(typeId = typeId, language = apiLang)) {
+            // Unified OTT: load all content regardless of language
+            when (val res = repository.loadHomeCatalog(typeId = typeId, language = null)) {
                 is ApiResult.Success -> {
                     banners = res.data.banners
                     sections = res.data.sections
@@ -133,8 +131,8 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(selectedTypeId, selectedLanguage) {
-        load(selectedTypeId, selectedLanguage)
+    LaunchedEffect(selectedTypeId) {
+        load(selectedTypeId)
     }
 
     if (errorMsg != null && sections.isEmpty()) {
@@ -149,7 +147,6 @@ fun HomeScreen(
     val firstName = remember(session?.fullName) {
         session?.fullName?.trim()?.split(" ")?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Guest"
     }
-    val portalLabel = if (selectedLanguage == "kannada") "Kannada Cinema" else "All Indian"
 
     Box(
         modifier = Modifier
@@ -193,31 +190,14 @@ fun HomeScreen(
                             )
                         }
                         Spacer(Modifier.width(12.dp))
-                        Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Rounded.LocationOn,
-                                    contentDescription = null,
-                                    tint = MaxxColors.TextSecondary,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Spacer(Modifier.width(3.dp))
-                                Text(
-                                    text = portalLabel,
-                                    color = MaxxColors.TextSecondary,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                            Text(
-                                text = "Hello, $firstName",
-                                color = Color.White,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = "Hello, $firstName",
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     // Frosted Double-Pill Action Capsule (Notification Bell + Portal Menu)
@@ -430,8 +410,7 @@ fun HomeScreen(
                             onAction = {
                                 onOpenCategory(
                                     section.title,
-                                    section.typeId.takeIf { it > 0 } ?: selectedTypeId,
-                                    selectedLanguage
+                                    section.typeId.takeIf { it > 0 } ?: selectedTypeId
                                 )
                             }
                         )

@@ -90,13 +90,13 @@ private fun formatShortDate(raw: String): String {
 /**
  * Theme-Synced Frosted-Glass New & Hot Screen:
  * - Warm burgundy-to-black AmbientScreenBackground with cutout-safe top insets
- * - Strictly segregated by active language portal (Kannada vs All-Indian)
+ * - Unified across all languages (no Kannada / All-Indian split)
  * - Shows "Last 15 Days" recent releases and "Upcoming" scheduled releases
  */
 @Composable
 fun NewHotScreen(
     repository: MaxxRepository,
-    language: String = "kannada",
+    language: String? = null,
     onOpenDetails: (Long) -> Unit,
     onPlayItem: (Long, String) -> Unit
 ) {
@@ -109,9 +109,9 @@ fun NewHotScreen(
     var remindedIds by remember { mutableStateOf(setOf<Long>()) }
     var savedIds by remember { mutableStateOf(setOf<Long>()) }
 
-    LaunchedEffect(language) {
+    LaunchedEffect(Unit) {
         loading = true
-        allItems = repository.getNewAndUpcoming(language)
+        allItems = repository.getNewAndUpcoming(null)
         loading = false
     }
 
@@ -140,8 +140,6 @@ fun NewHotScreen(
     }
 
     val visibleList = if (activeTab == 0) past15DaysItems else upcomingItems
-    val portalLabel = if (language.equals("kannada", true)) "Kannada" else "All Indian"
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -182,7 +180,7 @@ fun NewHotScreen(
                         fontWeight = FontWeight.Black
                     )
                     Text(
-                        text = "$portalLabel Releases",
+                        text = "All Languages",
                         color = MaxxColors.TextSecondary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium
@@ -300,7 +298,7 @@ fun NewHotScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "New $portalLabel movies, series, and originals will appear here automatically.",
+                            text = "New movies, series, and originals across all languages will appear here automatically.",
                             color = MaxxColors.TextSecondary,
                             fontSize = 12.5.sp,
                             textAlign = TextAlign.Center

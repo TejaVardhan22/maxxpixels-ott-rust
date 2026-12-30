@@ -63,14 +63,13 @@ import com.maxxpixels.ui.components.bounceClick
 import com.maxxpixels.ui.theme.MaxxColors
 
 /**
- * MaxxPixels Super-App Portal Selection Screen (Aha/Hotstar Dark Cinema Style):
- * Uses the copied local portal banner drawables (banner_movies_entertainment, banner_games,
- * banner_all_indian_languages, banner_ai_movies) with live CMS override support.
+ * MaxxPixels Super-App Portal Selection Screen (Unified - all languages):
+ * Shows content portals without Kannada / All-Indian split.
  */
 @Composable
 fun PortalSelectionScreen(
     repository: MaxxRepository,
-    onOpenOttPortal: (language: String, typeId: Int) -> Unit,
+    onOpenOttPortal: (typeId: Int) -> Unit,
     onOpenGamesHub: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSubscription: () -> Unit
@@ -92,9 +91,8 @@ fun PortalSelectionScreen(
             keys.any { k == it || k.contains(it) }
         }
 
-    val kannadaBanner = bannerFor("kannada", "movies & entertainment", "movies")
+    val moviesBanner = bannerFor("movies & entertainment", "movies", "entertainment")
     val gamesBanner = bannerFor("games", "ludo", "carrom")
-    val allIndianBanner = bannerFor("all-indian", "all indian", "telugu", "tamil")
     val aiBanner = bannerFor("ai", "ai-movies")
 
     if (showGamesDisclaimer) {
@@ -161,15 +159,15 @@ fun PortalSelectionScreen(
             }
         }
 
-        // 1. MAXX MOVIES & ENTERTAINMENT (KANNADA OTT)
+        // 1. MAXX MOVIES & ENTERTAINMENT (ALL LANGUAGES)
         item {
             PortalBannerCard(
-                remoteImageUrl = kannadaBanner?.imageUrl.orEmpty(),
+                remoteImageUrl = moviesBanner?.imageUrl.orEmpty(),
                 fallbackDrawable = R.drawable.banner_movies_entertainment,
-                title = kannadaBanner?.title.orEmpty(),
-                subtitle = kannadaBanner?.subtitle.orEmpty(),
-                ctaLabel = kannadaBanner?.buttonLabel.orEmpty(),
-                onClick = { onOpenOttPortal("kannada", 0) }
+                title = moviesBanner?.title.orEmpty(),
+                subtitle = moviesBanner?.subtitle.orEmpty(),
+                ctaLabel = moviesBanner?.buttonLabel.orEmpty(),
+                onClick = { onOpenOttPortal(0) }
             )
         }
 
@@ -185,15 +183,15 @@ fun PortalSelectionScreen(
             )
         }
 
-        // 3. MAXX ALL INDIAN LANGUAGES MOVIES
+        // 3. MAXX AI MOVIES
         item {
             PortalBannerCard(
-                remoteImageUrl = allIndianBanner?.imageUrl.orEmpty(),
-                fallbackDrawable = R.drawable.banner_all_indian_languages,
-                title = allIndianBanner?.title.orEmpty(),
-                subtitle = allIndianBanner?.subtitle.orEmpty(),
-                ctaLabel = allIndianBanner?.buttonLabel.orEmpty(),
-                onClick = { onOpenOttPortal("all-indian", 0) }
+                remoteImageUrl = aiBanner?.imageUrl.orEmpty(),
+                fallbackDrawable = R.drawable.banner_ai_movies,
+                title = aiBanner?.title.orEmpty(),
+                subtitle = aiBanner?.subtitle.orEmpty(),
+                ctaLabel = aiBanner?.buttonLabel.orEmpty(),
+                onClick = { onOpenOttPortal(0) }
             )
         }
     }

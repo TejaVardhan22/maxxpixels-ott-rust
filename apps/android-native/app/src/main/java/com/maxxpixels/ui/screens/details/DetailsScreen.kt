@@ -112,7 +112,7 @@ fun DetailsScreen(
     onPlay: (contentId: Long, episodeId: Long?, title: String) -> Unit,
     onRequireSubscription: () -> Unit,
     onLaunchTvodRazorpay: (CreatedOrder, CatalogItem, onUnlocked: () -> Unit) -> Unit = { _, _, _ -> },
-    onOpenCategory: (title: String, typeId: Int, language: String) -> Unit = { _, _, _ -> }
+    onOpenCategory: (title: String, typeId: Int) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val session by repository.sessionManager.session.collectAsState()
@@ -186,17 +186,15 @@ fun DetailsScreen(
                                 runCatching { repository.getSeasonEpisodes(s.id) }.getOrDefault(emptyList())
                             }.orEmpty()
                         }
-                        val isKannada = repository.isKannadaItem(detail)
-                        val portalLang = if (isKannada) "kannada" else "all-indian"
                         val catDeferred = async {
-                            runCatching { repository.getCategoryItems(detail.typeId, portalLang) }
+                            runCatching { repository.getCategoryItems(detail.typeId) }
                                 .getOrDefault(emptyList())
-                                .filter { it.id != contentId && repository.matchesLanguagePortal(it, portalLang) }
+                                .filter { it.id != contentId }
                         }
                         val trendDeferred = async {
                             runCatching { repository.getTrending() }
                                 .getOrDefault(emptyList())
-                                .filter { it.id != contentId && repository.matchesLanguagePortal(it, portalLang) }
+                                .filter { it.id != contentId }
                         }
 
                         if (wlDeferred.await()) inWatchlist = true
@@ -875,11 +873,10 @@ fun DetailsScreen(
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.clickable {
-                                            val portalLang = if (repository.isKannadaItem(content)) "kannada" else "all-indian"
                                             val typeId = content.typeId.takeIf { it > 0 }
                                                 ?: related.firstOrNull()?.typeId
                                                 ?: 0
-                                            onOpenCategory("More Like ${content.title}", typeId, portalLang)
+                                            onOpenCategory("More Like ${content.title}", typeId)
                                         }
                                     )
                                 }

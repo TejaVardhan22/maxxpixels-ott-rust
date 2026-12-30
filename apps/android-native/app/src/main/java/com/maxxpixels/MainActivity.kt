@@ -610,11 +610,11 @@ private fun MaxxPixelsApp(
                 composable("portal") {
                     PortalSelectionScreen(
                         repository = app.repository,
-                        onOpenOttPortal = { lang, typeId ->
-                            navController.navigate("main?lang=$lang&typeId=$typeId&tab=0")
+                        onOpenOttPortal = { typeId ->
+                            navController.navigate("main?typeId=$typeId&tab=0")
                         },
                         onOpenGamesHub = { navController.navigate("games") },
-                        onOpenSearch = { navController.navigate("main?lang=kannada&typeId=0&tab=1") },
+                        onOpenSearch = { navController.navigate("main?typeId=0&tab=1") },
                         onOpenSubscription = { navController.navigate("subscription") }
                     )
                 }
@@ -652,21 +652,18 @@ private fun MaxxPixelsApp(
                     )
                 }
 
-                // 1:1 RN MainScreen 4-Tab Shell: Home | Search | New & Hot | My Space
+                // 1:1 RN MainScreen 4-Tab Shell: Home | Search | New & Hot | My Space (unified - no language split)
                 composable(
-                    route = "main?lang={lang}&typeId={typeId}&tab={tab}",
+                    route = "main?typeId={typeId}&tab={tab}",
                     arguments = listOf(
-                        navArgument("lang") { type = NavType.StringType; defaultValue = "kannada" },
                         navArgument("typeId") { type = NavType.IntType; defaultValue = 0 },
                         navArgument("tab") { type = NavType.IntType; defaultValue = 0 }
                     )
                 ) { entry ->
-                    val lang = entry.arguments?.getString("lang") ?: "kannada"
                     val typeId = entry.arguments?.getInt("typeId") ?: 0
                     val initialTab = entry.arguments?.getInt("tab") ?: 0
                     RnMainTabsShell(
                         app = app,
-                        initialLanguage = lang,
                         initialTypeId = typeId,
                         initialTab = initialTab,
                         onOpenDetails = { id -> navController.navigate("details/$id") },
@@ -675,9 +672,9 @@ private fun MaxxPixelsApp(
                             navController.navigate("player/$id/0/$encoded")
                         },
                         onOpenNotifications = { navController.navigate("notifications") },
-                        onOpenCategory = { title, tid, l ->
+                        onOpenCategory = { title, tid ->
                             val enc = URLEncoder.encode(title, "UTF-8")
-                            navController.navigate("category/$enc/$tid/$l")
+                            navController.navigate("category/$enc/$tid")
                         },
                         onOpenGames = { navController.navigate("games") },
                         onOpenSubscription = { navController.navigate("subscription") },
@@ -758,26 +755,24 @@ private fun MaxxPixelsApp(
                 }
 
                 composable(
-                    route = "category/{title}/{typeId}/{lang}",
+                    route = "category/{title}/{typeId}",
                     arguments = listOf(
                         navArgument("title") { type = NavType.StringType },
-                        navArgument("typeId") { type = NavType.IntType },
-                        navArgument("lang") { type = NavType.StringType }
+                        navArgument("typeId") { type = NavType.IntType }
                     )
                 ) { entry ->
                     val title = URLDecoder.decode(entry.arguments?.getString("title").orEmpty(), "UTF-8")
                     val tid = entry.arguments?.getInt("typeId") ?: 0
-                    val l = entry.arguments?.getString("lang") ?: "kannada"
                     CategoryContentScreen(
                         title = title,
                         typeId = tid,
-                        language = l,
+                        language = null,
                         repository = app.repository,
                         onBack = { navController.popBackStack() },
                         onOpenDetails = { id -> navController.navigate("details/$id") },
                         onOpenHome = { navController.popBackStack() },
-                        onOpenSearch = { navController.popBackStack(); navController.navigate("main?lang=$l&typeId=0&tab=1") },
-                        onOpenNew = { navController.popBackStack(); navController.navigate("main?lang=$l&typeId=0&tab=2") },
+                        onOpenSearch = { navController.popBackStack(); navController.navigate("main?typeId=0&tab=1") },
+                        onOpenNew = { navController.popBackStack(); navController.navigate("main?typeId=0&tab=2") },
                         onOpenProfile = { navController.popBackStack(); navController.navigate("account") }
                     )
                 }
@@ -800,9 +795,9 @@ private fun MaxxPixelsApp(
                         onLaunchTvodRazorpay = { order, item, onUnlocked ->
                             onStartTvodRazorpay(order, item, onUnlocked)
                         },
-                        onOpenCategory = { title, tid, l ->
+                        onOpenCategory = { title, tid ->
                             val enc = URLEncoder.encode(title, "UTF-8")
-                            navController.navigate("category/$enc/$tid/$l")
+                            navController.navigate("category/$enc/$tid")
                         }
                     )
                 }
@@ -838,13 +833,12 @@ private fun MaxxPixelsApp(
 @Composable
 private fun RnMainTabsShell(
     app: MaxxPixelsApplication,
-    initialLanguage: String,
     initialTypeId: Int,
     initialTab: Int,
     onOpenDetails: (Long) -> Unit,
     onPlay: (Long, String) -> Unit,
     onOpenNotifications: () -> Unit,
-    onOpenCategory: (String, Int, String) -> Unit,
+    onOpenCategory: (String, Int) -> Unit,
     onOpenGames: () -> Unit,
     onOpenSubscription: () -> Unit,
     onOpenAccount: () -> Unit,
@@ -879,7 +873,6 @@ private fun RnMainTabsShell(
             when (tabIdx) {
                 0 -> HomeScreen(
                     repository = app.repository,
-                    initialLanguage = initialLanguage,
                     initialTypeId = initialTypeId,
                     onOpenDetails = onOpenDetails,
                     onPlayItem = onPlay,
@@ -897,7 +890,7 @@ private fun RnMainTabsShell(
                 )
                 2 -> NewHotScreen(
                     repository = app.repository,
-                    language = initialLanguage,
+                    language = null,
                     onOpenDetails = onOpenDetails,
                     onPlayItem = onPlay
                 )

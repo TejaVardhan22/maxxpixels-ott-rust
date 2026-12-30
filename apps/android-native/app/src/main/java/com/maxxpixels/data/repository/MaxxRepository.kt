@@ -468,15 +468,15 @@ class MaxxRepository(
     }
 
     suspend fun loadHomeCatalog(typeId: Int = 0, language: String? = null, forceRefresh: Boolean = false): ApiResult<HomeData> {
-        val cacheKey = "${typeId}_${language.orEmpty().lowercase()}"
+        val cacheKey = "${typeId}_all"
         if (!forceRefresh) {
             homeCache[cacheKey].validOrNull()?.let { return ApiResult.Success(it) }
         }
         return try {
-            val apiLang = if (language.equals("all-indian", true)) "non-kannada" else language
+            // Unified OTT: load ALL content regardless of language (no Kannada / All-Indian split)
             val (bannerRes, sectionRes, typesRes, cwRes) = coroutineScope {
-                val b = async { runCatching { api.getBanners("MOBILE", typeId.takeIf { it > 0 }, apiLang) }.getOrNull() }
-                val s = async { api.getSections(typeId.takeIf { it > 0 }, apiLang) }
+                val b = async { runCatching { api.getBanners("MOBILE", typeId.takeIf { it > 0 }, null) }.getOrNull() }
+                val s = async { api.getSections(typeId.takeIf { it > 0 }, null) }
                 val t = async { runCatching { api.getContentTypes() }.getOrNull() }
                 val c = async {
                     if (sessionManager.getAuthToken() != null) {
@@ -486,14 +486,12 @@ class MaxxRepository(
                 listOf(b.await(), s.await(), t.await(), c.await())
             }
 
-            // Strict language segregation: NEVER mix Kannada and All-Indian (non-Kannada) content
             val banners = JsonParsers.unwrapArray(bannerRes)
                 .map(JsonParsers::parseCatalogItem)
-                .filter { matchesLanguagePortal(it, language) }
 
             val progress = JsonParsers.unwrapArray(cwRes)
                 .map(JsonParsers::parseCatalogItem)
-                .filter { it.language.isBlank() || matchesLanguagePortal(it, language) }
+                .filter { it.language.isBlank() || it.language.isNotBlank() }
             val subscriber = sessionManager.session.value?.hasActiveSubscription == true
             val heroItems = mutableListOf<CatalogItem>()
             val cmsSections = JsonParsers.unwrapArray(sectionRes).mapNotNull { secObj ->
@@ -508,7 +506,6 @@ class MaxxRepository(
                 val rows = if (resume) progress else (secObj["items"] as? JsonArray ?: secObj["data"] as? JsonArray)
                     ?.mapNotNull { it as? JsonObject }
                     ?.map(JsonParsers::parseCatalogItem)
-                    ?.filter { matchesLanguagePortal(it, language) }
                     .orEmpty()
                 val items = rows.filter { typeId == 0 || it.typeId == typeId || it.videoType == typeId }
                 if (items.isEmpty()) return@mapNotNull null
@@ -556,20 +553,14 @@ class MaxxRepository(
                 heroItems.ifEmpty { cmsSections.filterNot { it.isResume }.flatMap { it.items } }
                     .distinctBy { it.id }.take(6)
             }
-            if (typeId == 0 && language == "kannada") {
-                sessionManager.saveCachedHome(effectiveBanners, cmsSections.filterNot { it.isResume })
-            }
+            sessionManager.saveCachedHome(effectiveBanners, cmsSections.filterNot { it.isResume })
             val cw = cmsSections.firstOrNull { it.isResume }?.items.orEmpty()
             val resultData = HomeData(effectiveBanners, cmsSections, types, cw, fromCache = false)
             homeCache[cacheKey] = CacheEntry(resultData)
             ApiResult.Success(resultData)
         } catch (e: Throwable) {
-            if (language != "kannada" || typeId != 0) return extractError(e)
-            val cachedBanners = sessionManager.loadCachedBanners().filter { matchesLanguagePortal(it, language) }
-            val cachedSections = sessionManager.loadCachedSections().mapNotNull { sec ->
-                val filtered = sec.items.filter { matchesLanguagePortal(it, language) }
-                if (filtered.isEmpty()) null else sec.copy(items = filtered)
-            }
+            val cachedBanners = sessionManager.loadCachedBanners()
+            val cachedSections = sessionManager.loadCachedSections()
             if (cachedSections.isNotEmpty()) {
                 ApiResult.Success(
                     HomeData(
@@ -824,30 +815,28 @@ class MaxxRepository(
         }.getOrDefault(emptyList())
     }
 
-    suspend fun getCategoryItems(typeId: Int, language: String): List<CatalogItem> {
+    suspend fun getCategoryItems(typeId: Int, language: String? = null): List<CatalogItem> {
         return runCatching {
-            val apiLang = if (language == "all-indian") "non-kannada" else language
-            when (val res = loadHomeCatalog(typeId = typeId, language = apiLang)) {
+            when (val res = loadHomeCatalog(typeId = typeId, language = null)) {
                 is ApiResult.Success -> (res.data.banners + res.data.sections.flatMap { it.items })
-                    .filter { matchesLanguagePortal(it, language) }
+                    .filter { typeId == 0 || it.typeId == typeId || it.videoType == typeId }
                     .distinctBy { it.id }
-                is ApiResult.Error -> getTrending().filter { matchesLanguagePortal(it, language) }
+                is ApiResult.Error -> getTrending()
             }
         }.getOrDefault(emptyList())
     }
 
     suspend fun getNewAndUpcoming(language: String? = null): List<CatalogItem> {
         return runCatching {
-            val apiLang = if (language.equals("all-indian", true)) "non-kannada" else language
-            val poolRes = runCatching {
-                if (apiLang == "non-kannada") api.getNonKannadaContent()
-                else api.getContentByLanguage(apiLang?.ifBlank { "kannada" } ?: "kannada")
-            }.getOrNull()
-            val poolItems = JsonParsers.unwrapArray(poolRes).map(JsonParsers::parseCatalogItem)
+            // Unified OTT: load all new/upcoming content regardless of language
+            val kannadaRes = runCatching { api.getContentByLanguage("kannada") }.getOrNull()
+            val nonKannadaRes = runCatching { api.getNonKannadaContent() }.getOrNull()
+            val poolItems = mutableListOf<CatalogItem>()
+            poolItems.addAll(JsonParsers.unwrapArray(kannadaRes).map(JsonParsers::parseCatalogItem))
+            poolItems.addAll(JsonParsers.unwrapArray(nonKannadaRes).map(JsonParsers::parseCatalogItem))
             val trendingItems = getTrending()
             (poolItems + trendingItems)
                 .distinctBy { it.id }
-                .filter { matchesLanguagePortal(it, language) }
         }.getOrDefault(emptyList())
     }
 
