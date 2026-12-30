@@ -55,6 +55,7 @@ data class CatalogItem(
     val contentType: String = "MOVIE",
     val videoType: Int = 1,
     val typeId: Int = 1,
+    val categoryId: Int = 0,
     val language: String = "Kannada",
     val releaseYear: String = "",
     val releaseDate: String = "",
@@ -542,6 +543,12 @@ object JsonParsers {
             }?.name.orEmpty()
         }
 
+        // Parse categoryId from CMS content object (so "See All" can filter by category)
+        val itemCategoryId = int(contentObj, "categoryId", "category_id", "category_id", "cat_id")
+            .takeIf { it > 0 }
+            ?: int(obj, "categoryId", "category_id", "cat_id").takeIf { it > 0 }
+            ?: 0
+
         return CatalogItem(
             id = id,
             title = str(contentObj, "title", "name").ifBlank { str(obj, "title", "name").ifBlank { "Untitled" } },
@@ -556,6 +563,7 @@ object JsonParsers {
             contentType = ctRaw,
             videoType = if (isSeries) 6 else int(contentObj, "video_type", "videoType").let { if (it > 0) it else inferredTypeId },
             typeId = inferredTypeId,
+            categoryId = itemCategoryId,
             language = str(contentObj, "originalLanguage", "original_language", "language", "language_name", "lang")
                 .ifBlank { str(obj, "originalLanguage", "language", "language_name") },
             releaseYear = str(contentObj, "releaseYear", "release_year").ifBlank { releaseDateStr }.take(4),

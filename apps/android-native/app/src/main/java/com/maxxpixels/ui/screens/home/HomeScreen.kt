@@ -94,7 +94,7 @@ fun HomeScreen(
     onPlayItem: (Long, String) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenNotifications: () -> Unit,
-    onOpenCategory: (title: String, typeId: Int) -> Unit,
+    onOpenCategory: (title: String, typeId: Int, categoryId: Int) -> Unit,
     onOpenSubscription: () -> Unit,
     onOpenGames: () -> Unit,
     onOpenPortalHub: () -> Unit,
@@ -410,7 +410,8 @@ fun HomeScreen(
                             onAction = {
                                 onOpenCategory(
                                     section.title,
-                                    section.typeId.takeIf { it > 0 } ?: selectedTypeId
+                                    section.typeId.takeIf { it > 0 } ?: selectedTypeId,
+                                    section.categoryId
                                 )
                             }
                         )

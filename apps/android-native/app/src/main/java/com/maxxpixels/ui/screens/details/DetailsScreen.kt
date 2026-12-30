@@ -112,7 +112,7 @@ fun DetailsScreen(
     onPlay: (contentId: Long, episodeId: Long?, title: String) -> Unit,
     onRequireSubscription: () -> Unit,
     onLaunchTvodRazorpay: (CreatedOrder, CatalogItem, onUnlocked: () -> Unit) -> Unit = { _, _, _ -> },
-    onOpenCategory: (title: String, typeId: Int) -> Unit = { _, _ -> }
+    onOpenCategory: (title: String, typeId: Int, categoryId: Int) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val session by repository.sessionManager.session.collectAsState()
@@ -876,7 +876,8 @@ fun DetailsScreen(
                                             val typeId = content.typeId.takeIf { it > 0 }
                                                 ?: related.firstOrNull()?.typeId
                                                 ?: 0
-                                            onOpenCategory("More Like ${content.title}", typeId)
+                                            val catId = if (content.categoryId > 0) content.categoryId else 0
+                                            onOpenCategory("More Like ${content.title}", typeId, catId)
                                         }
                                     )
                                 }

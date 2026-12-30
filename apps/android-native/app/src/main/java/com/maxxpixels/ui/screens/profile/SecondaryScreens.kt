@@ -724,6 +724,7 @@ fun RentalsScreen(
 fun CategoryContentScreen(
     title: String,
     typeId: Int,
+    categoryId: Int = 0,
     language: String? = null,
     repository: MaxxRepository,
     onBack: () -> Unit,
@@ -744,8 +745,8 @@ fun CategoryContentScreen(
     var items by remember { mutableStateOf<List<CatalogItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
 
-    LaunchedEffect(typeId) {
-        items = repository.getCategoryItems(typeId)
+    LaunchedEffect(typeId, categoryId) {
+        items = repository.getCategoryItems(typeId, categoryId)
         loading = false
     }
 

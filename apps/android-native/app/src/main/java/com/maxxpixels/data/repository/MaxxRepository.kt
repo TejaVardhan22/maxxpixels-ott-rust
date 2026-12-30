@@ -815,11 +815,15 @@ class MaxxRepository(
         }.getOrDefault(emptyList())
     }
 
-    suspend fun getCategoryItems(typeId: Int, language: String? = null): List<CatalogItem> {
+    suspend fun getCategoryItems(typeId: Int, categoryId: Int = 0, language: String? = null): List<CatalogItem> {
         return runCatching {
             when (val res = loadHomeCatalog(typeId = typeId, language = null)) {
                 is ApiResult.Success -> (res.data.banners + res.data.sections.flatMap { it.items })
-                    .filter { typeId == 0 || it.typeId == typeId || it.videoType == typeId }
+                    .filter {
+                        val typeMatch = typeId == 0 || it.typeId == typeId || it.videoType == typeId
+                        val categoryMatch = categoryId == 0 || it.categoryId == categoryId
+                        typeMatch && categoryMatch
+                    }
                     .distinctBy { it.id }
                 is ApiResult.Error -> getTrending()
             }

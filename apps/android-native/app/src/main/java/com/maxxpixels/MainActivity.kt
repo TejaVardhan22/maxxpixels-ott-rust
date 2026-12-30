@@ -672,9 +672,9 @@ private fun MaxxPixelsApp(
                             navController.navigate("player/$id/0/$encoded")
                         },
                         onOpenNotifications = { navController.navigate("notifications") },
-                        onOpenCategory = { title, tid ->
+                        onOpenCategory = { title, tid, cid ->
                             val enc = URLEncoder.encode(title, "UTF-8")
-                            navController.navigate("category/$enc/$tid")
+                            navController.navigate("category/$enc/$tid/$cid")
                         },
                         onOpenGames = { navController.navigate("games") },
                         onOpenSubscription = { navController.navigate("subscription") },
@@ -755,17 +755,20 @@ private fun MaxxPixelsApp(
                 }
 
                 composable(
-                    route = "category/{title}/{typeId}",
+                    route = "category/{title}/{typeId}/{categoryId}",
                     arguments = listOf(
                         navArgument("title") { type = NavType.StringType },
-                        navArgument("typeId") { type = NavType.IntType }
+                        navArgument("typeId") { type = NavType.IntType },
+                        navArgument("categoryId") { type = NavType.IntType; defaultValue = 0 }
                     )
                 ) { entry ->
                     val title = URLDecoder.decode(entry.arguments?.getString("title").orEmpty(), "UTF-8")
                     val tid = entry.arguments?.getInt("typeId") ?: 0
+                    val cid = entry.arguments?.getInt("categoryId") ?: 0
                     CategoryContentScreen(
                         title = title,
                         typeId = tid,
+                        categoryId = cid,
                         language = null,
                         repository = app.repository,
                         onBack = { navController.popBackStack() },
@@ -795,9 +798,9 @@ private fun MaxxPixelsApp(
                         onLaunchTvodRazorpay = { order, item, onUnlocked ->
                             onStartTvodRazorpay(order, item, onUnlocked)
                         },
-                        onOpenCategory = { title, tid ->
+                        onOpenCategory = { title, tid, cid ->
                             val enc = URLEncoder.encode(title, "UTF-8")
-                            navController.navigate("category/$enc/$tid")
+                            navController.navigate("category/$enc/$tid/$cid")
                         }
                     )
                 }
@@ -838,7 +841,7 @@ private fun RnMainTabsShell(
     onOpenDetails: (Long) -> Unit,
     onPlay: (Long, String) -> Unit,
     onOpenNotifications: () -> Unit,
-    onOpenCategory: (String, Int) -> Unit,
+    onOpenCategory: (String, Int, Int) -> Unit,
     onOpenGames: () -> Unit,
     onOpenSubscription: () -> Unit,
     onOpenAccount: () -> Unit,
