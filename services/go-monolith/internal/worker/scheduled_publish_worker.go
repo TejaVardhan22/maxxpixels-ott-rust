@@ -41,7 +41,12 @@ func (w *ScheduledPublishWorker) Stop() {
 }
 
 func (w *ScheduledPublishWorker) run() {
-	defer w.wg.Done()
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[scheduled-publish-worker] recovered from panic: %v", r)
+		}
+		w.wg.Done()
+	}()
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	// run once on startup

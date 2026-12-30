@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
@@ -60,6 +61,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,6 +104,7 @@ import com.maxxpixels.ui.screens.newhot.NewHotScreen
 import com.maxxpixels.ui.screens.player.PlayerScreen
 import com.maxxpixels.ui.screens.portal.PortalSelectionScreen
 import com.maxxpixels.ui.screens.profile.AccountScreen
+import com.maxxpixels.ui.screens.profile.DevicesScreen
 import com.maxxpixels.ui.screens.profile.CategoryContentScreen
 import com.maxxpixels.ui.screens.profile.HelpSupportScreen
 import com.maxxpixels.ui.screens.profile.MyDownloadsScreen
@@ -684,6 +687,7 @@ private fun MaxxPixelsApp(
                         onOpenDownloads = { navController.navigate("downloads") },
                         onOpenStorage = { navController.navigate("storage") },
                         onOpenSettings = { navController.navigate("settings") },
+                        onOpenDevices = { navController.navigate("devices") },
                         onOpenHelp = { navController.navigate("help") },
                         onOpenLegal = { navController.navigate("legal") },
                         onOpenPortalHub = {
@@ -735,6 +739,16 @@ private fun MaxxPixelsApp(
                     SettingsScreen(onBack = { navController.popBackStack() })
                 }
 
+                composable("devices") {
+                    DevicesScreen(
+                        repository = app.repository,
+                        onBack = { navController.popBackStack() },
+                        onSignedOut = {
+                            navController.navigate("login") { popUpTo(0) { inclusive = true } }
+                        }
+                    )
+                }
+
                 composable("help") {
                     HelpSupportScreen(onBack = { navController.popBackStack() })
                 }
@@ -760,7 +774,11 @@ private fun MaxxPixelsApp(
                         language = l,
                         repository = app.repository,
                         onBack = { navController.popBackStack() },
-                        onOpenDetails = { id -> navController.navigate("details/$id") }
+                        onOpenDetails = { id -> navController.navigate("details/$id") },
+                        onOpenHome = { navController.popBackStack() },
+                        onOpenSearch = { navController.popBackStack(); navController.navigate("main?lang=$l&typeId=0&tab=1") },
+                        onOpenNew = { navController.popBackStack(); navController.navigate("main?lang=$l&typeId=0&tab=2") },
+                        onOpenProfile = { navController.popBackStack(); navController.navigate("account") }
                     )
                 }
 
@@ -781,6 +799,10 @@ private fun MaxxPixelsApp(
                         onRequireSubscription = { navController.navigate("subscription") },
                         onLaunchTvodRazorpay = { order, item, onUnlocked ->
                             onStartTvodRazorpay(order, item, onUnlocked)
+                        },
+                        onOpenCategory = { title, tid, l ->
+                            val enc = URLEncoder.encode(title, "UTF-8")
+                            navController.navigate("category/$enc/$tid/$l")
                         }
                     )
                 }
@@ -831,12 +853,15 @@ private fun RnMainTabsShell(
     onOpenDownloads: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenDevices: () -> Unit,
     onOpenHelp: () -> Unit,
     onOpenLegal: () -> Unit,
     onOpenPortalHub: () -> Unit,
     onSignedOut: () -> Unit
 ) {
-    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+    var selectedTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab) }
+    val session by app.repository.sessionManager.session.collectAsState()
+    val avatarUrl = session?.avatarUrl?.trim().orEmpty()
 
     Box(
         modifier = Modifier
@@ -886,6 +911,7 @@ private fun RnMainTabsShell(
                     onOpenDownloads = onOpenDownloads,
                     onOpenStorage = onOpenStorage,
                     onOpenSettings = onOpenSettings,
+                    onOpenDevices = onOpenDevices,
                     onOpenHelp = onOpenHelp,
                     onOpenLegal = onOpenLegal,
                     onSignedOut = onSignedOut
@@ -923,13 +949,12 @@ private fun RnMainTabsShell(
                         .fillMaxSize()
                         .padding(horizontal = 8.dp, vertical = 8.dp)
                 ) {
-                    val padding: Dp = 16.dp
-                    val availableWidth: Dp = maxWidth - padding * 2
-                    val tabWidthDp: Dp = availableWidth * (1f / tabs.size)
+                    val tabWidthDp: Dp = maxWidth / tabs.size
+                    val pillWidthDp: Dp = tabWidthDp - 8.dp
 
-                    // Active pill position (slides between tabs)
+                    // Active pill position (slides between tabs, centered in slot)
                     val pillX by animateDpAsState(
-                        targetValue = tabWidthDp * selectedTab.toFloat(),
+                        targetValue = (tabWidthDp * selectedTab.toFloat()) + ((tabWidthDp - pillWidthDp) / 2f),
                         animationSpec = spring(
                             dampingRatio = 0.8f,
                             stiffness = 400f
@@ -937,43 +962,35 @@ private fun RnMainTabsShell(
                         label = "navPillSlide"
                     )
 
-                    val pillWidthDp = tabWidthDp - 8.dp
-
-                    // Sliding white active pill
+                    // Sliding active pill (icon only, theme color)
                     Box(
                         modifier = Modifier
                             .offset(x = pillX)
                             .width(pillWidthDp)
                             .height(54.dp)
                             .clip(RoundedCornerShape(20.dp))
-                            .background(Color.White)
+                            .background(MaxxColors.Primary),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            tabs.forEachIndexed { index, (label, icon, _) ->
-                                if (index == selectedTab) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = label,
-                                            tint = MaxxColors.CinemaBlack,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = label,
-                                            color = MaxxColors.CinemaBlack,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
+                        tabs.forEachIndexed { index, (label, icon, _) ->
+                            if (index == selectedTab) {
+                                val showAvatar = index == 3 && avatarUrl.isNotBlank()
+                                if (showAvatar) {
+                                    AsyncImage(
+                                        model = avatarUrl,
+                                        contentDescription = label,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = label,
+                                        tint = MaxxColors.CinemaBlack,
+                                        modifier = Modifier.size(28.dp)
+                                    )
                                 }
                             }
                         }
@@ -995,12 +1012,24 @@ private fun RnMainTabsShell(
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 if (!active) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = label,
-                                        tint = Color.White.copy(alpha = 0.45f),
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    val showAvatar = index == 3 && avatarUrl.isNotBlank()
+                                    if (showAvatar) {
+                                        AsyncImage(
+                                            model = avatarUrl,
+                                            contentDescription = label,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = label,
+                                            tint = Color.White.copy(alpha = 0.45f),
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

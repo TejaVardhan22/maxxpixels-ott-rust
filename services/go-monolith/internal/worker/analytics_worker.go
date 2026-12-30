@@ -49,7 +49,12 @@ func (w *AnalyticsWorker) Stop() {
 }
 
 func (w *AnalyticsWorker) run() {
-	defer w.wg.Done()
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[analytics-worker] recovered from panic: %v", r)
+		}
+		w.wg.Done()
+	}()
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 

@@ -111,7 +111,8 @@ fun DetailsScreen(
     onOpenDetails: (Long) -> Unit,
     onPlay: (contentId: Long, episodeId: Long?, title: String) -> Unit,
     onRequireSubscription: () -> Unit,
-    onLaunchTvodRazorpay: (CreatedOrder, CatalogItem, onUnlocked: () -> Unit) -> Unit = { _, _, _ -> }
+    onLaunchTvodRazorpay: (CreatedOrder, CatalogItem, onUnlocked: () -> Unit) -> Unit = { _, _, _ -> },
+    onOpenCategory: (title: String, typeId: Int, language: String) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val session by repository.sessionManager.session.collectAsState()
@@ -286,7 +287,7 @@ fun DetailsScreen(
                         border = BorderStroke(1.dp, MaxxColors.Primary.copy(alpha = 0.5f))
                     ) {
                         Text(
-                            text = "RENT OR PURCHASE (TVOD)",
+                            text = "RENT OR BUY",
                             color = MaxxColors.PrimaryLight,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Black,
@@ -413,7 +414,7 @@ fun DetailsScreen(
                         )
                     } else {
                         Text(
-                            text = "$activeLabel ₹$activeAmt & Watch",
+                            text = "$activeLabel for ₹$activeAmt",
                             color = MaxxColors.OnPrimaryDark,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -594,10 +595,9 @@ fun DetailsScreen(
                                     Text(
                                         text = when {
                                             content.isRent && !rentUnlocked -> when {
-                                                content.rentPrice > 0 && content.purchasePrice > 0 -> "Rent ₹${content.rentPrice.toInt()} / Buy"
                                                 content.rentPrice > 0 -> "Rent ₹${content.rentPrice.toInt()}"
                                                 content.purchasePrice > 0 -> "Buy ₹${content.purchasePrice.toInt()}"
-                                                else -> "Rent / Buy"
+                                                else -> "Unlock to Watch"
                                             }
                                             hasResume -> "Resume"
                                             else -> "Watch Now"
@@ -873,7 +873,14 @@ fun DetailsScreen(
                                         text = "See All",
                                         color = MaxxColors.TextSecondary,
                                         fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.clickable {
+                                            val portalLang = if (repository.isKannadaItem(content)) "kannada" else "all-indian"
+                                            val typeId = content.typeId.takeIf { it > 0 }
+                                                ?: related.firstOrNull()?.typeId
+                                                ?: 0
+                                            onOpenCategory("More Like ${content.title}", typeId, portalLang)
+                                        }
                                     )
                                 }
                                 Spacer(Modifier.height(12.dp))

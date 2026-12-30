@@ -8,10 +8,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,10 +44,17 @@ import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +75,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -296,12 +310,17 @@ fun NotificationsScreen(
             ) {
                 items(visibleList, key = { it.id }) { n ->
                     val titleLower = n.title.lowercase()
-                    val (icon, tint) = when {
-                        titleLower.contains("vip") || titleLower.contains("plan") || titleLower.contains("sub") ->
-                            Icons.Rounded.WorkspacePremium to MaxxColors.Primary
-                        titleLower.contains("movie") || titleLower.contains("release") || titleLower.contains("watch") ->
-                            Icons.Rounded.Movie to Color(0xFFC084FC)
-                        else -> Icons.Rounded.Notifications to MaxxColors.Primary
+                    val icon: ImageVector
+                    val tint: Color
+                    if (titleLower.contains("vip") || titleLower.contains("plan") || titleLower.contains("sub")) {
+                        icon = Icons.Rounded.Person
+                        tint = MaxxColors.Primary
+                    } else if (titleLower.contains("movie") || titleLower.contains("release") || titleLower.contains("watch")) {
+                        icon = Icons.Rounded.Movie
+                        tint = Color(0xFFC084FC)
+                    } else {
+                        icon = Icons.Rounded.Notifications
+                        tint = MaxxColors.Primary
                     }
 
                     Surface(
@@ -699,7 +718,7 @@ fun RentalsScreen(
 }
 
 /**
- * Frosted-Glass CategoryContentScreen ("See All" 3-column grid).
+ * Frosted-Glass CategoryContentScreen ("See All" 3-column grid) with top header + bottom navbar.
  */
 @Composable
 fun CategoryContentScreen(
@@ -708,8 +727,20 @@ fun CategoryContentScreen(
     language: String,
     repository: MaxxRepository,
     onBack: () -> Unit,
-    onOpenDetails: (Long) -> Unit
+    onOpenDetails: (Long) -> Unit,
+    onOpenHome: () -> Unit = {},
+    onOpenSearch: () -> Unit = {},
+    onOpenNew: () -> Unit = {},
+    onOpenProfile: () -> Unit = {}
 ) {
+    val tabs = listOf(
+        Triple("Home", Icons.Rounded.Home, 0),
+        Triple("Search", Icons.Rounded.Search, 1),
+        Triple("New", Icons.Rounded.LocalFireDepartment, 2),
+        Triple("Profile", Icons.Rounded.Person, 3)
+    )
+    var selectedTab by remember { mutableIntStateOf(0) }
+
     var items by remember { mutableStateOf<List<CatalogItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
 
@@ -734,7 +765,7 @@ fun CategoryContentScreen(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(18.dp),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -745,6 +776,99 @@ fun CategoryContentScreen(
                         modifier = Modifier.fillMaxWidth(),
                         showTitleBelow = true
                     )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Bottom Navbar (matches main tab shell style)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                color = MaxxColors.SurfaceDark.copy(alpha = 0.92f),
+                shape = RoundedCornerShape(30.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(70.dp)
+            ) {
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    val padding: Dp = 16.dp
+                    val availableWidth: Dp = maxWidth - padding * 2
+                    val tabWidthDp: Dp = availableWidth * (1f / tabs.size)
+
+                    val pillX by animateDpAsState(
+                        targetValue = tabWidthDp * selectedTab.toFloat(),
+                        animationSpec = spring(
+                            dampingRatio = 0.8f,
+                            stiffness = 400f
+                        ),
+                        label = "catNavPillSlide"
+                    )
+                    val pillWidthDp = tabWidthDp - 8.dp
+
+                    Box(
+                        modifier = Modifier
+                            .offset(x = pillX)
+                            .width(pillWidthDp)
+                            .height(54.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(MaxxColors.Primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        tabs.forEachIndexed { index, (label, icon, _) ->
+                            if (index == selectedTab) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = MaxxColors.CinemaBlack,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        tabs.forEachIndexed { index, (label, icon, _) ->
+                            val active = selectedTab == index
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clickable {
+                                        selectedTab = index
+                                        when (index) {
+                                            0 -> onOpenHome()
+                                            1 -> onOpenSearch()
+                                            2 -> onOpenNew()
+                                            3 -> onOpenProfile()
+                                        }
+                                    },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                if (!active) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = label,
+                                        tint = Color.White.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

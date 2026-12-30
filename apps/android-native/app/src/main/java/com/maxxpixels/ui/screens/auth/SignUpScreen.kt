@@ -58,6 +58,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.maxxpixels.R
+import com.maxxpixels.data.model.DeviceItem
 import com.maxxpixels.data.repository.ApiResult
 import com.maxxpixels.data.repository.MaxxRepository
 import com.maxxpixels.ui.theme.MaxxColors
@@ -92,6 +93,43 @@ fun SignUpScreen(
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
     var resendCooldown by remember { mutableIntStateOf(0) }
+
+    // Device-limit replacement (same flow as sign-in)
+    var deviceReplacementToken by remember { mutableStateOf("") }
+    var replacementDevices by remember { mutableStateOf<List<DeviceItem>>(emptyList()) }
+    var replacingDeviceId by remember { mutableStateOf<String?>(null) }
+    var replacementError by remember { mutableStateOf("") }
+
+    fun resetDeviceReplacement() {
+        deviceReplacementToken = ""
+        replacementDevices = emptyList()
+        replacingDeviceId = null
+        replacementError = ""
+        otpCode = ""
+        errorMsg = ""
+        step = "details"
+    }
+
+    fun replaceDevice(device: DeviceItem) {
+        val token = deviceReplacementToken
+        if (token.isBlank() || replacingDeviceId != null) return
+        replacingDeviceId = device.deviceId
+        replacementError = ""
+        scope.launch {
+            when (val res = repository.replaceLoginDevice(token, device.deviceId)) {
+                is ApiResult.Success -> onAuthenticated(res.data.hasActiveSubscription)
+                is ApiResult.Error -> {
+                    replacingDeviceId = null
+                    if (res.code == "DEVICE_REPLACEMENT_EXPIRED") {
+                        resetDeviceReplacement()
+                        errorMsg = "Request a new code to continue signing in."
+                    } else {
+                        replacementError = res.message.ifBlank { "Could not log out that device. Try again." }
+                    }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(resendCooldown) {
         if (resendCooldown > 0) {
@@ -128,6 +166,9 @@ fun SignUpScreen(
                 agentCode = referralCode.trim().takeIf { it.isNotBlank() }
             )) {
                 is ApiResult.Success -> {
+                    deviceReplacementToken = ""
+                    replacementDevices = emptyList()
+                    replacementError = ""
                     step = "otp"
                     resendCooldown = 30
                 }
@@ -157,7 +198,20 @@ fun SignUpScreen(
                 agentCode = referralCode.trim().takeIf { it.isNotBlank() }
             )) {
                 is ApiResult.Success -> onAuthenticated(res.data.hasActiveSubscription)
-                is ApiResult.Error -> errorMsg = res.message
+                is ApiResult.Error -> {
+                    if (res.code == "DEVICE_LIMIT_REACHED" &&
+                        res.deviceReplacementToken.isNotBlank() &&
+                        res.devices.isNotEmpty()
+                    ) {
+                        deviceReplacementToken = res.deviceReplacementToken
+                        replacementDevices = res.devices
+                        replacementError = ""
+                        otpCode = ""
+                        step = "devices"
+                    } else {
+                        errorMsg = res.message
+                    }
+                }
             }
             loading = false
         }
@@ -233,26 +287,36 @@ fun SignUpScreen(
                     label = "signupStep"
                 ) { currentStep ->
                     Column(modifier = Modifier.padding(horizontal = 22.dp, vertical = 24.dp)) {
-                        Text(
-                            text = if (currentStep == "otp") "Verify Mobile" else "Sign Up",
-                            color = Color.White,
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                        Spacer(Modifier.height(5.dp))
-                        Text(
-                            text = if (currentStep == "otp")
-                                "Enter the 6-digit SMS code sent to +91 ${phone.filter(Char::isDigit)}"
-                            else
-                                "Create your ${brand.shortName} account to start streaming.",
-                            color = MaxxColors.TextSecondary,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp
-                        )
+                        if (currentStep != "devices") {
+                            Text(
+                                text = if (currentStep == "otp") "Verify Mobile" else "Sign Up",
+                                color = Color.White,
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                text = if (currentStep == "otp")
+                                    "Enter the 6-digit SMS code sent to +91 ${phone.filter(Char::isDigit)}"
+                                else
+                                    "Create your ${brand.shortName} account to start streaming.",
+                                color = MaxxColors.TextSecondary,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp
+                            )
 
-                        Spacer(Modifier.height(18.dp))
+                            Spacer(Modifier.height(18.dp))
+                        }
 
-                        if (currentStep == "otp") {
+                        if (currentStep == "devices") {
+                            DeviceReplacementContent(
+                                devices = replacementDevices,
+                                replacingDeviceId = replacingDeviceId,
+                                replacementError = replacementError,
+                                onReplace = { replaceDevice(it) },
+                                onCancel = { resetDeviceReplacement() }
+                            )
+                        } else if (currentStep == "otp") {
                             PremiumOtpBoxes(
                                 otp = otpCode,
                                 onOtpChange = { clean ->

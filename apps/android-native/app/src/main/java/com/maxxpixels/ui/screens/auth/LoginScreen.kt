@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.maxxpixels.R
 import com.maxxpixels.data.model.CatalogItem
+import com.maxxpixels.data.model.DeviceItem
 import com.maxxpixels.data.repository.ApiResult
 import com.maxxpixels.data.repository.MaxxRepository
 import com.maxxpixels.ui.theme.MaxxColors
@@ -88,6 +89,43 @@ fun LoginScreen(
     var notRegistered by remember { mutableStateOf(false) }
     var resendCooldown by remember { mutableIntStateOf(0) }
 
+    // Device-limit replacement (shown when OTP verify hits the plan device limit)
+    var deviceReplacementToken by remember { mutableStateOf("") }
+    var replacementDevices by remember { mutableStateOf<List<DeviceItem>>(emptyList()) }
+    var replacingDeviceId by remember { mutableStateOf<String?>(null) }
+    var replacementError by remember { mutableStateOf("") }
+
+    fun resetDeviceReplacement() {
+        deviceReplacementToken = ""
+        replacementDevices = emptyList()
+        replacingDeviceId = null
+        replacementError = ""
+        otpCode = ""
+        errorMsg = ""
+        step = "phone"
+    }
+
+    fun replaceDevice(device: DeviceItem) {
+        val token = deviceReplacementToken
+        if (token.isBlank() || replacingDeviceId != null) return
+        replacingDeviceId = device.deviceId
+        replacementError = ""
+        scope.launch {
+            when (val res = repository.replaceLoginDevice(token, device.deviceId)) {
+                is ApiResult.Success -> onAuthenticated(res.data.hasActiveSubscription)
+                is ApiResult.Error -> {
+                    replacingDeviceId = null
+                    if (res.code == "DEVICE_REPLACEMENT_EXPIRED") {
+                        resetDeviceReplacement()
+                        errorMsg = "Request a new code to continue signing in."
+                    } else {
+                        replacementError = res.message.ifBlank { "Could not log out that device. Try again." }
+                    }
+                }
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         posterWall = repository.getTrending().take(9)
     }
@@ -115,6 +153,9 @@ fun LoginScreen(
                 isResend = isResend
             )) {
                 is ApiResult.Success -> {
+                    deviceReplacementToken = ""
+                    replacementDevices = emptyList()
+                    replacementError = ""
                     step = "otp"
                     resendCooldown = 30
                 }
@@ -151,7 +192,16 @@ fun LoginScreen(
             )) {
                 is ApiResult.Success -> onAuthenticated(res.data.hasActiveSubscription)
                 is ApiResult.Error -> {
-                    if (res.message.contains("not registered", ignoreCase = true)) {
+                    if (res.code == "DEVICE_LIMIT_REACHED" &&
+                        res.deviceReplacementToken.isNotBlank() &&
+                        res.devices.isNotEmpty()
+                    ) {
+                        deviceReplacementToken = res.deviceReplacementToken
+                        replacementDevices = res.devices
+                        replacementError = ""
+                        otpCode = ""
+                        step = "devices"
+                    } else if (res.message.contains("not registered", ignoreCase = true)) {
                         onNavigateSignUp(digits)
                     } else {
                         errorMsg = res.message
@@ -407,6 +457,16 @@ fun LoginScreen(
                                         )
                                     }
                                 }
+                            }
+
+                            "devices" -> {
+                                DeviceReplacementContent(
+                                    devices = replacementDevices,
+                                    replacingDeviceId = replacingDeviceId,
+                                    replacementError = replacementError,
+                                    onReplace = { replaceDevice(it) },
+                                    onCancel = { resetDeviceReplacement() }
+                                )
                             }
 
                             else -> {

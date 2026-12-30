@@ -172,14 +172,22 @@ func (s *UserService) Register(ctx context.Context, email, password, fullName, p
 		return nil, fmt.Errorf("commit transaction: %w", err)
 	}
 
-	// Async welcome-email dispatch via goroutine (non-blocking)
-	go s.dispatchWelcomeEmail(u.ID, email)
+	// Async welcome-email dispatch via goroutine (non-blocking).
+	// Recover + bounded context so a panic or slow email/SMS call cannot crash
+	// the process during long runs.
+	go func() {
+		defer func() { _ = recover() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		s.dispatchWelcomeEmail(ctx, u.ID, email)
+	}()
 
 	return &RegisterResult{UserID: u.ID, Email: email}, nil
 }
 
 // dispatchWelcomeEmail is an async background task (goroutine).
-func (s *UserService) dispatchWelcomeEmail(userID int64, email string) {
+func (s *UserService) dispatchWelcomeEmail(ctx context.Context, userID int64, email string) {
+	_ = ctx
 	_ = userID
 	_ = email
 	// In production: call email/SMS service, push to queue.
@@ -226,14 +234,18 @@ func validLoginCredentials(u *models.User, password string) bool {
 }
 
 func (s *UserService) recordLastLogin(userID int64) {
-	// Update last login asynchronously (does not block auth response)
+	// Update last login asynchronously (does not block auth response).
+	// Recover + bounded context so a panic or slow DB call cannot crash the
+	// process or leak a goroutine during long runs.
 	go func() {
-		if err := s.userRepo.UpdateLastLogin(context.Background(), userID); err != nil {
+		defer func() { _ = recover() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := s.userRepo.UpdateLastLogin(ctx, userID); err != nil {
 			// Log and continue; last-login is non-critical
 			_ = err
 		}
 	}()
-
 }
 
 // AccountAllowsLogin applies the same disabled-account rules to every credential flow.

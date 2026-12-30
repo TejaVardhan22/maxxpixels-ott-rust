@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/maxxpixels/go-monolith/pkg/models"
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
@@ -50,8 +51,15 @@ func (s *BannerService) CreateBanner(ctx context.Context, b *models.Banner) (int
 		return 0, fmt.Errorf("commit transaction: %w", err)
 	}
 
-	// Async cache invalidation via goroutine (non-blocking)
-	go s.invalidateBannerCache(platformFromBanner(b))
+	// Async cache invalidation via goroutine (non-blocking).
+	// Recover + bounded context so a panic or slow Redis call cannot crash
+	// the process during long runs.
+	go func() {
+		defer func() { _ = recover() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		s.invalidateBannerCache(ctx, platformFromBanner(b))
+	}()
 
 	return id, nil
 }
@@ -79,7 +87,12 @@ func (s *BannerService) UpdateBanner(ctx context.Context, b *models.Banner) erro
 		return fmt.Errorf("commit transaction: %w", err)
 	}
 
-	go s.invalidateBannerCache(platformFromBanner(b))
+	go func() {
+		defer func() { _ = recover() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		s.invalidateBannerCache(ctx, platformFromBanner(b))
+	}()
 	return nil
 }
 
@@ -111,7 +124,8 @@ func (s *BannerService) GetBanner(ctx context.Context, id int64) (*models.Banner
 }
 
 // invalidateBannerCache is an async goroutine task.
-func (s *BannerService) invalidateBannerCache(platform string) {
+func (s *BannerService) invalidateBannerCache(ctx context.Context, platform string) {
+	_ = ctx
 	_ = platform
 	// In production: purge Redis/CDN cache for banner listings.
 }

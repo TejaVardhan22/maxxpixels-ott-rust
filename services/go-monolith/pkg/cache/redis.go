@@ -30,6 +30,10 @@ func New(redisURL, otpPepper string) *Store {
 	}
 	opts.PoolSize = 64
 	opts.MinIdleConns = 8
+	opts.MaxActiveConns = 100
+	opts.ConnMaxIdleTime = 5 * time.Minute
+	opts.ConnMaxLifetime = 30 * time.Minute
+	opts.PoolTimeout = 5 * time.Second
 	opts.DialTimeout = 3 * time.Second
 	opts.ReadTimeout = 2 * time.Second
 	opts.WriteTimeout = 2 * time.Second

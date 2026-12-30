@@ -67,6 +67,9 @@ fun SplashScreen(
             if (session == null || !session.isLoggedIn) {
                 onNavigateLogin()
             } else {
+                // Refresh this device's registration so it appears in
+                // Profile > Devices for restored sessions too.
+                repository.registerCurrentDevice()
                 val active = repository.syncSubscription()
                 if (active) onNavigateHome() else onNavigateSubscription()
             }

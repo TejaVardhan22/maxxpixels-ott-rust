@@ -66,6 +66,18 @@ interface MaxxApiService {
     @POST("auth/device-token")
     suspend fun registerDeviceToken(@Body body: JsonObject): JsonElement
 
+    @POST("devices/register")
+    suspend fun registerDevice(@Body body: JsonObject): JsonElement
+
+    @GET("devices")
+    suspend fun getDevices(): JsonElement
+
+    @POST("devices/logout-others")
+    suspend fun logoutOtherDevices(@Body body: JsonObject): JsonElement
+
+    @DELETE("devices/{deviceId}")
+    suspend fun deleteDevice(@Path("deviceId") deviceId: String): JsonElement
+
     // ── Catalog & Discovery ─────────────────────────────────────────────────
     @GET("content-types")
     suspend fun getContentTypes(): JsonElement

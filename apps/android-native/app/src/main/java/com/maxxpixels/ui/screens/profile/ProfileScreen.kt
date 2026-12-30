@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Storage
@@ -87,6 +88,7 @@ fun ProfileScreen(
     onOpenDownloads: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenDevices: () -> Unit = {},
     onOpenHelp: () -> Unit,
     onOpenLegal: () -> Unit,
     onSignedOut: () -> Unit
@@ -367,6 +369,14 @@ fun ProfileScreen(
                         title = "App Settings",
                         subtitle = "Video quality, Wi-Fi only streaming",
                         onClick = onOpenSettings
+                    )
+                    MenuDivider()
+                    ProfileMenuItem(
+                        icon = Icons.Filled.PhoneAndroid,
+                        iconTint = Color(0xFF60A5FA),
+                        title = "Devices",
+                        subtitle = "Manage signed-in devices",
+                        onClick = onOpenDevices
                     )
                 }
             }

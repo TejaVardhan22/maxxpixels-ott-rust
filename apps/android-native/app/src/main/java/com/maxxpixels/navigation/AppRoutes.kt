@@ -67,6 +67,9 @@ object StorageRoute
 object SettingsRoute
 
 @Serializable
+object DevicesRoute
+
+@Serializable
 object NotificationsRoute
 
 @Serializable

@@ -185,21 +185,12 @@ fun HomeScreen(
                                 .background(MaxxColors.SurfaceElevated),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (!session?.avatarUrl.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = session?.avatarUrl,
-                                    contentDescription = firstName,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Image(
-                                    painter = painterResource(R.drawable.app_logo),
-                                    contentDescription = "MaxxPixels",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
+                            Image(
+                                painter = painterResource(R.drawable.app_logo),
+                                contentDescription = "MaxxPixels",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
                         Spacer(Modifier.width(12.dp))
                         Column {
@@ -436,7 +427,13 @@ fun HomeScreen(
                         HomeSectionRowHeader(
                             title = section.title,
                             actionLabel = if (section.isResume) null else "See All",
-                            onAction = { onOpenCategory(section.title, selectedTypeId, selectedLanguage) }
+                            onAction = {
+                                onOpenCategory(
+                                    section.title,
+                                    section.typeId.takeIf { it > 0 } ?: selectedTypeId,
+                                    selectedLanguage
+                                )
+                            }
                         )
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 18.dp),
@@ -737,39 +734,39 @@ fun PortraitPosterCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-            if (item.isNewlyAdded) {
+            // Single neat top-left badge (avoids double-bubble clutter on TVOD+NEW cards)
+            val badgeLabel = when {
+                item.isRent -> "RENT"
+                item.isNewlyAdded -> "NEW"
+                item.isPremium -> "VIP"
+                else -> null
+            }
+            if (badgeLabel != null) {
+                val badgeBg = when {
+                    item.isRent -> MaxxColors.Primary
+                    item.isNewlyAdded -> MaxxColors.Primary.copy(alpha = 0.92f)
+                    else -> Color.Black.copy(alpha = 0.65f)
+                }
+                val badgeTextColor = if (item.isPremium && !item.isRent && !item.isNewlyAdded) {
+                    MaxxColors.Primary
+                } else {
+                    MaxxColors.OnPrimaryDark
+                }
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(7.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(MaxxColors.BrandGradient)
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(badgeBg)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
-                    Text("NEW", color = MaxxColors.OnPrimaryDark, fontSize = 8.5.sp, fontWeight = FontWeight.Black)
-                }
-            }
-            if (item.isRent) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(7.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(MaxxColors.Primary)
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                ) {
-                    Text("RENT", color = MaxxColors.OnPrimaryDark, fontSize = 8.5.sp, fontWeight = FontWeight.Black)
-                }
-            } else if (item.isPremium) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(7.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                ) {
-                    Text("VIP", color = MaxxColors.Primary, fontSize = 8.5.sp, fontWeight = FontWeight.Black)
+                    Text(
+                        text = badgeLabel,
+                        color = badgeTextColor,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.3.sp
+                    )
                 }
             }
         }

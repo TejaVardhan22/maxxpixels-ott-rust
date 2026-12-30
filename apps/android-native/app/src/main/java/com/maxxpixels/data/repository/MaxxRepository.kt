@@ -1,5 +1,7 @@
 package com.maxxpixels.data.repository
 
+import android.os.Build
+import com.maxxpixels.BuildConfig
 import com.maxxpixels.data.local.SessionManager
 import com.maxxpixels.data.model.BrandIdentity
 import com.maxxpixels.data.model.CatalogItem
@@ -34,7 +36,13 @@ import java.util.concurrent.ConcurrentHashMap
 
 sealed class ApiResult<out T> {
     data class Success<T>(val data: T, val fromCache: Boolean = false) : ApiResult<T>()
-    data class Error(val message: String, val isDisconnected: Boolean = false) : ApiResult<Nothing>()
+    data class Error(
+        val message: String,
+        val isDisconnected: Boolean = false,
+        val code: String = "",
+        val deviceReplacementToken: String = "",
+        val devices: List<com.maxxpixels.data.model.DeviceItem> = emptyList()
+    ) : ApiResult<Nothing>()
 }
 
 class MaxxRepository(
@@ -67,21 +75,32 @@ class MaxxRepository(
         }
         if (e is HttpException) {
             val raw = runCatching { e.response()?.errorBody()?.string() }.getOrNull().orEmpty()
-            val parsedMsg = runCatching {
-                val obj = com.maxxpixels.data.network.ApiClientFactory.json.parseToJsonElement(raw) as? JsonObject
-                JsonParsers.str(obj, "message", "error")
-            }.getOrNull().orEmpty()
+            val errObj = runCatching {
+                com.maxxpixels.data.network.ApiClientFactory.json.parseToJsonElement(raw) as? JsonObject
+            }.getOrNull()
+            val parsedMsg = JsonParsers.str(errObj, "message", "error")
+            val code = JsonParsers.str(errObj, "code")
+            val token = JsonParsers.str(errObj, "deviceReplacementToken")
+            val devices = parseErrorDevices(errObj)
             val msg = parsedMsg.ifBlank {
                 when (e.code()) {
                     401 -> "Session expired. Please sign in again."
-                    403 -> "Active subscription required."
+                    403 -> if (code == "DEVICE_LIMIT_REACHED") {
+                        "Device limit reached. Please log out a signed-in device to continue."
+                    } else "Active subscription required."
                     404 -> "Requested resource was not found."
                     409 -> "Account already exists."
                     in 500..599 -> "Server is temporarily unreachable. Please try again."
                     else -> "Request failed (${e.code()})."
                 }
             }
-            return ApiResult.Error(msg, isDisconnected = e.code() >= 500)
+            return ApiResult.Error(
+                message = msg,
+                isDisconnected = e.code() >= 500,
+                code = code,
+                deviceReplacementToken = token,
+                devices = devices
+            )
         }
         return ApiResult.Error(e.message ?: "Something went wrong.")
     }
@@ -168,8 +187,7 @@ class MaxxRepository(
                 put("code", otp.trim())
                 put("mode", if (isRegister) "register" else "login")
                 put("isRegister", isRegister)
-                put("deviceId", sessionManager.getOrCreateDeviceId())
-                put("platform", "ANDROID")
+                putDeviceMetadata(this)
                 if (fullName.isNotBlank()) {
                     put("fullName", fullName)
                     put("full_name", fullName)
@@ -186,6 +204,9 @@ class MaxxRepository(
             val user = JsonParsers.parseUser(obj)
             if (!user.isLoggedIn) return ApiResult.Error("Could not establish session. Please try again.")
             sessionManager.saveSession(user)
+            // Enrich this device's name/metadata so it shows correctly in
+            // Profile > Devices. Non-fatal if it fails.
+            registerCurrentDevice()
             ApiResult.Success(user)
         } catch (e: Throwable) {
             extractError(e)
@@ -256,6 +277,181 @@ class MaxxRepository(
         val fromCache: Boolean = false
     )
 
+    // ── Devices ────────────────────────────────────────────────────────────
+    private fun deviceMetadata(): Map<String, String> {
+        val brand = Build.BRAND?.trim().orEmpty()
+        val model = Build.MODEL?.trim().orEmpty()
+        val deviceName = when {
+            brand.isBlank() -> model
+            model.isBlank() -> brand
+            model.lowercase().startsWith(brand.lowercase()) -> model
+            else -> "$brand $model"
+        }.trim()
+        val fingerprint = Build.FINGERPRINT?.lowercase().orEmpty()
+        val isEmulator = fingerprint.startsWith("generic") ||
+            fingerprint.startsWith("unknown") ||
+            Build.MODEL?.contains("emulator", true) == true ||
+            Build.MODEL?.contains("google_sdk", true) == true ||
+            Build.MANUFACTURER?.contains("Genymotion", true) == true ||
+            Build.HARDWARE?.contains("goldfish", true) == true ||
+            Build.HARDWARE?.contains("ranchu", true) == true
+        return linkedMapOf(
+            "deviceId" to sessionManager.getOrCreateDeviceId(),
+            "device_id" to sessionManager.getOrCreateDeviceId(),
+            "deviceName" to deviceName.ifBlank { "Android Mobile" },
+            "device_name" to deviceName.ifBlank { "Android Mobile" },
+            "deviceBrand" to brand,
+            "device_brand" to brand,
+            "deviceModel" to model,
+            "device_model" to model,
+            "deviceType" to "ANDROID",
+            "device_type" to "ANDROID",
+            "platform" to "ANDROID",
+            "osName" to "Android",
+            "os_name" to "Android",
+            "osVersion" to Build.VERSION.RELEASE.orEmpty(),
+            "os_version" to Build.VERSION.RELEASE.orEmpty(),
+            "appVersion" to BuildConfig.VERSION_NAME,
+            "app_version" to BuildConfig.VERSION_NAME,
+            "appBuild" to BuildConfig.VERSION_CODE.toString(),
+            "app_build" to BuildConfig.VERSION_CODE.toString(),
+            "appSource" to "MOBILE_ANDROID",
+            "app_source" to "MOBILE_ANDROID",
+            "userAgent" to (System.getProperty("http.agent") ?: ""),
+            "user_agent" to (System.getProperty("http.agent") ?: ""),
+            "isEmulator" to isEmulator.toString(),
+            "is_emulator" to isEmulator.toString()
+        )
+    }
+
+    private fun putDeviceMetadata(builder: kotlinx.serialization.json.JsonObjectBuilder) {
+        deviceMetadata().forEach { (key, value) -> builder.put(key, value) }
+    }
+
+    /**
+     * Registers/refreshes this device after login so it appears in the
+     * signed-in devices list. Non-fatal: never blocks login on failure
+     * (e.g. device limit — the OTP verify itself already handled that).
+     */
+    suspend fun registerCurrentDevice() {
+        if (sessionManager.getAuthToken().isNullOrBlank()) return
+        runCatching {
+            api.registerDevice(buildJsonObject { putDeviceMetadata(this) })
+        }
+    }
+
+    private fun parseDevice(obj: JsonObject, currentId: String): com.maxxpixels.data.model.DeviceItem? {
+        val id = JsonParsers.str(obj, "deviceId", "device_id", "id", "deviceID")
+        if (id.isBlank()) return null
+        val hasActive = obj.containsKey("isActive") || obj.containsKey("is_active") ||
+            obj.containsKey("active")
+        val isActive = if (hasActive) JsonParsers.bool(obj, "isActive", "is_active", "active") else true
+        return com.maxxpixels.data.model.DeviceItem(
+            deviceId = id,
+            deviceName = JsonParsers.str(obj, "deviceName", "device_name", "name"),
+            deviceModel = JsonParsers.str(obj, "deviceModel", "device_model", "model"),
+            deviceBrand = JsonParsers.str(obj, "deviceBrand", "device_brand", "brand"),
+            deviceType = JsonParsers.str(obj, "deviceType", "device_type"),
+            platform = JsonParsers.str(obj, "platform", "os"),
+            osName = JsonParsers.str(obj, "osName", "os_name"),
+            osVersion = JsonParsers.str(obj, "osVersion", "os_version"),
+            appVersion = JsonParsers.str(obj, "appVersion", "app_version"),
+            lastActiveAt = JsonParsers.str(obj, "lastActiveAt", "last_active_at", "updatedAt", "updated_at", "createdAt", "created_at"),
+            isActive = isActive,
+            isCurrent = id == currentId
+        )
+    }
+
+    private fun parseErrorDevices(errObj: JsonObject?): List<com.maxxpixels.data.model.DeviceItem> {
+        val arr = (errObj?.get("devices") as? JsonArray)
+            ?: (errObj?.get("data") as? JsonObject)?.get("devices") as? JsonArray
+            ?: return emptyList()
+        val currentId = sessionManager.getOrCreateDeviceId()
+        return arr.mapNotNull { (it as? JsonObject)?.let { obj -> parseDevice(obj, currentId) } }
+    }
+
+    suspend fun getDevices(): ApiResult<List<com.maxxpixels.data.model.DeviceItem>> {
+        return try {
+            // Ensure this device is registered so it shows in the list even
+            // for sessions restored from before device registration existed.
+            registerCurrentDevice()
+            val res = api.getDevices()
+            checkEnvelopeError(res)?.let { return ApiResult.Error(it) }
+            val currentId = sessionManager.getOrCreateDeviceId()
+            val deviceObjs: List<JsonObject> =
+                ((res as? JsonObject)?.get("devices") as? JsonArray)
+                    ?.mapNotNull { it as? JsonObject }
+                    ?: JsonParsers.unwrapArray(res)
+            val items = deviceObjs.mapNotNull { parseDevice(it, currentId) }
+                .filter { it.isActive }
+            // Current device first; backend order (last active desc) otherwise.
+            val sorted = items.filter { it.isCurrent } + items.filterNot { it.isCurrent }
+            ApiResult.Success(sorted)
+        } catch (e: Throwable) {
+            extractError(e)
+        }
+    }
+
+    suspend fun logoutDevice(deviceId: String): ApiResult<Unit> {
+        return try {
+            val res = api.deleteDevice(deviceId)
+            checkEnvelopeError(res)?.let { return ApiResult.Error(it) }
+            ApiResult.Success(Unit)
+        } catch (e: Throwable) {
+            extractError(e)
+        }
+    }
+
+    suspend fun logoutOtherDevices(): ApiResult<Unit> {
+        return try {
+            val body = buildJsonObject {
+                put("currentDeviceId", sessionManager.getOrCreateDeviceId())
+                put("currentDeviceID", sessionManager.getOrCreateDeviceId())
+                put("deviceId", sessionManager.getOrCreateDeviceId())
+            }
+            val res = api.logoutOtherDevices(body)
+            checkEnvelopeError(res)?.let { return ApiResult.Error(it) }
+            ApiResult.Success(Unit)
+        } catch (e: Throwable) {
+            extractError(e)
+        }
+    }
+
+    /**
+     * Signs out [deviceId]. When it is this device, also clears the local
+     * session; callers should then navigate back to the login screen.
+     */
+    suspend fun signOutDevice(deviceId: String, isCurrent: Boolean): ApiResult<Unit> {
+        val res = logoutDevice(deviceId)
+        if (res is ApiResult.Success && isCurrent) {
+            logout()
+        }
+        return res
+    }
+
+    suspend fun replaceLoginDevice(
+        deviceReplacementToken: String,
+        replaceDeviceId: String
+    ): ApiResult<UserSession> {
+        return try {
+            val body = buildJsonObject {
+                put("deviceReplacementToken", deviceReplacementToken)
+                put("replaceDeviceId", replaceDeviceId)
+                putDeviceMetadata(this)
+            }
+            val res = api.verifyOtp(body)
+            checkEnvelopeError(res)?.let { return ApiResult.Error(it) }
+            val obj = JsonParsers.unwrapObject(res) ?: return ApiResult.Error("Invalid verification response.")
+            val user = JsonParsers.parseUser(obj)
+            if (!user.isLoggedIn) return ApiResult.Error("Could not establish session. Please try again.")
+            sessionManager.saveSession(user)
+            registerCurrentDevice()
+            ApiResult.Success(user)
+        } catch (e: Throwable) {
+            extractError(e)
+        }
+    }
+
     fun isKannadaItem(item: CatalogItem): Boolean {
         val l = item.language.trim().lowercase()
         return l == "kannada" || l == "kn" || l.startsWith("kannada")
@@ -321,8 +517,20 @@ class MaxxRepository(
                     return@mapNotNull null
                 }
                 val layout = JsonParsers.str(secObj, "layout", "screenLayout", "screen_layout").lowercase()
-                HomeSection(id, title, layout == "landscape" || layout == "horizontal",
-                    if (kind == "TOP_10") items.take(10) else items, resume)
+                val sectionTypeId = JsonParsers.int(secObj, "contentTypeId", "content_type_id", "typeId", "type_id")
+                    .takeIf { it > 0 }
+                    ?: items.firstOrNull()?.typeId?.takeIf { it > 0 }
+                    ?: 0
+                val sectionCategoryId = JsonParsers.int(secObj, "categoryId", "category_id")
+                HomeSection(
+                    id = id,
+                    title = title,
+                    isLandscape = layout == "landscape" || layout == "horizontal",
+                    items = if (kind == "TOP_10") items.take(10) else items,
+                    isResume = resume,
+                    typeId = sectionTypeId,
+                    categoryId = sectionCategoryId
+                )
             }
 
             val types = JsonParsers.unwrapArray(typesRes).mapNotNull { t ->

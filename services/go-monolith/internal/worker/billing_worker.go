@@ -46,7 +46,12 @@ func (w *BillingWorker) Stop() {
 }
 
 func (w *BillingWorker) run(ctx context.Context) {
-	defer w.wg.Done()
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[billing-worker] recovered from panic: %v", r)
+		}
+		w.wg.Done()
+	}()
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
 	var cursor int64

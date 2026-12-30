@@ -55,7 +55,12 @@ func (w *NotificationWorker) Stop() {
 }
 
 func (w *NotificationWorker) run() {
-	defer w.wg.Done()
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[notification-worker] recovered from panic: %v", r)
+		}
+		w.wg.Done()
+	}()
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	var lastReported time.Time

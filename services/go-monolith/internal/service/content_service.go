@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/maxxpixels/go-monolith/pkg/models"
 	"github.com/maxxpixels/go-monolith/internal/domain/repositories"
@@ -84,15 +85,22 @@ func (s *ContentService) CreateContent(ctx context.Context, c *models.Content, c
 	}
 
 	// 4. Fire-and-forget async analytics event via goroutine (multithreaded background work)
-	// This does not block the HTTP response.
-	go s.emitContentCreatedEvent(c.ID, c.Title, categoryIDs, genreIDs)
+	// This does not block the HTTP response. Recover + bounded context so a
+	// panic or slow downstream call cannot crash the process during long runs.
+	go func() {
+		defer func() { _ = recover() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		s.emitContentCreatedEvent(ctx, c.ID, c.Title, categoryIDs, genreIDs)
+	}()
 
 	return result, nil
 }
 
 // emitContentCreatedEvent is an async background task running in a goroutine.
 // It simulates pushing analytics/notification events without blocking the HTTP layer.
-func (s *ContentService) emitContentCreatedEvent(contentID int64, title string, categoryIDs, genreIDs []int64) {
+func (s *ContentService) emitContentCreatedEvent(ctx context.Context, contentID int64, title string, categoryIDs, genreIDs []int64) {
+	_ = ctx
 	_ = contentID
 	_ = title
 	_ = categoryIDs
@@ -132,12 +140,18 @@ func (s *ContentService) UpdateContent(ctx context.Context, c *models.Content, c
 		return fmt.Errorf("commit transaction: %w", err)
 	}
 
-	go s.emitContentUpdatedEvent(c.ID)
+	go func() {
+		defer func() { _ = recover() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		s.emitContentUpdatedEvent(ctx, c.ID)
+	}()
 	return nil
 }
 
 // emitContentUpdatedEvent is an async goroutine task for content update events.
-func (s *ContentService) emitContentUpdatedEvent(contentID int64) {
+func (s *ContentService) emitContentUpdatedEvent(ctx context.Context, contentID int64) {
+	_ = ctx
 	_ = contentID
 }
 

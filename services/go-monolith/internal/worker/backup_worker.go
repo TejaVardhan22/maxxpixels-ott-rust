@@ -36,6 +36,11 @@ func (w *BackupWorker) Start() {
 func (w *BackupWorker) Stop() { close(w.stop) }
 
 func (w *BackupWorker) loop() {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[backup-worker] recovered from panic: %v", r)
+		}
+	}()
 	for {
 		next := next1AM(time.Now())
 		timer := time.NewTimer(time.Until(next))

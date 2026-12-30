@@ -145,6 +145,22 @@ fun PortalSelectionScreen(
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically)
     ) {
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, bottom = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.app_logo),
+                    contentDescription = "MaxxPixels",
+                    modifier = Modifier.height(96.dp),
+                    contentScale = ContentScale.Fit
+                )
+            }
+        }
+
         // 1. MAXX MOVIES & ENTERTAINMENT (KANNADA OTT)
         item {
             PortalBannerCard(

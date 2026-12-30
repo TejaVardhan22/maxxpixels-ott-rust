@@ -126,7 +126,9 @@ data class HomeSection(
     val title: String,
     val isLandscape: Boolean = false,
     val items: List<CatalogItem> = emptyList(),
-    val isResume: Boolean = false
+    val isResume: Boolean = false,
+    val typeId: Int = 0,
+    val categoryId: Int = 0
 )
 
 @Serializable
@@ -630,4 +632,30 @@ object JsonParsers {
             features = features
         )
     }
+}
+
+data class DeviceItem(
+    val deviceId: String,
+    val deviceName: String = "",
+    val deviceModel: String = "",
+    val deviceBrand: String = "",
+    val deviceType: String = "",
+    val platform: String = "",
+    val osName: String = "",
+    val osVersion: String = "",
+    val appVersion: String = "",
+    val lastActiveAt: String = "",
+    val isActive: Boolean = true,
+    val isCurrent: Boolean = false
+) {
+    val displayName: String
+        get() = deviceName.ifBlank {
+            listOf(deviceBrand, deviceModel).filter { it.isNotBlank() }
+                .joinToString(" ").ifBlank { platform.ifBlank { "Unknown device" } }
+        }
+
+    val detailLine: String
+        get() = listOf(platform, osName, osVersion, appVersion)
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
 }

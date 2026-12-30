@@ -68,7 +68,12 @@ func (w *ViewCountWorker) Stop() {
 }
 
 func (w *ViewCountWorker) run() {
-	defer w.wg.Done()
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[view-count-worker] recovered from panic: %v", r)
+		}
+		w.wg.Done()
+	}()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 

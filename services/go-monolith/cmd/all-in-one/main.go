@@ -159,7 +159,12 @@ func main() {
 			})
 			return
 		}
-		go c.AdminOpsDomainService.RecordServerErrorLog(context.Background(), payload)
+		go func() {
+			defer func() { _ = recover() }()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			c.AdminOpsDomainService.RecordServerErrorLog(ctx, payload)
+		}()
 	})
 	handler = httpx.MonitoringMiddleware(cfg.JWTSecret)(handler)
 	handler = httpx.PortalSession(handler)
