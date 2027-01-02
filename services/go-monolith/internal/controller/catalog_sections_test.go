@@ -157,3 +157,40 @@ func TestPublicSectionsPortalFiltering(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicSectionsUnifiedOTT(t *testing.T) {
+	c := NewCatalogController(service.NewCatalogDomainService(&sectionWriteRepo{}, nil, nil))
+	w := httptest.NewRecorder()
+	c.PublicSections(w, httptest.NewRequest("GET", "/api/v1/cms/sections?compact=1", nil))
+	body := w.Body.String()
+	kn, indian, shared := strings.Index(body, "Kannada picks"), strings.Index(body, "Indian picks"), strings.Index(body, "Shared picks")
+	if w.Code != 200 || kn < 0 || indian <= kn || shared <= indian {
+		t.Fatalf("unified OTT must include both language scopes in CMS order: %d %s", w.Code, body)
+	}
+}
+
+func (r *sectionWriteRepo) ListPublicSectionItems(_ context.Context, sectionID int64, language string) ([]map[string]interface{}, error) {
+	r.id = sectionID
+	r.body = map[string]interface{}{"language": language}
+	return []map[string]interface{}{
+		{"id": 41, "title": "First selected title"},
+		{"id": 17, "title": "Second selected title"},
+	}, r.err
+}
+
+func TestPublicSectionsSeeAllRail(t *testing.T) {
+	repo := &sectionWriteRepo{}
+	c := NewCatalogController(service.NewCatalogDomainService(repo, nil, nil))
+	w := httptest.NewRecorder()
+	c.PublicSections(w, httptest.NewRequest("GET", "/api/v1/cms/sections?section_id=123&compact=1", nil))
+	body := w.Body.String()
+	first, second := strings.Index(body, "First selected title"), strings.Index(body, "Second selected title")
+	if w.Code != http.StatusOK || repo.id != 123 || repo.body["language"] != "" || first < 0 || second <= first {
+		t.Fatalf("See All must retrieve the exact CMS rail without a language filter and in configured order: %d %s", w.Code, body)
+	}
+	w = httptest.NewRecorder()
+	c.PublicSections(w, httptest.NewRequest("GET", "/api/v1/cms/sections?section_id=0&compact=1", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid rail ID returned status %d", w.Code)
+	}
+}

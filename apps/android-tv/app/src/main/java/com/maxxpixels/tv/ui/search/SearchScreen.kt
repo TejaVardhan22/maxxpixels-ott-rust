@@ -9,6 +9,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -16,9 +22,9 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.tv.foundation.lazy.grid.TvGridCells
-import androidx.tv.foundation.lazy.grid.TvLazyVerticalGrid
-import androidx.tv.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.tv.material3.*
 import coil.compose.AsyncImage
 import com.maxxpixels.tv.core.common.AppResult
@@ -54,10 +60,12 @@ class SearchViewModel @Inject constructor(private val repo: CatalogRepository) :
     }
 }
 
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun SearchScreen(onBack: () -> Unit, onOpenDetails: (Long) -> Unit, vm: SearchViewModel = hiltViewModel()) {
     val state by vm.state.collectAsState()
+    val initialFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { initialFocus.requestFocus() }
     Column(Modifier.fillMaxSize().background(MaxxBg).padding(48.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = onBack, colors = ButtonDefaults.colors(containerColor = Color(0xFF2A2A30), contentColor = Color.White, focusedContainerColor = Color.White, focusedContentColor = Color.Black)) { Text("Back") }
@@ -66,7 +74,7 @@ fun SearchScreen(onBack: () -> Unit, onOpenDetails: (Long) -> Unit, vm: SearchVi
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(
-                value = state.query, onValueChange = vm::onQuery, modifier = Modifier.weight(1f),
+                value = state.query, onValueChange = vm::onQuery, modifier = Modifier.weight(1f).focusRequester(initialFocus),
                 label = { androidx.compose.material3.Text("Search movies, series...") }, singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = MaxxRed, unfocusedBorderColor = Color.Gray, focusedLabelColor = MaxxRed, unfocusedLabelColor = Color.LightGray, cursorColor = MaxxRed)
             )
@@ -74,12 +82,14 @@ fun SearchScreen(onBack: () -> Unit, onOpenDetails: (Long) -> Unit, vm: SearchVi
         }
         Spacer(Modifier.height(16.dp))
         state.error?.let { Text(it, color = Color(0xFFFF6B6B)); Spacer(Modifier.height(8.dp)) }
-        if (state.loading) Text("Searching...", color = Color.White)
-        TvLazyVerticalGrid(columns = TvGridCells.Fixed(5), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.fillMaxSize()) {
+        if (state.loading) Text("Searching…", color = Color.White)
+        else if (state.error == null && state.results.isEmpty()) Text(
+            if (state.query.isBlank()) "Enter a title to find movies or series." else "No results to display.", color = Color.LightGray)
+        LazyVerticalGrid(columns = GridCells.Adaptive(138.dp), contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.fillMaxSize().focusRestorer().focusGroup()) {
             items(state.results, key = { it.id }) { item ->
-                Card(onClick = { onOpenDetails(item.id) }, modifier = Modifier.height(260.dp), scale = CardDefaults.scale(focusedScale = 1.05f), shape = CardDefaults.shape(RoundedCornerShape(10.dp))) {
+                Card(onClick = { onOpenDetails(item.id) }, modifier = Modifier.aspectRatio(2f / 3f), scale = CardDefaults.scale(focusedScale = 1.05f), shape = CardDefaults.shape(RoundedCornerShape(10.dp))) {
                     Box(Modifier.fillMaxSize()) {
-                        AsyncImage(model = item.thumbnail ?: item.landscape, contentDescription = item.name, modifier = Modifier.fillMaxSize())
+                        AsyncImage(model = item.thumbnail ?: item.landscape, contentDescription = item.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)), startY = 80f)))
                         Text(item.name, color = Color.White, fontSize = 13.sp, modifier = Modifier.align(Alignment.BottomStart).padding(10.dp), maxLines = 2)
                     }

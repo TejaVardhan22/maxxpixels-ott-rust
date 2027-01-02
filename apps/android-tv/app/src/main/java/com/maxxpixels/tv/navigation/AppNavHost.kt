@@ -1,6 +1,8 @@
 package com.maxxpixels.tv.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.flow.collect
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -19,6 +21,20 @@ import com.maxxpixels.tv.ui.watchlist.WatchlistScreen
 
 @Composable
 fun AppNavHost(navController: NavHostController, sessionStore: SessionStore) {
+    LaunchedEffect(sessionStore, navController) {
+        var wasSignedIn = false
+        sessionStore.sessionFlow.collect { session ->
+            val route = navController.currentDestination?.route
+            if (session == null && wasSignedIn && route != null &&
+                route != NavRoute.Login.route && route != NavRoute.Splash.route) {
+                navController.navigate(NavRoute.Login.route) {
+                    popUpTo(navController.graph.id) { inclusive = false }
+                    launchSingleTop = true
+                }
+            }
+            wasSignedIn = session != null
+        }
+    }
     NavHost(navController = navController, startDestination = NavRoute.Splash.route) {
         composable(NavRoute.Splash.route) {
             SplashScreen(
@@ -33,6 +49,7 @@ fun AppNavHost(navController: NavHostController, sessionStore: SessionStore) {
         composable(NavRoute.Home.route) {
             HomeScreen(
                 onOpenDetails = { id -> navController.navigate(NavRoute.Details.create(id.toString())) },
+                onResume = { id, episode -> navController.navigate(NavRoute.Player.create(id, episode)) },
                 onOpenSearch = { navController.navigate(NavRoute.Search.route) },
                 onOpenProfile = { navController.navigate(NavRoute.Profile.route) },
                 onOpenWatchlist = { navController.navigate(NavRoute.Watchlist.route) },
@@ -69,7 +86,7 @@ fun AppNavHost(navController: NavHostController, sessionStore: SessionStore) {
         }
         composable(NavRoute.Profile.route) {
             ProfileScreen(onBack = { navController.popBackStack() }, onLoggedOut = {
-                navController.navigate(NavRoute.Login.route) { popUpTo(0) { inclusive = true } }
+                navController.navigate(NavRoute.Login.route) { popUpTo(navController.graph.id) { inclusive = false }; launchSingleTop = true }
             }, onOpenSubscription = { navController.navigate(NavRoute.Subscription.route) }, onOpenWatchlist = { navController.navigate(NavRoute.Watchlist.route) })
         }
         composable(NavRoute.Subscription.route) {

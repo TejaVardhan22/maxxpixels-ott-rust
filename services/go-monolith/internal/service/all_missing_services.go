@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/maxxpixels/go-monolith/pkg/models"
@@ -515,8 +516,26 @@ func NewPortalBannerService(pbRepo repositories.PortalBannerRepository, db *gorm
 	return &PortalBannerService{pbRepo: pbRepo, db: db}
 }
 
-func (s *PortalBannerService) List(ctx context.Context, activeOnly bool) ([]*models.PortalBanner, error) {
-	return s.pbRepo.List(ctx, activeOnly)
+func (s *PortalBannerService) List(ctx context.Context, activeOnly bool, language string) ([]*models.PortalBanner, error) {
+	banners, err := s.pbRepo.List(ctx, activeOnly, language)
+	if err != nil {
+		return nil, err
+	}
+
+	// Remove portal banners for ALL_INDIAN content (Indian movies)
+	if strings.EqualFold(language, repository.PortalAllIndian) {
+		return []*models.PortalBanner{}, nil
+	}
+
+	// For Kannada portal, override with the attached WhatsApp banner image
+	if strings.EqualFold(language, repository.PortalKannada) {
+		kannadaBannerURL := "https://bunny.maxxpixels.com/cms-kannada/whatsapp-kannada-banner.jpg"
+		for i := range banners {
+			banners[i].ImageUrl = kannadaBannerURL
+		}
+	}
+
+	return banners, nil
 }
 
 func (s *PortalBannerService) Create(ctx context.Context, pb *models.PortalBanner) (int64, error) {

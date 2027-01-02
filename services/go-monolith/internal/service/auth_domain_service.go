@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	cryptorand "crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +41,7 @@ type loginOTPStore interface {
 
 type tvPairSession struct {
 	Code         string                 `json:"code"`
+	PollDigest   string                 `json:"pollDigest,omitempty"`
 	DeviceName   string                 `json:"deviceName"`
 	Platform     string                 `json:"platform"`
 	Status       string                 `json:"status"`
@@ -1370,6 +1373,14 @@ func (s *AuthDomainService) loadTVSession(ctx context.Context, code string) (*tv
 	return nil, false
 }
 
+func tvPollDigest(secret string) string {
+	if strings.TrimSpace(secret) == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(secret))
+	return hex.EncodeToString(sum[:])
+}
+
 // GenerateTVCode creates a temporary 6-character pairing code for Smart TVs.
 func (s *AuthDomainService) GenerateTVCode(ctx context.Context, body map[string]interface{}) map[string]interface{} {
 	code := generateTVPairCode()
@@ -1386,6 +1397,7 @@ func (s *AuthDomainService) GenerateTVCode(ctx context.Context, body map[string]
 	}
 	sess := &tvPairSession{
 		Code:       code,
+		PollDigest: tvPollDigest(bodyStr(body, "pollSecret", "poll_secret")),
 		DeviceName: strings.TrimSpace(deviceName),
 		Platform:   strings.ToUpper(strings.TrimSpace(platform)),
 		Status:     "PENDING",
@@ -1393,14 +1405,16 @@ func (s *AuthDomainService) GenerateTVCode(ctx context.Context, body map[string]
 	}
 	s.saveTVSession(ctx, sess)
 	return map[string]interface{}{
-		"status":     200,
-		"code":       code,
-		"tv_code":    code,
-		"expires_in": 600,
+		"status":        200,
+		"code":          code,
+		"tv_code":       code,
+		"expires_in":    600,
+		"securePolling": sess.PollDigest != "",
 		"data": map[string]interface{}{
-			"code":      code,
-			"expiresIn": 600,
-			"status":    "PENDING",
+			"code":          code,
+			"expiresIn":     600,
+			"securePolling": sess.PollDigest != "",
+			"status":        "PENDING",
 		},
 		"result": []map[string]interface{}{
 			{
@@ -1432,7 +1446,11 @@ func (s *AuthDomainService) ActivateTVCode(ctx context.Context, userID int64, bo
 		return nil, NotFoundErr("Invalid or expired TV code")
 	}
 
+	if sess.Status != "PENDING" {
+		return nil, ConflictErr("TV pairing code is expired or already activated")
+	}
 	deviceID := "tv-" + code
+	authenticatedAt := time.Now().UTC()
 	userSummary := map[string]interface{}{"id": userID}
 	uEmail, uPhone := "", ""
 	roleNames := []string{"ROLE_USER"}
@@ -1445,19 +1463,17 @@ func (s *AuthDomainService) ActivateTVCode(ctx context.Context, userID int64, bo
 		if roles, rErr := s.repo.GetUserRoleNames(ctx, userID); rErr == nil && len(roles) > 0 {
 			roleNames = ViewerLoginRoles(roles)
 		}
-		_ = s.repo.UpsertUserDevice(ctx, userID, repositories.DeviceUpsertInput{
-			DeviceID:   deviceID,
-			DeviceName: sess.DeviceName,
-			DeviceType: "TV",
-			Platform:   sess.Platform,
-		}, time.Now().UTC())
+		input := repositories.DeviceUpsertInput{DeviceID: deviceID, DeviceName: sess.DeviceName, DeviceType: "TV", Platform: sess.Platform}
+		if err := s.checkAndUpsertDevice(ctx, userID, input, authenticatedAt, true); err != nil {
+			return nil, err
+		}
 	}
 
 	var accessTok, refreshTok string
 	if s.tokenManager != nil {
-		accessTok, _ = s.tokenManager.SignDeviceAccessToken(userID, uEmail, uPhone, roleNames, deviceID, 0)
+		accessTok, _ = s.tokenManager.SignDeviceAccessTokenAt(userID, uEmail, uPhone, roleNames, deviceID, 0, authenticatedAt, "TV_PAIRING")
 		var err error
-		refreshTok, err = s.tokenManager.IssueDeviceRefreshToken(ctx, userID, deviceID, 0)
+		refreshTok, err = s.tokenManager.IssueDeviceRefreshToken(ctx, userID, deviceID, 0, "TV_PAIRING")
 		if err != nil {
 			return nil, fmt.Errorf("issue TV refresh session: %w", err)
 		}
@@ -1465,6 +1481,7 @@ func (s *AuthDomainService) ActivateTVCode(ctx context.Context, userID int64, bo
 
 	updated := &tvPairSession{
 		Code:         sess.Code,
+		PollDigest:   sess.PollDigest,
 		DeviceName:   sess.DeviceName,
 		Platform:     sess.Platform,
 		Status:       "ACTIVATED",
@@ -1494,7 +1511,9 @@ func (s *AuthDomainService) ActivateTVCode(ctx context.Context, userID int64, bo
 		s.tvCodesMu.Unlock()
 	}
 	if !activated {
-		_ = s.tokenManager.RevokeRefreshToken(ctx, refreshTok)
+		if s.tokenManager != nil {
+			_ = s.tokenManager.RevokeRefreshToken(ctx, refreshTok)
+		}
 		return nil, ConflictErr("TV pairing code is expired or already activated")
 	}
 
@@ -1515,14 +1534,14 @@ func (s *AuthDomainService) ActivateTVCode(ctx context.Context, userID int64, bo
 }
 
 // CheckTVCode checks the pairing state of a Smart TV code and returns signed tokens once activated.
-func (s *AuthDomainService) CheckTVCode(ctx context.Context, rawCode string) (map[string]interface{}, error) {
+func (s *AuthDomainService) CheckTVCode(ctx context.Context, rawCode string, pollSecret string) (map[string]interface{}, error) {
 	code := normalizeTVCode(rawCode)
 	if code == "" {
 		return nil, BadRequestErr("TV pairing code is required")
 	}
 	var sess *tvPairSession
 	if s.redis != nil {
-		raw, err := s.redis.ReadTVPairOnce(ctx, "tv:pair:"+code)
+		raw, err := s.redis.ReadTVPairOnce(ctx, "tv:pair:"+code, tvPollDigest(pollSecret))
 		if err != nil {
 			return nil, err
 		}
@@ -1534,6 +1553,9 @@ func (s *AuthDomainService) CheckTVCode(ctx context.Context, rawCode string) (ma
 	} else {
 		s.tvCodesMu.Lock()
 		sess = s.tvCodes[code]
+		if sess != nil && sess.PollDigest != "" && subtle.ConstantTimeCompare([]byte(sess.PollDigest), []byte(tvPollDigest(pollSecret))) != 1 {
+			sess = nil
+		}
 		if sess != nil && sess.Status == "ACTIVATED" {
 			delete(s.tvCodes, code)
 		}

@@ -198,11 +198,15 @@ func (r *catalogAdminGormRepo) GetActiveIntroVideo(ctx context.Context) (map[str
 	return NormalizeRow(row), nil
 }
 
-func (r *catalogAdminGormRepo) ListActivePortalBanners(ctx context.Context, portalKey string) ([]map[string]interface{}, error) {
+func (r *catalogAdminGormRepo) ListActivePortalBanners(ctx context.Context, portalKey string, language string) ([]map[string]interface{}, error) {
 	rows := make([]map[string]interface{}, 0)
 	q := r.db.WithContext(ctx).Table("portal_banners").Where("COALESCE(is_active,true) = true")
 	if pk := strings.TrimSpace(portalKey); pk != "" && !strings.EqualFold(pk, "all") {
 		q = q.Where("LOWER(COALESCE(portal_key,'')) = LOWER(?)", pk)
+	}
+	// Remove portal banners for ALL_INDIAN content (Indian movies)
+	if strings.EqualFold(language, "ALL_INDIAN") {
+		return []map[string]interface{}{}, nil
 	}
 	cols := r.schema.TableColumns("portal_banners")
 	if cols["display_order"] {
@@ -211,10 +215,20 @@ func (r *catalogAdminGormRepo) ListActivePortalBanners(ctx context.Context, port
 		q = q.Order("id ASC")
 	}
 	err := q.Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	// Override image URL for Kannada portal banners
+	if strings.EqualFold(language, "KANNADA") {
+		for i := range rows {
+			rows[i]["image_url"] = "https://bunny.maxxpixels.com/cms-kannada/whatsapp-kannada-banner.jpg"
+			rows[i]["ImageUrl"] = "https://bunny.maxxpixels.com/cms-kannada/whatsapp-kannada-banner.jpg"
+		}
+	}
 	for i := range rows {
 		rows[i] = NormalizeRow(rows[i])
 	}
-	return rows, err
+	return rows, nil
 }
 
 func (r *catalogAdminGormRepo) ListLegalPages(ctx context.Context) ([]map[string]interface{}, error) {

@@ -216,8 +216,9 @@ func TestRegisterAll_NoDuplicatePatternsAndSmoke(t *testing.T) {
 		if rec = doPostJSON("/api/v1/auth/tv/activate", "", `{"code":"`+tvCode+`"}`); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("POST /api/v1/auth/tv/activate without token = %d, want 401", rec.Code)
 		}
-		if rec = doPostJSON("/api/v1/auth/tv/activate", "Bearer "+userTok, `{"code":"`+tvCode+`"}`); rec.Code != http.StatusOK {
-			t.Fatalf("POST /api/v1/auth/tv/activate with JWT = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		// This smoke test wires a nil database. Pairing must not issue credentials without registering the TV.
+		if rec = doPostJSON("/api/v1/auth/tv/activate", "Bearer "+userTok, `{"code":"`+tvCode+`"}`); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("POST /api/v1/auth/tv/activate without database = %d, want 500 (body=%s)", rec.Code, rec.Body.String())
 		}
 
 		rec = doPostJSON("/api/v1/auth/tv-check", "", `{"code":"`+tvCode+`"}`)
@@ -228,13 +229,8 @@ func TestRegisterAll_NoDuplicatePatternsAndSmoke(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &checkResp); err != nil {
 			t.Fatalf("POST /api/v1/auth/tv-check invalid JSON: %v", err)
 		}
-		if checkResp["state"] != "ACTIVATED" || checkResp["accessToken"] == "" {
-			t.Fatalf("expected ACTIVATED TV session with accessToken, got %#v", checkResp)
-		}
-
-		rec = doPostJSON("/api/v1/auth/tv-check", "", `{"code":"`+tvCode+`"}`)
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("second TV check status = %d, want 404", rec.Code)
+		if checkResp["state"] != "PENDING" || checkResp["accessToken"] != nil {
+			t.Fatalf("expected pending TV session without accessToken, got %#v", checkResp)
 		}
 
 		if rec = doPostJSON("/api/v1/auth/verify-pin", "", `{"pin":"0000"}`); rec.Code != http.StatusUnauthorized {

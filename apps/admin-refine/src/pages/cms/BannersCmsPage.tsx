@@ -35,10 +35,13 @@ export const BannersCmsPage: React.FC<{ defaultTab?: "home" | "portal" }> = ({ d
   const handleSave = async (vals: any) => {
     try {
       const base = target === "banners" ? "/admin/cms/banners" : "/admin/portal-banners";
+      const payload = target === "portal-banners"
+        ? { ...vals, portal_key: vals.language || vals.portal_key }
+        : vals;
       if (editing?.id) {
-        await apiPut(`${base}/${editing.id}`, vals);
+        await apiPut(`${base}/${editing.id}`, payload);
       } else {
-        await apiPost(base, vals);
+        await apiPost(base, payload);
       }
       message.success("Banner saved");
       setOpen(false);
@@ -113,6 +116,15 @@ export const BannersCmsPage: React.FC<{ defaultTab?: "home" | "portal" }> = ({ d
           <Form.Item name="targetUrl" label="Target URL / Action Link (optional)"><Input placeholder="https://... or /movies/slug" /></Form.Item>
           <Form.Item name="displayOrder" label="Order"><InputNumber style={{ width: "100%" }} /></Form.Item>
           <Form.Item name="isActive" label="Active" valuePropName="checked"><Switch /></Form.Item>
+          {target === "portal-banners" && (
+            <Form.Item name="language" label="Portal / Language">
+              <Select options={[
+                {label: "Kannada", value: "KANNADA"},
+                {label: "All Indian Languages", value: "ALL_INDIAN"},
+                {label: "Shared", value: "SHARED"},
+              ]} />
+            </Form.Item>
+          )}
         </Form>
       </Drawer>
     </Card>

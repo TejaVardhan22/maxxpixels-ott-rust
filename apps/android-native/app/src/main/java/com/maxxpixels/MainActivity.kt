@@ -92,6 +92,7 @@ import com.maxxpixels.data.model.CreatedOrder
 import com.maxxpixels.data.model.MaintenanceStatus
 import com.maxxpixels.data.model.SubscriptionPlan
 import com.maxxpixels.data.repository.ApiResult
+import com.maxxpixels.ui.components.MaxxBottomNav
 import com.maxxpixels.ui.components.NoInternetScreen
 import com.maxxpixels.ui.components.OfflineStatusBanner
 import com.maxxpixels.ui.screens.auth.LoginScreen
@@ -667,14 +668,14 @@ private fun MaxxPixelsApp(
                         initialTypeId = typeId,
                         initialTab = initialTab,
                         onOpenDetails = { id -> navController.navigate("details/$id") },
-                        onPlay = { id, title ->
+                        onPlay = { id, episodeId, title ->
                             val encoded = URLEncoder.encode(title, "UTF-8")
-                            navController.navigate("player/$id/0/$encoded")
+                            navController.navigate("player/$id/${episodeId ?: 0L}/$encoded")
                         },
                         onOpenNotifications = { navController.navigate("notifications") },
-                        onOpenCategory = { title, tid, cid ->
-                            val enc = URLEncoder.encode(title, "UTF-8")
-                            navController.navigate("category/$enc/$tid/$cid")
+                        onOpenCategory = { title, tid, cid, sectionId ->
+                            val enc = android.net.Uri.encode(title)
+                            navController.navigate("category/$enc/$tid/$cid?sectionId=$sectionId")
                         },
                         onOpenGames = { navController.navigate("games") },
                         onOpenSubscription = { navController.navigate("subscription") },
@@ -755,28 +756,26 @@ private fun MaxxPixelsApp(
                 }
 
                 composable(
-                    route = "category/{title}/{typeId}/{categoryId}",
+                    route = "category/{title}/{typeId}/{categoryId}?sectionId={sectionId}",
                     arguments = listOf(
                         navArgument("title") { type = NavType.StringType },
                         navArgument("typeId") { type = NavType.IntType },
-                        navArgument("categoryId") { type = NavType.IntType; defaultValue = 0 }
+                        navArgument("categoryId") { type = NavType.IntType; defaultValue = 0 },
+                        navArgument("sectionId") { type = NavType.LongType; defaultValue = 0L }
                     )
                 ) { entry ->
-                    val title = URLDecoder.decode(entry.arguments?.getString("title").orEmpty(), "UTF-8")
+                    val title = entry.arguments?.getString("title").orEmpty()
                     val tid = entry.arguments?.getInt("typeId") ?: 0
                     val cid = entry.arguments?.getInt("categoryId") ?: 0
                     CategoryContentScreen(
                         title = title,
                         typeId = tid,
                         categoryId = cid,
-                        language = null,
+                        sectionId = entry.arguments?.getLong("sectionId") ?: 0L,
                         repository = app.repository,
                         onBack = { navController.popBackStack() },
                         onOpenDetails = { id -> navController.navigate("details/$id") },
-                        onOpenHome = { navController.popBackStack() },
-                        onOpenSearch = { navController.popBackStack(); navController.navigate("main?typeId=0&tab=1") },
-                        onOpenNew = { navController.popBackStack(); navController.navigate("main?typeId=0&tab=2") },
-                        onOpenProfile = { navController.popBackStack(); navController.navigate("account") }
+
                     )
                 }
 
@@ -799,7 +798,7 @@ private fun MaxxPixelsApp(
                             onStartTvodRazorpay(order, item, onUnlocked)
                         },
                         onOpenCategory = { title, tid, cid ->
-                            val enc = URLEncoder.encode(title, "UTF-8")
+                            val enc = android.net.Uri.encode(title)
                             navController.navigate("category/$enc/$tid/$cid")
                         }
                     )
@@ -839,9 +838,9 @@ private fun RnMainTabsShell(
     initialTypeId: Int,
     initialTab: Int,
     onOpenDetails: (Long) -> Unit,
-    onPlay: (Long, String) -> Unit,
+    onPlay: (Long, Long?, String) -> Unit,
     onOpenNotifications: () -> Unit,
-    onOpenCategory: (String, Int, Int) -> Unit,
+    onOpenCategory: (String, Int, Int, Long) -> Unit,
     onOpenGames: () -> Unit,
     onOpenSubscription: () -> Unit,
     onOpenAccount: () -> Unit,
@@ -895,7 +894,7 @@ private fun RnMainTabsShell(
                     repository = app.repository,
                     language = null,
                     onOpenDetails = onOpenDetails,
-                    onPlayItem = onPlay
+                    onPlayItem = { id, title -> onPlay(id, null, title) }
                 )
                 else -> ProfileScreen(
                     repository = app.repository,
@@ -915,123 +914,11 @@ private fun RnMainTabsShell(
             }
         }
 
-        // Netflix/Hotstar-style Animated Pill Navbar
-        // Active tab: white pill with icon + label; inactive tabs: dimmed icons only
-        val tabs = listOf(
-            Triple("Home", Icons.Rounded.Home, 0),
-            Triple("Search", Icons.Rounded.Search, 1),
-            Triple("New", Icons.Rounded.LocalFireDepartment, 2),
-            Triple("Profile", Icons.Rounded.Person, 3)
+        MaxxBottomNav(
+            selectedTab = selectedTab,
+            avatarUrl = avatarUrl,
+            onSelectTab = { selectedTab = it },
+            modifier = Modifier.align(Alignment.BottomCenter)
         )
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 12.dp)
-        ) {
-            // Outer frosted capsule container
-            Surface(
-                color = MaxxColors.SurfaceDark.copy(alpha = 0.92f),
-                shape = RoundedCornerShape(30.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-                shadowElevation = 16.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(70.dp)
-            ) {
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
-                ) {
-                    val tabWidthDp: Dp = maxWidth / tabs.size
-                    val pillWidthDp: Dp = tabWidthDp - 8.dp
-
-                    // Active pill position (slides between tabs, centered in slot)
-                    val pillX by animateDpAsState(
-                        targetValue = (tabWidthDp * selectedTab.toFloat()) + ((tabWidthDp - pillWidthDp) / 2f),
-                        animationSpec = spring(
-                            dampingRatio = 0.8f,
-                            stiffness = 400f
-                        ),
-                        label = "navPillSlide"
-                    )
-
-                    // Sliding active pill (icon only, theme color)
-                    Box(
-                        modifier = Modifier
-                            .offset(x = pillX)
-                            .width(pillWidthDp)
-                            .height(54.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(MaxxColors.Primary),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        tabs.forEachIndexed { index, (label, icon, _) ->
-                            if (index == selectedTab) {
-                                val showAvatar = index == 3 && avatarUrl.isNotBlank()
-                                if (showAvatar) {
-                                    AsyncImage(
-                                        model = avatarUrl,
-                                        contentDescription = label,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = label,
-                                        tint = MaxxColors.CinemaBlack,
-                                        modifier = Modifier.size(28.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Inactive tab icons (fixed slots, dimmed)
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        tabs.forEachIndexed { index, (label, icon, _) ->
-                            val active = selectedTab == index
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .clickable { selectedTab = index },
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                if (!active) {
-                                    val showAvatar = index == 3 && avatarUrl.isNotBlank()
-                                    if (showAvatar) {
-                                        AsyncImage(
-                                            model = avatarUrl,
-                                            contentDescription = label,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = label,
-                                            tint = Color.White.copy(alpha = 0.45f),
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }

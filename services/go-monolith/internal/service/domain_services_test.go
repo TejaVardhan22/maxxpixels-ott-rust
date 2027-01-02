@@ -1054,7 +1054,7 @@ func (s *stubPlaybackRepo) DirectIncrementViewCount(_ context.Context, _ int64) 
 func (s *stubPlaybackRepo) CreatePlaybackSession(_ context.Context, _ map[string]interface{}) error {
 	return nil
 }
-func (s *stubPlaybackRepo) GetWatchHistoryResumePosition(_ context.Context, _, _ int64) int64 {
+func (s *stubPlaybackRepo) GetWatchHistoryResumePosition(_ context.Context, _, _, _ int64) int64 {
 	return 0
 }
 func (s *stubPlaybackRepo) UpsertWatchHistory(_ context.Context, _, _, _, _, _, _ int64, _ float64, _ bool, _ time.Time) error {

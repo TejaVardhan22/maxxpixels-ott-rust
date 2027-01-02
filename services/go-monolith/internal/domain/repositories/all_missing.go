@@ -225,7 +225,7 @@ type IntroVideoRepository interface {
 type PortalBannerRepository interface {
 	Create(ctx context.Context, pb *models.PortalBanner) (int64, error)
 	GetByID(ctx context.Context, id int64) (*models.PortalBanner, error)
-	List(ctx context.Context, activeOnly bool) ([]*models.PortalBanner, error)
+	List(ctx context.Context, activeOnly bool, language string) ([]*models.PortalBanner, error)
 	Update(ctx context.Context, pb *models.PortalBanner) error
 	Delete(ctx context.Context, id int64) error
 	ToggleStatus(ctx context.Context, id int64, active bool) error

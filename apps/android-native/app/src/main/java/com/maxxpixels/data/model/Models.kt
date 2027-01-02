@@ -56,6 +56,7 @@ data class CatalogItem(
     val videoType: Int = 1,
     val typeId: Int = 1,
     val categoryId: Int = 0,
+    val categoryName: String = "",
     val language: String = "Kannada",
     val releaseYear: String = "",
     val releaseDate: String = "",
@@ -73,6 +74,7 @@ data class CatalogItem(
     val isBookmarked: Boolean = false,
     val isLiked: Boolean = false,
     val resumeSeconds: Int = 0,
+    val resumeEpisodeId: Long? = null,
     val progressPercent: Float = 0f,
     val trailerUrl: String = "",
     val creatorName: String = "",
@@ -158,6 +160,7 @@ data class PlaybackAuth(
     val durationSeconds: Int = 0,
     val showAds: Boolean = false,
     val vastTagUrl: String? = null,
+    val adBreaks: List<com.maxxpixels.shared.ads.AdBreak> = emptyList(),
     val isHls: Boolean = true
 )
 
@@ -478,7 +481,7 @@ object JsonParsers {
         val explicitRentPrice = double(contentObj, "rent_price", "rentPrice")
         val genericPrice = double(contentObj, "price")
         val purchasePrice = double(contentObj, "purchase_price", "purchasePrice", "buy_price", "buyPrice")
-        val isPurchased = bool(contentObj, "is_purchased", "isPurchased", "hasPurchased", "has_purchased")
+        val isPurchased = bool(contentObj, "is_purchased", "isPurchased", "hasPurchased", "has_purchased", "isRented", "is_rented", "rentBuy")
 
         // Strict monetization precedence: AVOD/FREE is NEVER TVOD or Premium; SVOD is NEVER TVOD
         val isRent = when {
@@ -564,6 +567,7 @@ object JsonParsers {
             videoType = if (isSeries) 6 else int(contentObj, "video_type", "videoType").let { if (it > 0) it else inferredTypeId },
             typeId = inferredTypeId,
             categoryId = itemCategoryId,
+            categoryName = str(contentObj, "categoryName", "category_name").ifBlank { str(contentObj["category"] as? JsonObject, "name", "title") },
             language = str(contentObj, "originalLanguage", "original_language", "language", "language_name", "lang")
                 .ifBlank { str(obj, "originalLanguage", "language", "language_name") },
             releaseYear = str(contentObj, "releaseYear", "release_year").ifBlank { releaseDateStr }.take(4),
@@ -582,6 +586,7 @@ object JsonParsers {
             isBookmarked = bool(contentObj, "is_bookmark", "isBookmarked"),
             isLiked = bool(contentObj, "is_user_like", "is_like", "isLiked"),
             resumeSeconds = resumeSec,
+            resumeEpisodeId = long(obj, "episodeId", "episode_id").takeIf { it > 0 },
             progressPercent = computedPct,
             trailerUrl = MediaUrlNormalizer.normalize(str(contentObj, "trailerUrl", "trailer_url")),
             creatorName = resolvedCreator,

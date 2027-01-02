@@ -12,7 +12,7 @@ export interface ApiRequestOptions {
 
 const DEFAULT_TIMEOUT_MS = 25000;
 const PROFILE_READS = new Set(['payments/my-subscription', 'auth/profile', 'profiles']);
-const AUTHENTICATED_AUTH_PATHS = new Set(['auth/profile', 'auth/me', 'auth/email-change']);
+const AUTHENTICATED_AUTH_PATHS = new Set(['auth/profile', 'auth/me', 'auth/email-change', 'auth/tv/activate']);
 export type SessionRefreshResult = 'refreshed' | 'rejected' | 'unavailable';
 
 export class ApiClient {

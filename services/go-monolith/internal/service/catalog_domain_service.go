@@ -120,8 +120,8 @@ func (s *CatalogDomainService) GetActiveIntroVideo(ctx context.Context) (map[str
 	return map[string]interface{}{"data": row, "result": row, "videoUrl": vurl, "video_url": vurl, "title": row["title"]}, nil
 }
 
-func (s *CatalogDomainService) ListActivePortalBanners(ctx context.Context, portalKey string) ([]map[string]interface{}, error) {
-	return s.repo.ListActivePortalBanners(ctx, portalKey)
+func (s *CatalogDomainService) ListActivePortalBanners(ctx context.Context, portalKey string, language string) ([]map[string]interface{}, error) {
+	return s.repo.ListActivePortalBanners(ctx, portalKey, language)
 }
 
 func (s *CatalogDomainService) ListLegalPages(ctx context.Context) ([]map[string]interface{}, error) {

@@ -96,8 +96,9 @@ fun LoginScreen(onLoggedIn: () -> Unit, vm: LoginViewModel = hiltViewModel()) {
             Text("TV keypad (use D-pad + OK):", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             val digits = listOf("1","2","3","4","5","6","7","8","9","0","⌫")
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                digits.forEach { d ->
+            digits.chunked(4).forEach { row ->
+              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                row.forEach { d ->
                     Button(
                         onClick = {
                             if (d == "⌫") {
@@ -109,6 +110,7 @@ fun LoginScreen(onLoggedIn: () -> Unit, vm: LoginViewModel = hiltViewModel()) {
                         colors = ButtonDefaults.colors(containerColor = Color(0xFF2A2A30), contentColor = Color.White, focusedContainerColor = Color.White, focusedContentColor = Color.Black)
                     ) { Text(d) }
                 }
+            }
             }
             Spacer(Modifier.height(8.dp))
             if (state.otpSent) {
@@ -144,34 +146,35 @@ fun LoginScreen(onLoggedIn: () -> Unit, vm: LoginViewModel = hiltViewModel()) {
 
         // QR login panel
         Column(
-            modifier = Modifier.weight(1f).background(MaxxSurface, RoundedCornerShape(16.dp)).padding(28.dp),
+            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).background(MaxxSurface, RoundedCornerShape(16.dp)).padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("Login with QR", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+            Text("Link with your phone", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(16.dp))
             val qr = state.qrCode
             if (qr != null) {
-                val bmp = remember(qr) { qrBitmap("${BuildConfig.WEB_BASE_URL}tv-login?code=$qr") }
+                val bmp = remember(qr) { qrBitmap("${BuildConfig.WEB_BASE_URL}tvactivate?code=$qr") }
                 if (bmp != null) {
-                    Image(bitmap = bmp.asImageBitmap(), contentDescription = "QR code", modifier = Modifier.size(220.dp).background(Color.White, RoundedCornerShape(8.dp)).padding(8.dp))
+                    Image(bitmap = bmp.asImageBitmap(), contentDescription = "QR code", modifier = Modifier.size(176.dp).background(Color.White, RoundedCornerShape(8.dp)).padding(8.dp))
                 }
                 Spacer(Modifier.height(12.dp))
                 Text("Code: $qr", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             } else {
-                Box(modifier = Modifier.size(220.dp).background(Color.Black, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.size(176.dp).background(Color.Black, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
                     Text("QR", color = Color.Gray, fontSize = 24.sp)
                 }
             }
             Spacer(Modifier.height(16.dp))
             Button(
                 onClick = { vm.startQrLogin() },
-                enabled = !state.loading,
+                enabled = !state.loading && !state.qrLoading,
                 colors = ButtonDefaults.colors(containerColor = MaxxRed, contentColor = Color.White, focusedContainerColor = Color.White, focusedContentColor = Color.Black)
             ) { Text(if (qr == null) "Generate QR Code" else "Refresh QR Code") }
             Spacer(Modifier.height(12.dp))
-            Text(state.qrStatus ?: "Open MaxxPixels mobile/web and approve this TV.", color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp)
+            Text("On the mobile app: My Space → Signed-in devices → Link a TV. Or scan using your phone camera.", color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
-            Text("Tip: Select the phone field and press OK, then type numbers using your keyboard/remote.", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+            Text(state.qrStatus ?: "Open MaxxPixels on your phone, go to My Space → Signed-in devices → Link a TV.", color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp)
+
         }
     }
 }

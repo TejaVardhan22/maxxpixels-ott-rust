@@ -20,7 +20,7 @@ interface MaxxApi {
     suspend fun refresh(@Body body: RefreshRequest): Response<JsonElement>
 
     @POST("auth/logout")
-    suspend fun logout(): Response<JsonElement>
+    suspend fun logout(@Body body: RefreshRequest): Response<JsonElement>
 
     @GET("auth/profile")
     suspend fun profile(): Response<JsonElement>
@@ -30,10 +30,10 @@ interface MaxxApi {
 
     // TV QR login
     @POST("auth/tv/code")
-    suspend fun tvCode(): Response<JsonElement>
+    suspend fun tvCode(@Body body: TvCodeRequest): Response<JsonElement>
 
     @GET("auth/tv/poll/{code}")
-    suspend fun tvPoll(@Path("code") code: String): Response<JsonElement>
+    suspend fun tvPoll(@Path("code") code: String, @Header("X-TV-Poll-Secret") secret: String): Response<JsonElement>
 
     // Catalog / home
     @GET("cms/banners")
@@ -83,6 +83,9 @@ interface MaxxApi {
     @POST("video/play")
     suspend fun videoPlay(@Body body: PlayRequest): Response<JsonElement>
 
+    @POST("ads/events")
+    suspend fun reportAdEvent(@Body body: kotlinx.serialization.json.JsonObject): Response<JsonElement>
+
     @POST("playback/heartbeat")
     suspend fun heartbeat(@Body body: ProgressRequest): Response<JsonElement>
 
@@ -95,6 +98,9 @@ interface MaxxApi {
 
     @GET("payments/my-subscription")
     suspend fun mySubscription(): Response<JsonElement>
+
+    @GET("devices")
+    suspend fun devices(): Response<JsonElement>
 
     @POST("devices/register")
     suspend fun registerDevice(@Body body: DeviceRegisterRequest): Response<JsonElement>

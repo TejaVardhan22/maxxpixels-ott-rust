@@ -23,7 +23,6 @@ class HomeViewModel @Inject constructor(private val repo: CatalogRepository) : V
     private val _state = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
 
-    init { load() }
 
     fun load() {
         viewModelScope.launch {

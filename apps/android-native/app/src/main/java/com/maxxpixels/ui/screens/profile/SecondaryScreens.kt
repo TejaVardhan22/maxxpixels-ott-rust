@@ -5,8 +5,11 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -50,6 +53,7 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.ui.layout.ContentScale
@@ -64,20 +68,25 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -86,7 +95,9 @@ import com.maxxpixels.data.local.OfflineMediaStore
 import com.maxxpixels.data.model.CatalogItem
 import com.maxxpixels.data.model.NotificationEntry
 import com.maxxpixels.data.repository.MaxxRepository
+import com.maxxpixels.data.repository.ApiResult
 import com.maxxpixels.ui.screens.home.PortraitPosterCard
+import com.maxxpixels.ui.components.MaxxAdsBanner
 import com.maxxpixels.ui.theme.MaxxColors
 import kotlinx.coroutines.launch
 import java.io.File
@@ -444,7 +455,7 @@ fun WatchlistScreen(
     var loading by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) {
-        items = repository.getWatchlist()
+        items = repository.getWatchlist(forceRefresh = true)
         loading = false
     }
 
@@ -656,6 +667,8 @@ fun RentalsScreen(
             }
         }
 
+        MaxxAdsBanner(repository, "rentals")
+
         if (loading) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = MaxxColors.Primary)
@@ -717,159 +730,196 @@ fun RentalsScreen(
     }
 }
 
-/**
- * Frosted-Glass CategoryContentScreen ("See All" 3-column grid) with top header + bottom navbar.
- */
+/** React Native collection layout, using the native MaxxPixels theme and full CMS rail. */
 @Composable
 fun CategoryContentScreen(
     title: String,
     typeId: Int,
     categoryId: Int = 0,
-    language: String? = null,
+    sectionId: Long = 0,
     repository: MaxxRepository,
     onBack: () -> Unit,
-    onOpenDetails: (Long) -> Unit,
-    onOpenHome: () -> Unit = {},
-    onOpenSearch: () -> Unit = {},
-    onOpenNew: () -> Unit = {},
-    onOpenProfile: () -> Unit = {}
+    onOpenDetails: (Long) -> Unit
 ) {
-    val tabs = listOf(
-        Triple("Home", Icons.Rounded.Home, 0),
-        Triple("Search", Icons.Rounded.Search, 1),
-        Triple("New", Icons.Rounded.LocalFireDepartment, 2),
-        Triple("Profile", Icons.Rounded.Person, 3)
-    )
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val collectionTitle = title.ifBlank { "Category Collection" }
+    var items by remember(sectionId, typeId, categoryId) { mutableStateOf<List<CatalogItem>>(emptyList()) }
+    var loading by remember(sectionId, typeId, categoryId) { mutableStateOf(true) }
+    var error by remember(sectionId, typeId, categoryId) { mutableStateOf<String?>(null) }
+    var retry by remember { mutableIntStateOf(0) }
+    var search by rememberSaveable(sectionId, typeId, categoryId) { mutableStateOf("") }
+    val filtered = remember(items, search) {
+        val query = search.trim()
+        if (query.isEmpty()) items else items.filter {
+            it.title.contains(query, ignoreCase = true) ||
+                it.categoryName.contains(query, ignoreCase = true) ||
+                it.description.contains(query, ignoreCase = true) ||
+                it.language.contains(query, ignoreCase = true) ||
+                it.genres.any { genre -> genre.contains(query, ignoreCase = true) }
+        }
+    }
 
-    var items by remember { mutableStateOf<List<CatalogItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-
-    LaunchedEffect(typeId, categoryId) {
-        items = repository.getCategoryItems(typeId, categoryId)
+    LaunchedEffect(sectionId, typeId, categoryId, retry) {
+        loading = true
+        error = null
+        when (val result = repository.getBrowseItems(sectionId, typeId, categoryId)) {
+            is ApiResult.Success -> items = result.data
+            is ApiResult.Error -> error = result.message
+        }
         loading = false
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaxxColors.AmbientScreenBackground)
+            .background(MaxxColors.CinemaBlack)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
     ) {
-        ScreenTopHeader(title = title.ifBlank { "Catalog" }, onBack = onBack)
-
-        if (loading) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = MaxxColors.Primary)
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                color = MaxxColors.SurfaceDark,
+                shape = CircleShape,
+                border = BorderStroke(1.dp, MaxxColors.BorderSubtle),
+                modifier = Modifier.size(40.dp).clickable(onClick = onBack)
             ) {
-                items(items, key = { it.id }) { item ->
-                    PortraitPosterCard(
-                        item = item,
-                        onClick = { onOpenDetails(item.id) },
-                        modifier = Modifier.fillMaxWidth(),
-                        showTitleBelow = true
-                    )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(22.dp))
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(collectionTitle, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (loading) "Loading…" else if (error != null) "Couldn't load collection" else "${filtered.size} Titles",
+                    color = MaxxColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp).height(42.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = MaxxColors.SurfaceDark,
+            border = BorderStroke(1.dp, MaxxColors.SurfaceElevated)
+        ) {
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Search, null, tint = MaxxColors.TextMuted, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                BasicTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                    cursorBrush = SolidColor(MaxxColors.Primary),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        Box {
+                            if (search.isEmpty()) Text("Search in $collectionTitle…", color = MaxxColors.TextMuted,
+                                fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            inner()
+                        }
+                    }
+                )
+                if (search.isNotEmpty()) {
+                    Box(Modifier.size(32.dp).clickable { search = "" }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Close, "Clear search", tint = MaxxColors.TextSecondary, modifier = Modifier.size(16.dp))
+                    }
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        MaxxAdsBanner(repository, "collection")
 
-        // Bottom Navbar (matches main tab shell style)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
-            contentAlignment = Alignment.Center
-        ) {
-            Surface(
-                color = MaxxColors.SurfaceDark.copy(alpha = 0.92f),
-                shape = RoundedCornerShape(30.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(70.dp)
-            ) {
-                BoxWithConstraints(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 8.dp)
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            when {
+                loading -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(color = MaxxColors.Primary)
+                    Text("Fetching collection…", color = MaxxColors.TextMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                error != null || filtered.isEmpty() -> Column(
+                    modifier = Modifier.padding(horizontal = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    val padding: Dp = 16.dp
-                    val availableWidth: Dp = maxWidth - padding * 2
-                    val tabWidthDp: Dp = availableWidth * (1f / tabs.size)
-
-                    val pillX by animateDpAsState(
-                        targetValue = tabWidthDp * selectedTab.toFloat(),
-                        animationSpec = spring(
-                            dampingRatio = 0.8f,
-                            stiffness = 400f
-                        ),
-                        label = "catNavPillSlide"
+                    Icon(Icons.Rounded.Movie, null, tint = Color.White.copy(alpha = 0.20f), modifier = Modifier.size(48.dp))
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = if (error != null) "Couldn't load this collection" else "No Content Found",
+                        color = MaxxColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold,
+                        textAlign = TextAlign.Center
                     )
-                    val pillWidthDp = tabWidthDp - 8.dp
-
-                    Box(
-                        modifier = Modifier
-                            .offset(x = pillX)
-                            .width(pillWidthDp)
-                            .height(54.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(MaxxColors.Primary),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        tabs.forEachIndexed { index, (label, icon, _) ->
-                            if (index == selectedTab) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = label,
-                                    tint = MaxxColors.CinemaBlack,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = error ?: if (search.isNotBlank()) "No titles match \"$search\" in this collection."
+                            else "No titles currently available in \"$collectionTitle\".",
+                        color = MaxxColors.TextSecondary, fontSize = 13.sp, textAlign = TextAlign.Center
+                    )
+                    if (error != null) {
+                        Spacer(Modifier.height(12.dp))
+                        Surface(color = MaxxColors.Primary, shape = RoundedCornerShape(99.dp),
+                            modifier = Modifier.clickable { retry++ }) {
+                            Text("Retry", modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
+                                color = MaxxColors.OnPrimaryDark, fontWeight = FontWeight.Bold)
                         }
                     }
-
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        tabs.forEachIndexed { index, (label, icon, _) ->
-                            val active = selectedTab == index
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .clickable {
-                                        selectedTab = index
-                                        when (index) {
-                                            0 -> onOpenHome()
-                                            1 -> onOpenSearch()
-                                            2 -> onOpenNew()
-                                            3 -> onOpenProfile()
-                                        }
-                                    },
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                if (!active) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = label,
-                                        tint = Color.White.copy(alpha = 0.45f),
-                                        modifier = Modifier.size(26.dp)
-                                    )
-                                }
-                            }
-                        }
+                }
+                else -> LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    items(filtered, key = { it.id }) { item ->
+                        CollectionPoster(item = item, onClick = { onOpenDetails(item.id) })
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollectionPoster(item: CatalogItem, onClick: () -> Unit) {
+    val poster = item.posterUrl.ifBlank { item.landscapeUrl }
+    Surface(
+        modifier = Modifier.fillMaxWidth().aspectRatio(1f / 1.48f).clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = MaxxColors.SurfaceDark,
+        border = BorderStroke(1.dp, MaxxColors.BorderSubtle)
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (poster.isBlank()) {
+                Icon(Icons.Rounded.Movie, item.title, tint = Color.White.copy(alpha = 0.25f), modifier = Modifier.size(26.dp))
+            } else {
+                AsyncImage(model = poster, contentDescription = item.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            val badge = when {
+                item.isRent && item.isPurchased -> "RENTED"
+                item.isRent -> "RENT"
+                item.isPremium -> "VIP"
+                else -> null
+            }
+            if (badge != null) {
+                Row(
+                    Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(4.dp))
+                        .background(if (badge == "RENTED") MaxxColors.Success else MaxxColors.Primary)
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    if (badge == "RENTED") Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(9.dp))
+                    if (badge == "RENT") Icon(Icons.Rounded.ShoppingBag, null, tint = MaxxColors.OnPrimaryDark, modifier = Modifier.size(9.dp))
+                    Text(badge, color = if (badge == "RENTED") Color.White else MaxxColors.OnPrimaryDark,
+                        fontSize = 9.sp, fontWeight = FontWeight.Black)
                 }
             }
         }

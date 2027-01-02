@@ -720,7 +720,7 @@ func NewPortalBannerHandler(portalBannerService *service.PortalBannerService) *P
 func (h *PortalBannerHandler) List(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet { http.Error(w, "method not allowed", 405); return }
 	activeOnly := r.URL.Query().Get("active") != "false"
-	banners, err := h.portalBannerService.List(r.Context(), activeOnly)
+	banners, err := h.portalBannerService.List(r.Context(), activeOnly, r.URL.Query().Get("language"))
 	if err != nil { writeHandlerError(w, 500, err); return }
 	out := make([]map[string]interface{}, len(banners))
 	for i, b := range banners {

@@ -13,6 +13,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.navigation.compose.rememberNavController
 import com.maxxpixels.tv.core.datastore.SessionStore
+import com.maxxpixels.tv.core.designsystem.MaxxTvTheme
 import com.maxxpixels.tv.navigation.AppNavHost
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -27,8 +28,10 @@ class MainActivity : ComponentActivity() {
         enableImmersiveMode()
         setContent {
             val navController = rememberNavController()
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                AppNavHost(navController = navController, sessionStore = sessionStore)
+            MaxxTvTheme {
+                Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+                    AppNavHost(navController = navController, sessionStore = sessionStore)
+                }
             }
         }
     }

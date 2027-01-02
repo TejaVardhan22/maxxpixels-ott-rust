@@ -27,6 +27,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,7 +77,10 @@ fun DevicesScreen(
     var deviceToConfirm by remember { mutableStateOf<DeviceItem?>(null) }
     var confirmLogoutOthers by remember { mutableStateOf(false) }
 
-    val busy = pendingDeviceId != null || pendingLogoutOthers || loading
+    var tvCode by remember { mutableStateOf("") }
+    var linking by remember { mutableStateOf(false) }
+    var tvError by remember { mutableStateOf<String?>(null) }
+    val busy = pendingDeviceId != null || pendingLogoutOthers || loading || linking
 
     fun load() {
         scope.launch {
@@ -127,6 +133,7 @@ fun DevicesScreen(
     }
 
     LaunchedEffect(session?.id) {
+        tvCode = ""; tvError = null
         if (session?.isLoggedIn == true) load() else loading = false
     }
 
@@ -172,6 +179,39 @@ fun DevicesScreen(
             }
 
             if (session?.isLoggedIn == true) {
+                item {
+                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = Color(0xFF20232B)) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Link a TV", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Text("Open MaxxPixels on your TV and enter the six-character code shown there. Only link a TV you trust.", color = Color.LightGray, fontSize = 14.sp)
+                            OutlinedTextField(
+                                value = tvCode, onValueChange = { tvCode = it.uppercase().filter { ch -> ch in 'A'..'Z' || ch in '0'..'9' }.take(6); tvError = null },
+                                modifier = Modifier.fillMaxWidth(), label = { Text("TV pairing code") },
+                                singleLine = true, enabled = !linking, keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters)
+                            )
+                            tvError?.let { Text(it, color = Color(0xFFFF8A8A)) }
+                            Button(onClick = {
+                                if (!busy && tvCode.length == 6) {
+                                    linking = true
+                                    scope.launch {
+                                        val accountId = session?.id
+                                        tvError = null; actionMessage = null
+                                        when (val res = repository.linkTv(tvCode)) {
+                                            is ApiResult.Success -> if (repository.sessionManager.session.value?.id == accountId) {
+                                                tvCode = ""; actionMessage = "TV linked. Your TV will sign in automatically."; load()
+                                            }
+                                            is ApiResult.Error -> tvError = res.message
+                                        }
+                                        linking = false
+                                    }
+                                }
+                            }, enabled = !busy && tvCode.matches(Regex("[A-HJ-NP-Z2-9]{6}")),
+                                modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = MaxxColors.Primary)) {
+                                Text(if (linking) "Linking…" else "Link TV")
+                            }
+                        }
+                    }
+                }
                 if (loading) {
                     item { Text("Loading devices...", color = Color.White.copy(alpha = 0.8f)) }
                 }

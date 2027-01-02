@@ -412,6 +412,7 @@ func (c *AuthController) ReferralsApply(w http.ResponseWriter, r *http.Request) 
 }
 
 func (c *AuthController) TVCode(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		WriteErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -439,6 +440,7 @@ func (c *AuthController) TVActivate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *AuthController) TVCheck(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		WriteErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -459,7 +461,7 @@ func (c *AuthController) TVCheck(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	resp, err := c.svc.CheckTVCode(r.Context(), code)
+	resp, err := c.svc.CheckTVCode(r.Context(), code, r.Header.Get("X-TV-Poll-Secret"))
 	if err != nil {
 		WriteServiceError(w, err)
 		return

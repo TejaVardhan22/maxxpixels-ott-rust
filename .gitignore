@@ -40,3 +40,27 @@ services/go-monolith/data/
 # New Relic Android application token / mapping upload configuration
 apps/mobile/android/app/newrelic.properties
 services/go-api/games-service
+
+# Native Android/TV generated builds and private signing material
+/apps/android-native/.gradle/
+/apps/android-native/.kotlin/
+/apps/android-native/build/
+/apps/android-native/app/build/
+/apps/android-native/local.properties
+/apps/android-native/key.properties
+/apps/android-native/**/*.jks
+/apps/android-native/**/*.keystore
+/apps/android-native/**/*.apk
+/apps/android-native/**/*.aab
+/apps/android-tv/.gradle/
+/apps/android-tv/.kotlin/
+/apps/android-tv/build/
+/apps/android-tv/app/build/
+/apps/android-tv/local.properties
+/apps/android-tv/key.properties
+/apps/android-tv/**/*.jks
+/apps/android-tv/**/*.keystore
+/apps/android-tv/**/*.apk
+/apps/android-tv/**/*.aab
+/apps/mobile/MaxxPixels-*.aab
+/apps/mobile/MaxxPixels-*.apk

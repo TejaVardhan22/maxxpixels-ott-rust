@@ -1,14 +1,14 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, RefreshControl, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ArrowLeft, Smartphone } from 'lucide-react-native';
+import { ArrowLeft, Smartphone, Tv } from 'lucide-react-native';
 import { AppTheme } from '../../core/theme';
 import { useAuth } from '../../context/AuthContext';
 import { RootStackParamList } from '../../navigation/types';
 import { AuthService } from '../../services/authService';
-import { ActiveDevice, getPersistentDeviceId, listActiveDevices, revokeDevice } from '../../services/deviceService';
+import { ActiveDevice, getPersistentDeviceId, listActiveDevices, revokeDevice, linkTv } from '../../services/deviceService';
 import type { User } from '../../types';
 
 export default function DevicesScreen() {
@@ -40,6 +40,11 @@ function DeviceList({ userId }: { userId: User['id'] }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [pending, setPending] = useState<string | null>(null);
+  const [tvCode, setTvCode] = useState('');
+  const [tvMessage, setTvMessage] = useState('');
+  const [tvError, setTvError] = useState('');
+  const [linking, setLinking] = useState(false);
+  const linkingRef = useRef(false);
   const request = useRef(0);
   const signingOut = useRef(false);
 
@@ -64,8 +69,28 @@ function DeviceList({ userId }: { userId: User['id'] }) {
     return () => { request.current++; };
   }, [load]));
 
+  const pairTv = async () => {
+    if (linkingRef.current || AuthService.user?.id !== userId) return;
+    linkingRef.current = true;
+    setLinking(true);
+    setTvMessage('');
+    setTvError('');
+    try {
+      await linkTv(tvCode);
+      if (AuthService.user?.id !== userId) return;
+      setTvCode('');
+      setTvMessage('TV linked. Your TV will sign in automatically.');
+      await load();
+    } catch (err) {
+      setTvError(err instanceof Error ? err.message : 'Could not link your TV.');
+    } finally {
+      linkingRef.current = false;
+      setLinking(false);
+    }
+  };
+
   const signOut = async (deviceId: string) => {
-    if (signingOut.current || AuthService.user?.id !== userId) return;
+    if (signingOut.current || linkingRef.current || AuthService.user?.id !== userId) return;
     signingOut.current = true;
     setPending(deviceId);
     setError('');
@@ -91,6 +116,23 @@ function DeviceList({ userId }: { userId: User['id'] }) {
       contentContainerStyle={styles.content}
       refreshControl={<RefreshControl refreshing={loading} enabled={pending === null} onRefresh={load} tintColor={AppTheme.primaryLight} />}
     >
+      <View style={styles.tvCard}>
+        <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
+          <Tv color={AppTheme.primaryLight} size={23} />
+          <Text style={styles.name}>Link a TV</Text>
+        </View>
+        <Text style={styles.details}>Open MaxxPixels on your TV and enter its six-character code. Only link a TV you trust.</Text>
+        <TextInput accessibilityLabel="TV pairing code" placeholder="TV code" placeholderTextColor={AppTheme.textSecondary}
+          value={tvCode} autoCapitalize="characters" autoCorrect={false} editable={!linking} maxLength={6}
+          onChangeText={value => { setTvCode(value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)); setTvError(''); setTvMessage(''); }}
+          style={styles.tvInput} />
+        <TouchableOpacity accessibilityRole="button" disabled={!/^[A-HJ-NP-Z2-9]{6}$/.test(tvCode) || linking || pending !== null}
+          onPress={pairTv} style={[styles.tvButton, (!/^[A-HJ-NP-Z2-9]{6}$/.test(tvCode) || linking || pending !== null) && { opacity: 0.55 }]}>
+          <Text style={styles.tvButtonText}>{linking ? 'Linking…' : 'Link TV'}</Text>
+        </TouchableOpacity>
+        {!!tvError && <Text accessibilityLiveRegion="polite" style={styles.error}>{tvError}</Text>}
+        {!!tvMessage && <Text accessibilityLiveRegion="polite" style={styles.current}>{tvMessage}</Text>}
+      </View>
       {error ? (
         <TouchableOpacity accessibilityRole="button" onPress={load} disabled={loading || pending !== null}>
           <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>
@@ -116,7 +158,7 @@ function DeviceList({ userId }: { userId: User['id'] }) {
             <TouchableOpacity
               accessibilityRole="button"
               accessibilityLabel={`Sign out ${name}`}
-              disabled={loading || pending !== null}
+              disabled={loading || pending !== null || linking}
               style={styles.rowAction}
               onPress={() => Alert.alert('Sign out device?', `Sign out ${name} from this account?`, [
                 { text: 'Cancel', style: 'cancel' },
@@ -140,6 +182,10 @@ const styles = StyleSheet.create({
   back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   title: { color: AppTheme.textPrimary, fontSize: 20, fontWeight: '700', marginLeft: 6 },
   content: { padding: 16, gap: 10 },
+  tvCard: { padding: 16, gap: 12, borderRadius: 14, backgroundColor: AppTheme.surface, borderWidth: 1, borderColor: AppTheme.border },
+  tvInput: { color: AppTheme.textPrimary, borderWidth: 1, borderColor: AppTheme.border, borderRadius: 8, padding: 14, fontSize: 20, fontWeight: '700', letterSpacing: 4 },
+  tvButton: { backgroundColor: AppTheme.primary, padding: 12, borderRadius: 8, alignItems: 'center' },
+  tvButtonText: { color: '#FFFFFF', fontWeight: '700' },
   row: { flexDirection: 'row', alignItems: 'center', padding: 14, gap: 12, borderRadius: 12, backgroundColor: AppTheme.surface, borderWidth: 1, borderColor: AppTheme.border },
   info: { flex: 1 },
   name: { color: AppTheme.textPrimary, fontSize: 15, fontWeight: '700' },

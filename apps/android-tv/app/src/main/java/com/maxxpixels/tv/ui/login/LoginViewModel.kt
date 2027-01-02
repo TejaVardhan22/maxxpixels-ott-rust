@@ -1,6 +1,9 @@
 package com.maxxpixels.tv.ui.login
 
 import android.content.Context
+import android.os.Build
+import java.util.UUID
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -26,6 +29,7 @@ data class LoginUiState(
     val loggedIn: Boolean = false,
     val qrCode: String? = null,
     val qrStatus: String? = null,
+    val qrLoading: Boolean = false,
 )
 
 @HiltViewModel
@@ -62,9 +66,11 @@ class LoginViewModel @Inject constructor(
 
     fun verifyOtp() {
         val s = _state.value
+        if (s.loading || s.loggedIn) return
         if (s.otp.length < 4) { _state.value = s.copy(error = "Enter OTP"); return }
+        pollJob?.cancel()
         viewModelScope.launch {
-            _state.value = _state.value.copy(loading = true, error = null)
+            _state.value = _state.value.copy(loading = true, error = null, qrCode = null, qrLoading = false, qrStatus = "QR pairing paused. Generate a new code if needed.")
             when (val r = authRepository.verifyOtp(s.phone, s.otp, deviceId())) {
                 is AppResult.Success -> _state.value = _state.value.copy(loading = false, loggedIn = true)
                 is AppResult.Error -> _state.value = _state.value.copy(loading = false, error = r.message)
@@ -74,39 +80,37 @@ class LoginViewModel @Inject constructor(
     }
 
     fun startQrLogin() {
+        if (_state.value.loading || _state.value.loggedIn) return
         pollJob?.cancel()
-        viewModelScope.launch {
-            _state.value = _state.value.copy(loading = true, error = null, qrStatus = "Generating code...")
-            when (val r = authRepository.requestTvCode()) {
-                is AppResult.Success -> {
-                    _state.value = _state.value.copy(loading = false, qrCode = r.data.code, qrStatus = "Scan QR or enter code on your phone")
-                    pollQr(r.data.code)
-                }
-                is AppResult.Error -> _state.value = _state.value.copy(loading = false, error = r.message, qrStatus = null)
-                AppResult.Loading -> {}
-            }
-        }
-    }
-
-    private fun pollQr(code: String) {
         pollJob = viewModelScope.launch {
-            repeat(300) { // ~10 minutes (backend expiry is typically 10 min)
-                when (val r = authRepository.pollTvCode(code)) {
-                    is AppResult.Success -> {
-                        if (r.data != null) {
-                            _state.value = _state.value.copy(loggedIn = true, qrStatus = "Logged in")
-                            return@launch
+            _state.value = _state.value.copy(qrLoading = true, qrCode = null, qrStatus = "Generating code…")
+            // The public six-character approval code is not the TV's polling credential.
+            val secret = UUID.randomUUID().toString() + UUID.randomUUID().toString()
+            val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android TV" }
+            when (val result = authRepository.requestTvCode(secret, deviceName)) {
+                is AppResult.Success -> {
+                    val code = result.data.code
+                    val end = SystemClock.elapsedRealtime() + (result.data.expiresInSeconds ?: 600).coerceIn(1, 600) * 1000L
+                    _state.value = _state.value.copy(qrLoading = false, qrCode = code, qrStatus = "Waiting for approval on your phone…")
+                    while (SystemClock.elapsedRealtime() < end) {
+                        when (val r = authRepository.pollTvCode(code, secret)) {
+                            is AppResult.Success -> if (r.data != null) {
+                                _state.value = _state.value.copy(loggedIn = true, qrCode = null, qrStatus = "TV linked")
+                                return@launch
+                            }
+                            is AppResult.Error -> {
+                                _state.value = _state.value.copy(qrCode = null, qrStatus = r.message)
+                                return@launch
+                            }
+                            AppResult.Loading -> Unit
                         }
+                        delay(2000)
                     }
-                    is AppResult.Error -> {
-                        _state.value = _state.value.copy(error = r.message, qrStatus = "QR login failed")
-                        return@launch
-                    }
-                    AppResult.Loading -> {}
+                    _state.value = _state.value.copy(qrCode = null, qrStatus = "Code expired. Generate a new code.")
                 }
-                delay(2000)
+                is AppResult.Error -> _state.value = _state.value.copy(qrLoading = false, qrStatus = result.message)
+                AppResult.Loading -> Unit
             }
-            _state.value = _state.value.copy(qrStatus = "Code expired. Generate a new QR.")
         }
     }
 

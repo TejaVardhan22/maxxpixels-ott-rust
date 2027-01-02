@@ -142,6 +142,25 @@ func (s *AdsDomainService) BuildAdQueue(ctx context.Context, contentID int64, de
 		return queue, tag, true
 	}
 
+	// Check the content's own VAST tag URL (e.g. from series AVOD configuration).
+	var contentVastURL string
+	var contentVastErr error
+	if contentID > 0 && s != nil && s.repo != nil {
+		contentVastURL, contentVastErr = s.repo.GetContentVASTTag(ctx, contentID)
+		if contentVastErr != nil {
+			contentVastURL = ""
+		}
+	}
+	if contentVastURL != "" {
+		queue := emptyAdQueue()
+		queue["enabled"] = true
+		queue["vast_tag_urls"] = []string{contentVastURL}
+		queue["pre_roll"] = []map[string]interface{}{{
+			"title": "Advertisement", "tag_url": contentVastURL, "tagUrl": contentVastURL, "vast_tag_urls": []string{contentVastURL},
+		}}
+		return queue, contentVastURL, true
+	}
+
 	rows, err := s.repo.ListActiveCampaigns(ctx)
 	if err != nil {
 		return map[string]interface{}{"pre_roll": preRoll, "mid_roll": midRoll, "post_roll": postRoll}, nil, false

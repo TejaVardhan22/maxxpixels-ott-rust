@@ -47,6 +47,7 @@ import com.maxxpixels.data.model.CatalogItem
 import com.maxxpixels.data.repository.ApiResult
 import com.maxxpixels.data.repository.MaxxRepository
 import com.maxxpixels.ui.screens.home.PortraitPosterCard
+import com.maxxpixels.ui.components.MaxxAdsBanner
 import com.maxxpixels.ui.theme.MaxxColors
 import kotlinx.coroutines.delay
 
@@ -147,6 +148,8 @@ fun SearchScreen(
                 }
             }
         }
+
+        MaxxAdsBanner(repository, "search")
 
         // Header Row
         Row(

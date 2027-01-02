@@ -21,6 +21,12 @@ import com.maxxpixels.data.model.PortalBannerItem
 import com.maxxpixels.data.model.SubscriptionPlan
 import com.maxxpixels.data.model.UserSession
 import com.maxxpixels.data.network.MaxxApiService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonArray
@@ -114,6 +120,51 @@ class MaxxRepository(
             return JsonParsers.str(root, "message", "error").ifBlank { "Request failed ($statusCode)." }
         }
         return null
+    }
+
+    data class MobileAdSettings(val bannerId: String?, val interstitialId: String?, val testMode: Boolean)
+    private var mobileAdSettingsCache: CacheEntry<MobileAdSettings>? = null
+    private val adSettingsMutex = kotlinx.coroutines.sync.Mutex()
+
+    suspend fun getMobileAdSettings(): MobileAdSettings = adSettingsMutex.withLock {
+        mobileAdSettingsCache.validOrNull()?.let { return@withLock it }
+        val result = try {
+            val obj = JsonParsers.unwrapObject(api.getSettings()) ?: return@withLock MobileAdSettings(null, null, false)
+            fun setting(key: String) = JsonParsers.str(obj, key, key.uppercase())
+            fun enabled(key: String) = setting(key).lowercase() !in listOf("false", "0", "off", "no")
+            val test = com.maxxpixels.BuildConfig.DEBUG || setting("admob_test_mode").lowercase() in listOf("true", "1")
+            val prodBanner = "ca-app-pub-2191993313473081/9642555174"
+            val prodInterstitial = "ca-app-pub-2191993313473081/2987672632"
+            val legacyPartner = "ca-app-pub-2191993313473081/7343539365"
+            val legacyBanner = "ca-app-pub-2191993313473081/8776873716"
+            fun unit(key: String, fallback: String, testId: String, excluded: Set<String>): String {
+                if (test) return testId
+                val configured = setting(key)
+                return configured.takeIf {
+                    it.matches(Regex("ca-app-pub-[0-9]{16}/[0-9]{10}")) &&
+                        !it.startsWith("ca-app-pub-3940256099942544/") && it !in excluded
+                } ?: fallback
+            }
+            val adsEnabled = enabled("admob_enabled")
+            val banner = if (adsEnabled && enabled("admob_banner_enabled"))
+                unit("admob_banner_id", prodBanner, "ca-app-pub-3940256099942544/9214589741", setOf(legacyPartner, prodInterstitial)) else null
+            val interstitial = if (adsEnabled && enabled("admob_interstitial_enabled"))
+                unit("admob_interstitial_id", prodInterstitial, "ca-app-pub-3940256099942544/1033173712",
+                    setOf(prodBanner, legacyBanner, legacyPartner, banner.orEmpty())) else null
+            MobileAdSettings(banner, interstitial, test)
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { MobileAdSettings(null, null, false) }
+        mobileAdSettingsCache = CacheEntry(result)
+        result
+    }
+
+    fun reportMobileAdImpression(placement: String, format: String) {
+        playbackSyncScope.launch {
+            runCatching { api.reportAdEvent(buildJsonObject {
+                put("provider_code", "admob")
+                put("event_type", "IMPRESSION")
+                put("metadata", buildJsonObject { put("placement", placement); put("format", format); put("platform", "ANDROID") })
+            }) }
+        }
     }
 
     // ── Branding & Settings ─────────────────────────────────────────────────
@@ -370,6 +421,16 @@ class MaxxRepository(
         return arr.mapNotNull { (it as? JsonObject)?.let { obj -> parseDevice(obj, currentId) } }
     }
 
+    suspend fun linkTv(rawCode: String): ApiResult<Unit> {
+        val code = rawCode.uppercase().filter { it in 'A'..'Z' || it in '0'..'9' }
+        if (!code.matches(Regex("[A-HJ-NP-Z2-9]{6}"))) return ApiResult.Error("Enter the six-character code displayed on your TV.")
+        return try {
+            val response = api.activateTv(buildJsonObject { put("code", code) })
+            checkEnvelopeError(response)?.let { return ApiResult.Error(it) }
+            ApiResult.Success(Unit)
+        } catch (e: Throwable) { extractError(e) }
+    }
+
     suspend fun getDevices(): ApiResult<List<com.maxxpixels.data.model.DeviceItem>> {
         return try {
             // Ensure this device is registered so it shows in the list even
@@ -491,9 +552,10 @@ class MaxxRepository(
 
             val progress = JsonParsers.unwrapArray(cwRes)
                 .map(JsonParsers::parseCatalogItem)
-                .filter { it.language.isBlank() || it.language.isNotBlank() }
+                .distinctBy { it.id }
             val subscriber = sessionManager.session.value?.hasActiveSubscription == true
             val heroItems = mutableListOf<CatalogItem>()
+            var emittedHistory = false
             val cmsSections = JsonParsers.unwrapArray(sectionRes).mapNotNull { secObj ->
                 val id = JsonParsers.long(secObj, "id")
                 val title = JsonParsers.str(secObj, "title", "name").trim()
@@ -509,6 +571,10 @@ class MaxxRepository(
                     .orEmpty()
                 val items = rows.filter { typeId == 0 || it.typeId == typeId || it.videoType == typeId }
                 if (items.isEmpty()) return@mapNotNull null
+                if (resume) {
+                    if (emittedHistory) return@mapNotNull null
+                    emittedHistory = true
+                }
                 if (kind == "HERO_BANNER") {
                     heroItems.addAll(items)
                     return@mapNotNull null
@@ -521,7 +587,7 @@ class MaxxRepository(
                 val sectionCategoryId = JsonParsers.int(secObj, "categoryId", "category_id")
                 HomeSection(
                     id = id,
-                    title = title,
+                    title = if (resume) "Continue Watching" else title,
                     isLandscape = layout == "landscape" || layout == "horizontal",
                     items = if (kind == "TOP_10") items.take(10) else items,
                     isResume = resume,
@@ -714,6 +780,23 @@ class MaxxRepository(
         runCatching { api.markAllNotificationsRead(buildJsonObject {}) }
     }
 
+    suspend fun refreshAccountProfile() {
+        val userId = sessionManager.session.value?.id ?: return
+        try {
+            val root = JsonParsers.unwrapObject(api.getProfile()) ?: return
+            val remote = JsonParsers.parseUser(root)
+            val current = sessionManager.session.value ?: return
+            if (current.id != userId || remote.id != userId) return
+            // Preserve the latest local auth tokens and subscription state.
+            sessionManager.saveSession(current.copy(
+                fullName = remote.fullName.ifBlank { current.fullName },
+                email = remote.email,
+                phoneNumber = remote.phoneNumber.ifBlank { current.phoneNumber },
+                avatarUrl = remote.avatarUrl
+            ))
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Keep the last verified profile offline. */ }
+    }
+
     suspend fun updateProfile(
         fullName: String,
         email: String,
@@ -813,6 +896,25 @@ class MaxxRepository(
         return runCatching {
             JsonParsers.unwrapArray(api.getMyTvodPurchases()).map(JsonParsers::parseCatalogItem)
         }.getOrDefault(emptyList())
+    }
+
+    /** A Home rail is a curated CMS collection, not a generic content category. */
+    suspend fun getBrowseItems(sectionId: Long, typeId: Int, categoryId: Int): ApiResult<List<CatalogItem>> {
+        return try {
+            val rows = if (sectionId > 0) {
+                JsonParsers.unwrapArray(api.getSectionItems(sectionId)).map(JsonParsers::parseCatalogItem)
+            } else {
+                when (val res = loadHomeCatalog(typeId = typeId)) {
+                    is ApiResult.Success -> res.data.banners + res.data.sections.filterNot { it.isResume }.flatMap { it.items }
+                    is ApiResult.Error -> return res
+                }
+            }
+            ApiResult.Success(rows.filter { item ->
+                item.id > 0 &&
+                    (typeId == 0 || item.typeId == typeId || item.videoType == typeId) &&
+                    (sectionId > 0 || categoryId == 0 || item.categoryId == categoryId)
+            }.distinctBy { it.id })
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { extractError(e) }
     }
 
     suspend fun getCategoryItems(typeId: Int, categoryId: Int = 0, language: String? = null): List<CatalogItem> {
@@ -1013,7 +1115,7 @@ class MaxxRepository(
         return try {
             val body = buildJsonObject {
                 put("content_id", contentId)
-                put("video_id", episodeId ?: contentId)
+                put("video_id", contentId)
                 put("video_type", if (episodeId != null) 2 else 1)
                 put("device", "mobile")
                 put("device_type", "ANDROID")
@@ -1035,6 +1137,7 @@ class MaxxRepository(
                     durationSeconds = JsonParsers.int(obj, "durationSeconds", "duration_seconds"),
                     showAds = JsonParsers.bool(obj, "showAds", "show_ads"),
                     vastTagUrl = JsonParsers.str(obj, "vastTagUrl", "vast_tag_url").takeIf { it.isNotBlank() },
+                    adBreaks = com.maxxpixels.shared.ads.parseAdBreaks(obj),
                     isHls = url.contains(".m3u8", true) || url.contains("manifest", true)
                 )
             )
@@ -1043,31 +1146,60 @@ class MaxxRepository(
         }
     }
 
-    suspend fun sendHeartbeat(sessionToken: String, contentId: Long, posSec: Int, durSec: Int) {
-        if (sessionToken.isBlank() || posSec <= 0) return
-        runCatching {
-            api.sendHeartbeat(buildJsonObject {
-                put("sessionToken", sessionToken)
-                put("contentId", contentId)
-                put("positionSeconds", posSec)
-                put("currentPositionSeconds", posSec)
-                put("durationSeconds", durSec)
-                put("totalDurationSeconds", durSec)
-                put("deviceType", "ANDROID")
-            })
+    private val playbackSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun reportVideoAd(contentId: Long, sessionToken: String, item: com.maxxpixels.shared.ads.AdBreak, ad: com.maxxpixels.shared.ads.AdCreative, event: String) {
+        playbackSyncScope.launch {
+            runCatching { api.reportAdEvent(buildJsonObject {
+                put("content_id", contentId)
+                put("session_token", sessionToken)
+                put("provider_code", ad.provider)
+                put("event_type", event)
+                item.campaignId?.let { put("campaign_id", it) }
+                put("metadata", """{"platform":"ANDROID","placement":"${item.placement}"}""")
+            }) }
         }
     }
 
-    suspend fun stopPlayback(sessionToken: String, contentId: Long, posSec: Int, durSec: Int) {
-        if (sessionToken.isBlank()) return
-        runCatching {
-            api.stopPlayback(buildJsonObject {
+    suspend fun sendHeartbeat(sessionToken: String, contentId: Long, episodeId: Long?, posSec: Int, durSec: Int): String? {
+        if (sessionToken.isBlank()) return "Playback session unavailable"
+        return try {
+            val response = api.sendHeartbeat(buildJsonObject {
                 put("sessionToken", sessionToken)
                 put("contentId", contentId)
+                if (episodeId != null) put("episodeId", episodeId)
                 put("positionSeconds", posSec)
                 put("durationSeconds", durSec)
                 put("deviceType", "ANDROID")
             })
+            val obj = JsonParsers.unwrapObject(response)
+            if (JsonParsers.str(obj, "status") == "revoked" || (obj?.containsKey("active") == true && !JsonParsers.bool(obj, "active"))) {
+                JsonParsers.str(obj, "message").ifBlank { "Playback access ended. Please sign in or start again." }
+            } else null
+        } catch (e: CancellationException) { throw e } catch (e: HttpException) {
+            if (e.code() in listOf(401, 403, 404)) "Playback access ended. Please sign in or start again." else null
+        } catch (_: Exception) { null }
+    }
+
+    suspend fun syncPlaybackStop(sessionToken: String, contentId: Long, episodeId: Long?, posSec: Int, durSec: Int) {
+        if (sessionToken.isBlank()) return
+        api.stopPlayback(buildJsonObject {
+            put("sessionToken", sessionToken)
+            put("contentId", contentId)
+            if (episodeId != null) put("episodeId", episodeId)
+            put("positionSeconds", posSec)
+            put("durationSeconds", durSec)
+            put("deviceType", "ANDROID")
+        })
+        homeCache.clear()
+    }
+
+    fun stopPlayback(sessionToken: String, contentId: Long, episodeId: Long?, posSec: Int, durSec: Int) {
+        if (sessionToken.isBlank()) return
+        val userId = sessionManager.session.value?.id
+        playbackSyncScope.launch {
+            if (sessionManager.session.value?.id != userId) return@launch
+            runCatching { syncPlaybackStop(sessionToken, contentId, episodeId, posSec, durSec) }
         }
     }
 

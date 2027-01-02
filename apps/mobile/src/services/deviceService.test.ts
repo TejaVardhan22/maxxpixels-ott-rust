@@ -1,5 +1,5 @@
 import { ApiClient } from './apiClient';
-import { listActiveDevices, revokeDevice } from './deviceService';
+import { listActiveDevices, revokeDevice, linkTv } from './deviceService';
 
 jest.mock('react-native-device-info', () => ({}));
 
@@ -24,4 +24,16 @@ it('signs out only the selected device using its encoded ID', async () => {
 
   expect(remove).toHaveBeenCalledTimes(1);
   expect(remove).toHaveBeenCalledWith('devices/browser%20device%3F1');
+});
+
+it('normalizes a TV code and approves pairing using the authenticated API', async () => {
+  const post = jest.spyOn(ApiClient, 'postApi').mockResolvedValue({ status: 200 });
+  await linkTv('ab-cd23');
+  expect(post).toHaveBeenCalledWith('auth/tv/activate', { code: 'ABCD23' });
+});
+
+it('rejects invalid codes without requesting activation', async () => {
+  const post = jest.spyOn(ApiClient, 'postApi').mockResolvedValue({});
+  await expect(linkTv('123')).rejects.toThrow('six-character');
+  expect(post).not.toHaveBeenCalled();
 });

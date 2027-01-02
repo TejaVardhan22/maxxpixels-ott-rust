@@ -69,6 +69,9 @@ interface MaxxApiService {
     @POST("devices/register")
     suspend fun registerDevice(@Body body: JsonObject): JsonElement
 
+    @POST("auth/tv/activate")
+    suspend fun activateTv(@Body body: JsonObject): JsonElement
+
     @GET("devices")
     suspend fun getDevices(): JsonElement
 
@@ -93,6 +96,12 @@ interface MaxxApiService {
     suspend fun getSections(
         @Query("typeId") typeId: Int? = null,
         @Query("language") language: String? = null
+    ): JsonElement
+
+    @GET("cms/sections")
+    suspend fun getSectionItems(
+        @Query("section_id") sectionId: Long,
+        @Query("compact") compact: Int = 1
     ): JsonElement
 
     @GET("categories")
@@ -130,6 +139,9 @@ interface MaxxApiService {
     // ── Playback, Heartbeat & Telemetry ─────────────────────────────────────
     @POST("video/play")
     suspend fun authorizePlayback(@Body body: JsonObject): JsonElement
+
+    @POST("ads/events")
+    suspend fun reportAdEvent(@Body body: JsonObject): JsonElement
 
     @POST("playback/heartbeat")
     suspend fun sendHeartbeat(@Body body: JsonObject): JsonElement

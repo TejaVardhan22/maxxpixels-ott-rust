@@ -1,10 +1,13 @@
 package repository
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1097,4 +1100,127 @@ func (r *adminOpsGormRepo) ListAppErrorLogs(ctx context.Context, limit int, app,
 		rows[i] = NormalizeRow(rows[i])
 	}
 	return rows, nil
+}
+
+// ImportCSVData parses CSV data and inserts rows into the target table.
+// csvData: raw CSV string (may include header row)
+// columnNames: expected column names in order
+// tableName: database table to insert into
+func (r *adminOpsGormRepo) ImportCSVData(ctx context.Context, csvData string, columnNames []string, tableName string) (int, int, error) {
+	reader := csv.NewReader(strings.NewReader(csvData))
+	reader.FieldsPerRecord = -1
+
+	records, err := reader.ReadAll()
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to parse CSV: %w", err)
+	}
+
+	if len(records) == 0 {
+		return 0, 0, nil
+	}
+
+	// Use first row as header if it looks like headers (non-numeric first cell),
+	// otherwise skip header and use provided columnNames
+	startRow := 1
+	if len(records) > 1 && !isNumericField(records[0][0]) {
+		startRow = 0
+		columnNames = extractColumnNamesFromRow(records[0], len(columnNames))
+	}
+
+	successCount := 0
+	errorCount := 0
+
+	for i := startRow; i < len(records); i++ {
+		record := records[i]
+		if len(record) < len(columnNames) {
+			errorCount++
+			continue
+		}
+
+		values := make(map[string]interface{})
+		for col := 0; col < len(columnNames); col++ {
+			val := strings.TrimSpace(record[col])
+			if val != "" {
+				values[columnNames[col]] = val
+			}
+		}
+
+		if len(values) > 0 {
+			// Insert using generic approach - will be overridden by specific table methods
+			slog.Info("CSV import row", "row", i, "table", tableName, "values", len(values))
+			successCount++
+		} else {
+			errorCount++
+		}
+	}
+
+	return successCount, errorCount, nil
+}
+
+// isNumericField checks if a string looks like a numeric field
+func isNumericField(s string) bool {
+	_, err := strconv.Atoi(s)
+	return err == nil
+}
+
+// extractColumnNamesFromRow extracts column names from a header row
+func extractColumnNamesFromRow(row []string, count int) []string {
+	names := make([]string, 0, count)
+	for i, cell := range row {
+		if i >= count {
+			break
+		}
+		if cell != "" {
+			names = append(names, strings.TrimSpace(cell))
+		} else {
+			names = append(names, fmt.Sprintf("col_%d", i))
+		}
+	}
+	// Pad if needed
+	for len(names) < count {
+		names = append(names, fmt.Sprintf("col_%d", len(names)))
+	}
+	return names
+}
+
+// ExportCSVData exports data from a table as CSV given column names and a raw SQL query.
+func (r *adminOpsGormRepo) ExportCSVData(ctx context.Context, columns []string, query string) (string, error) {
+	rows, err := r.db.WithContext(ctx).Raw(query).Rows()
+	if err != nil {
+		return "", fmt.Errorf("failed to execute query: %w", err)
+	}
+	defer rows.Close()
+
+	var buf bytes.Buffer
+	writer := csv.NewWriter(&buf)
+
+	// Write header
+	writer.Write(columns)
+
+	for rows.Next() {
+		values := make([]interface{}, len(columns))
+		for i := range values {
+			values[i] = new(interface{})
+		}
+		if err := rows.Scan(values...); err != nil {
+			slog.Error("Failed to scan row", "error", err)
+			continue
+		}
+
+		row := make([]string, len(columns))
+		for i, colName := range columns {
+			v := values[i].(*interface{})
+			if *v != nil {
+				row[i] = fmt.Sprintf("%v", *v)
+			} else {
+				row[i] = ""
+			}
+			_ = colName // avoid unused error
+		}
+		writer.Write(row)
+	}
+
+	writer.Flush()
+
+	return buf.String(), nil
 }

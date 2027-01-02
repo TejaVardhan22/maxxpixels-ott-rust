@@ -169,7 +169,7 @@ func (c *CatalogController) HomeIntroVideo(w http.ResponseWriter, r *http.Reques
 }
 
 func (c *CatalogController) HomePortalBanners(w http.ResponseWriter, r *http.Request) {
-	rows, _ := c.svc.ListActivePortalBanners(r.Context(), r.URL.Query().Get("portalKey"))
+	rows, _ := c.svc.ListActivePortalBanners(r.Context(), r.URL.Query().Get("portalKey"), r.URL.Query().Get("language"))
 	WriteJSON(w, map[string]interface{}{"banners": rows, "data": rows, "items": rows, "result": rows})
 }
 

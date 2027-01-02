@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/maxxpixels/go-monolith/pkg/models"
@@ -1263,11 +1264,15 @@ func (r *GormPortalBannerRepository) GetByID(ctx context.Context, id int64) (*mo
 	}
 	return &pb, nil
 }
-func (r *GormPortalBannerRepository) List(ctx context.Context, activeOnly bool) ([]*models.PortalBanner, error) {
+func (r *GormPortalBannerRepository) List(ctx context.Context, activeOnly bool, language string) ([]*models.PortalBanner, error) {
 	var items []*models.PortalBanner
 	q := r.dbFor(ctx).Model(&models.PortalBanner{})
 	if activeOnly {
 		q = q.Where("is_active = ?", true)
+	}
+	// Filter portal banners by language/portal
+	if p := strings.TrimSpace(language); p != "" && !strings.EqualFold(p, "ALL") {
+		q = q.Where("UPPER(portal_key) LIKE ?", "%"+p+"%")
 	}
 	if err := q.Order("display_order ASC, created_at DESC").Find(&items).Error; err != nil {
 		return nil, fmt.Errorf("portal banner list: %w", err)

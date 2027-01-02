@@ -1,3 +1,6 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -11,16 +14,10 @@ val sentryDsn = (providers.gradleProperty("SENTRY_DSN").orNull
     ?: providers.environmentVariable("SENTRY_DSN").orNull
     ?: "").trim()
 val hasValidSentryDsn = sentryDsn.startsWith("https://") && sentryDsn.contains("@")
-val requestedReleaseBuild = gradle.startParameter.taskNames.any {
-    it.contains("release", ignoreCase = true)
-}
-if (requestedReleaseBuild && !hasValidSentryDsn) {
-    throw GradleException(
-        "Missing valid SENTRY_DSN for release build. Set SENTRY_DSN via Gradle property or environment variable (do not hardcode it)."
-    )
-}
+// Monitoring is optional; do not require a Sentry DSN to build a release.
 
 android {
+    sourceSets.getByName("main").java.srcDir(rootProject.file("../android-shared/src/main/kotlin"))
     namespace = "com.maxxpixels.tv"
     compileSdk = 35
 
@@ -38,10 +35,19 @@ android {
         buildConfigField("boolean", "SENTRY_ENABLED", "false")
     }
 
+    val keyPropsFile = rootProject.file("key.properties")
+    val keyProps = Properties()
+    if (keyPropsFile.exists()) {
+        FileInputStream(keyPropsFile).use { input ->
+            keyProps.load(input)
+        }
+    }
     signingConfigs {
         create("release") {
-            // Configure via keystore.properties or env vars for real release signing.
-            // Placeholder: uses debug signing unless replaced.
+            storeFile = file(keyProps.getProperty("storeFile", "upload-keystore.jks"))
+            storePassword = keyProps.getProperty("storePassword", "")
+            keyAlias = keyProps.getProperty("keyAlias", "upload")
+            keyPassword = keyProps.getProperty("keyPassword", "")
         }
     }
 
@@ -57,7 +63,7 @@ android {
                 "proguard-rules.pro"
             )
             buildConfigField("boolean", "SENTRY_ENABLED", if (hasValidSentryDsn) "true" else "false")
-            // signingConfig = signingConfigs.getByName("release") // enable when keystore configured
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 

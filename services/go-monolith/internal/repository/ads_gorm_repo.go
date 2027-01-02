@@ -45,6 +45,17 @@ func (r *adsGormRepo) GetContentTargetingMeta(ctx context.Context, contentID int
 	return content.OriginalLanguageCode, content.ContentType, content.Monetization
 }
 
+func (r *adsGormRepo) GetContentVASTTag(ctx context.Context, contentID int64) (string, error) {
+	var vastTagURL string
+	err := r.db.WithContext(ctx).Table("contents").
+		Select("COALESCE(vast_tag_url, '')").
+		Where("id = ? AND UPPER(status) = 'PUBLISHED'", contentID).Scan(&vastTagURL).Error
+	if err != nil {
+		return "", err
+	}
+	return vastTagURL, nil
+}
+
 func (r *adsGormRepo) ListCampaigns(ctx context.Context) ([]map[string]interface{}, error) {
 	rows := make([]map[string]interface{}, 0)
 	err := r.db.WithContext(ctx).Table("ad_campaigns").Order("id DESC").Limit(200).Find(&rows).Error

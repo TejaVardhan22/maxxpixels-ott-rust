@@ -102,7 +102,9 @@ fun ProfileScreen(
 
     LaunchedEffect(session?.id) {
         if (session?.isLoggedIn == true) {
-            watchlist = repository.getWatchlist()
+            repository.refreshAccountProfile()
+            repository.syncSubscription()
+            watchlist = repository.getWatchlist(forceRefresh = true)
         }
     }
 
@@ -375,7 +377,7 @@ fun ProfileScreen(
                         icon = Icons.Filled.PhoneAndroid,
                         iconTint = Color(0xFF60A5FA),
                         title = "Devices",
-                        subtitle = "Manage signed-in devices",
+                        subtitle = "Link a TV or manage signed-in devices",
                         onClick = onOpenDevices
                     )
                 }

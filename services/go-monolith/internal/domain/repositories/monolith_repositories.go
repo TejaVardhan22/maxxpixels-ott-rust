@@ -144,7 +144,7 @@ type CatalogAdminRepository interface {
 	ReorderSections(ctx context.Context, ids []int64) error
 	ListPublishedByLanguage(ctx context.Context, where string, args []interface{}) ([]map[string]interface{}, error)
 	GetActiveIntroVideo(ctx context.Context) (map[string]interface{}, error)
-	ListActivePortalBanners(ctx context.Context, portalKey string) ([]map[string]interface{}, error)
+	ListActivePortalBanners(ctx context.Context, portalKey string, language string) ([]map[string]interface{}, error)
 	ListLegalPages(ctx context.Context) ([]map[string]interface{}, error)
 	GetLegalPageBySlug(ctx context.Context, slug string) (map[string]interface{}, error)
 	ListPublicBanners(ctx context.Context, activeOnly bool, platform string) ([]map[string]interface{}, error)
@@ -215,10 +215,10 @@ type PlaybackAdminRepository interface {
 	UpdatePlaybackSession(ctx context.Context, userID int64, sessionTok string, updates map[string]interface{}) (int64, error)
 	GetUserActivePlanLimits(ctx context.Context, userID int64) DevicePlanLimits
 	IsUserDeviceRevoked(ctx context.Context, userID int64, deviceID string) bool
-	GetPlaybackSessionMeta(ctx context.Context, sessionTok string) (userID int64, deviceID string, isActive bool)
+	GetPlaybackSessionMeta(ctx context.Context, sessionTok string) (userID int64, deviceID string, isActive bool, episodeID int64, durationSeconds int64)
 	PlaybackMediaAllowed(ctx context.Context, sessionID string, userID int64) (bool, error)
 	PlaybackEntitlementDenial(ctx context.Context, sessionID string, userID int64) (string, error)
-	GetWatchHistoryResumePosition(ctx context.Context, userID, contentID int64) int64
+	GetWatchHistoryResumePosition(ctx context.Context, userID, contentID, episodeID int64) int64
 	UpsertWatchHistory(ctx context.Context, uid, pid, contentID, episodeID, posSecs, durSecs int64, pct float64, completed bool, now time.Time) error
 	DeleteWatchHistory(ctx context.Context, userID, contentID int64) error
 	ListContinueWatching(ctx context.Context, userID int64) ([]map[string]interface{}, error)
@@ -325,6 +325,7 @@ type CommerceAdminRepository interface {
 type AdsAdminRepository interface {
 	ListActiveCampaigns(ctx context.Context) ([]map[string]interface{}, error)
 	GetContentTargetingMeta(ctx context.Context, contentID int64) (langCode, contentType, monetization string)
+	GetContentVASTTag(ctx context.Context, contentID int64) (string, error)
 	ListCampaigns(ctx context.Context) ([]map[string]interface{}, error)
 	ListProviders(ctx context.Context) ([]map[string]interface{}, error)
 	CreateProvider(ctx context.Context, body map[string]interface{}) (map[string]interface{}, error)

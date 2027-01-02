@@ -258,12 +258,14 @@ func (s *Store) ActivateTVPair(ctx context.Context, key, payload string) (bool, 
 var readTVPairOnceScript = redis.NewScript(`
 local value = redis.call('GET', KEYS[1])
 if not value then return '' end
-if cjson.decode(value).status == 'ACTIVATED' then
+local session = cjson.decode(value)
+if session.pollDigest and session.pollDigest ~= '' and session.pollDigest ~= ARGV[1] then return '' end
+if session.status == 'ACTIVATED' then
   redis.call('DEL', KEYS[1])
 end
 return value
 `)
 
-func (s *Store) ReadTVPairOnce(ctx context.Context, key string) (string, error) {
-	return readTVPairOnceScript.Run(ctx, s.client, []string{key}).Text()
+func (s *Store) ReadTVPairOnce(ctx context.Context, key, pollDigest string) (string, error) {
+	return readTVPairOnceScript.Run(ctx, s.client, []string{key}, pollDigest).Text()
 }

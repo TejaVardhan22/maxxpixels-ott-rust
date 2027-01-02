@@ -29,7 +29,7 @@ class PlaybackStopWorker @Inject constructor(
         val durSec = inputData.getInt("durationSeconds", 0)
 
         return runBlocking {
-            when (val res = try { repository.stopPlayback(sessionToken, contentId, posSec, durSec); ApiResult.Success(true) } catch (e: Exception) {
+            when (val res = try { repository.syncPlaybackStop(sessionToken, contentId, inputData.getLong("episodeId", 0L).takeIf { it > 0 }, posSec, durSec); ApiResult.Success(true) } catch (e: Exception) {
                 ApiResult.Error(e.message ?: "stop failed")
             }) {
                 is ApiResult.Success -> Result.success()
@@ -40,10 +40,11 @@ class PlaybackStopWorker @Inject constructor(
 
     companion object {
         const val TAG = "PlaybackStopWorker"
-        fun workData(sessionToken: String, contentId: Long, posSec: Int, durSec: Int): Data {
+        fun workData(sessionToken: String, contentId: Long, posSec: Int, durSec: Int, episodeId: Long? = null): Data {
             return Data.Builder()
                 .putString("sessionToken", sessionToken)
                 .putLong("contentId", contentId)
+                .putLong("episodeId", episodeId ?: 0L)
                 .putInt("positionSeconds", posSec)
                 .putInt("durationSeconds", durSec)
                 .build()
@@ -67,7 +68,7 @@ class WatchHistoryWorker @Inject constructor(
         val durSec = inputData.getInt("durationSeconds", 0)
 
         return runBlocking {
-            when (val res = try { repository.sendHeartbeat(sessionToken, contentId, posSec, durSec); ApiResult.Success(true) } catch (e: Exception) {
+            when (val res = try { repository.sendHeartbeat(sessionToken, contentId, inputData.getLong("episodeId", 0L).takeIf { it > 0 }, posSec, durSec); ApiResult.Success(true) } catch (e: Exception) {
                 ApiResult.Error(e.message ?: "heartbeat failed")
             }) {
                 is ApiResult.Success -> Result.success()
@@ -78,10 +79,11 @@ class WatchHistoryWorker @Inject constructor(
 
     companion object {
         const val TAG = "WatchHistoryWorker"
-        fun workData(sessionToken: String, contentId: Long, posSec: Int, durSec: Int): Data {
+        fun workData(sessionToken: String, contentId: Long, posSec: Int, durSec: Int, episodeId: Long? = null): Data {
             return Data.Builder()
                 .putString("sessionToken", sessionToken)
                 .putLong("contentId", contentId)
+                .putLong("episodeId", episodeId ?: 0L)
                 .putInt("positionSeconds", posSec)
                 .putInt("durationSeconds", durSec)
                 .build()

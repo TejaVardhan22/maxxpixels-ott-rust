@@ -49,6 +49,7 @@ export default function TvActivatePage() {
   const { user, isLoggedIn } = useStoredUser();
   const [digits, setDigits] = useState<string[]>(Array(CODE_LEN).fill(''));
   const [submitting, setSubmitting] = useState(false);
+  const [pairingRedirect, setPairingRedirect] = useState('/tvactivate');
   const [generatingTest, setGeneratingTest] = useState(false);
   const [testCode, setTestCode] = useState('');
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -70,6 +71,15 @@ export default function TvActivatePage() {
       return (json?.data ?? json?.result ?? json) as DeviceSummaryResponse;
     },
   });
+
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get('code') ?? '';
+    const code = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (/^[A-HJ-NP-Z2-9]{6}$/.test(code)) {
+      setDigits(code.split(''));
+      setPairingRedirect(`/tvactivate?code=${encodeURIComponent(code)}`);
+    }
+  }, []);
 
   useEffect(() => {
     if (isLoggedIn) {
@@ -134,7 +144,7 @@ export default function TvActivatePage() {
     event.preventDefault();
     if (!user?.id) return;
 
-    if (fullCode.length < 4) {
+    if (!/^[A-HJ-NP-Z2-9]{6}$/.test(fullCode)) {
       setError('Enter the 6-character pairing code shown on your Smart TV.');
       return;
     }
@@ -262,7 +272,7 @@ export default function TvActivatePage() {
             Sign in on web first, then enter the 6-character pairing code displayed on your TV screen.
           </p>
           <Link
-            href="/login?redirect=/tvactivate"
+            href={`/login?redirect=${encodeURIComponent(pairingRedirect)}`}
             className="mt-6 inline-flex h-11 items-center gap-2 rounded-full bg-gradient-to-r from-[#FF6D2E] to-[#FF5500] px-8 text-sm font-bold text-white shadow-[0_6px_22px_rgba(255,109,46,0.4)] transition hover:brightness-110"
           >
             Sign In

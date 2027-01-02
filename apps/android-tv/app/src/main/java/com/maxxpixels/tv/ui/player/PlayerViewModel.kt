@@ -46,6 +46,10 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    fun reportVideoAd(item: com.maxxpixels.shared.ads.AdBreak, ad: com.maxxpixels.shared.ads.AdCreative, event: String) {
+        playbackRepository.reportVideoAd(contentId, _state.value.playback?.sessionId, item, ad, event)
+    }
+
     fun startProgress(getPositionSeconds: () -> Int, getDurationSeconds: () -> Int) {
         progressJob?.cancel()
         progressJob = viewModelScope.launch {
@@ -53,9 +57,11 @@ class PlayerViewModel @Inject constructor(
                 delay(15000)
                 val pos = getPositionSeconds()
                 val dur = getDurationSeconds()
-                if (dur > 0) {
-                    playbackRepository.heartbeat(contentId, episodeId, pos)
-                    playbackRepository.updateProgress(contentId, episodeId, pos, dur, completed = pos >= dur - 10)
+                val token = _state.value.playback?.sessionId
+                val error = playbackRepository.heartbeat(token, contentId, episodeId, pos, dur)
+                if (error != null) {
+                    _state.value = _state.value.copy(error = error)
+                    break
                 }
             }
         }
@@ -63,12 +69,7 @@ class PlayerViewModel @Inject constructor(
 
     fun reportStop(positionSeconds: Int, durationSeconds: Int) {
         progressJob?.cancel()
-        viewModelScope.launch {
-            if (durationSeconds > 0) {
-                playbackRepository.updateProgress(contentId, episodeId, positionSeconds, durationSeconds, completed = positionSeconds >= durationSeconds - 10)
-            }
-            playbackRepository.stop(contentId, episodeId, positionSeconds)
-        }
+        playbackRepository.stop(_state.value.playback?.sessionId, contentId, episodeId, positionSeconds, durationSeconds)
     }
 
     override fun onCleared() {

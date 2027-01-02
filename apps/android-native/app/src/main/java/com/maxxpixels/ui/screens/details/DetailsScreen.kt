@@ -78,6 +78,7 @@ import com.maxxpixels.ui.components.ApiDisconnectView
 import com.maxxpixels.ui.components.ShimmerBox
 import com.maxxpixels.ui.components.bounceClick
 import com.maxxpixels.ui.screens.home.PortraitPosterCard
+import com.maxxpixels.ui.components.MaxxAdsBanner
 import com.maxxpixels.ui.theme.MaxxColors
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -178,7 +179,7 @@ fun DetailsScreen(
                     coroutineScope {
                         val wlDeferred = async {
                             if (session?.isLoggedIn == true) {
-                                runCatching { repository.getWatchlist().any { it.id == contentId } }.getOrDefault(false)
+                                runCatching { repository.getWatchlist(forceRefresh = true).any { it.id == contentId } }.getOrDefault(false)
                             } else false
                         }
                         val epsDeferred = async {
@@ -846,6 +847,7 @@ fun DetailsScreen(
                     // Tab Body
                     when (activeTab) {
                         0 -> {
+                            MaxxAdsBanner(repository, "details")
                             if (related.isEmpty()) {
                                 Text(
                                     text = "No similar titles available yet.",

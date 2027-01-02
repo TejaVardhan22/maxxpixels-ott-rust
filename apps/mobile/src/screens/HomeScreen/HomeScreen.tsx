@@ -4,7 +4,11 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
+  Text,
   View,
+  TouchableOpacity,
+  Image,
+  Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect, useIsFocused } from '@react-navigation/native';
@@ -20,6 +24,7 @@ import { ContentRail, RailVariant } from '../../components/ContentRail';
 import { LiveChannelRail } from '../../components/LiveChannelRail';
 import { isKannadaLiveChannel, listLiveChannels, type LiveChannel } from '../../services/liveChannelService';
 import { useHomeCatalog } from '../../hooks/useHomeCatalog';
+import { useAuth } from '../../context/AuthContext';
 import {
   MAIN_TYPE_IDS,
   PortalPill,
@@ -47,6 +52,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
   const isFocused = useIsFocused();
+  const { user } = useAuth();
 
   const {
     portalMode,
@@ -81,7 +87,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     .filter(channel => isKannadaLiveChannel(channel) === (portalMode === 'kannada'))
     .sort((a, b) => Number(b.isLive) - Number(a.isLive));
 
-  const visibleRails = homeRails.filter(rail => !rail.live || portalLiveChannels.length > 0);
+  // Prioritize continue watching rail at the top, then other sections
+  const continueWatchingRail = homeRails.find(rail => rail.showProgress);
+  const otherRails = homeRails.filter(rail => !rail.showProgress && !rail.live);
+
+  const visibleRails = [
+    continueWatchingRail?.showProgress ? continueWatchingRail : null,
+    ...otherRails.filter(rail => rail.items && rail.items.length > 0),
+  ].filter(Boolean) as typeof otherRails;
 
   const featuredTitle = useMemo((): string => {
     const typeName = activeHomeType.label;
@@ -148,6 +161,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           onUpgradePress={() => navigation.navigate('Subscription')}
         />
 
+        {/* 2. PROFILE AVATAR ROW */}
+        <View style={styles.profileRow}>
+          <TouchableOpacity
+            activeOpacity={0.8}
+            onPress={() => navigation.navigate('Profile')}
+            style={styles.profileTouchable}
+          >
+            <Image
+              source={user?.image ? { uri: user.image } : require('../../assets/images/profile.png')}
+              style={styles.profileImage}
+            />
+            {user?.fullName && <Text style={styles.profileName}>{user?.fullName}</Text>}
+          </TouchableOpacity>
+        </View>
+
         {/* 3. HERO BANNER CAROUSEL (Strictly filtered by Portal + Language + Main Type) */}
         <HeroCarousel
           items={heroBanners}
@@ -173,6 +201,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           />
         ) : (
           <>
+            {/* Continue Watching rail - always first if available */}{continueWatchingRail?.showProgress ? (
+              <ContentRail
+                key={continueWatchingRail!.key}
+                title={continueWatchingRail!.title}
+                items={continueWatchingRail!.items}
+                showProgress={continueWatchingRail!.showProgress}
+                isLandscape={continueWatchingRail!.landscape}
+                isSquare={continueWatchingRail!.square}
+                variant={RailVariant.standard}
+                onItemPress={(item) => navigation.navigate('Details', { movie: item })}
+                onSeeAllPress={() => navigation.navigate('CategoryContent', { title: continueWatchingRail!.title, initialItems: continueWatchingRail!.items })}
+              />
+            ) : null}
+
             {visibleRails.map((rail) => rail.live ? (
               <LiveChannelRail
                 key={rail.key}
@@ -228,6 +270,28 @@ const styles = StyleSheet.create({
     paddingVertical: 48,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  profileRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginHorizontal: 16,
+    marginBottom: 8,
+  },
+  profileTouchable: {
+    borderRadius: 20,
+    padding: 4,
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+  },
+  profileImage: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+  },
+  profileName: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    marginLeft: 8,
+    fontWeight: '600',
   },
 });
 

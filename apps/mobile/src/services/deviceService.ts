@@ -191,3 +191,9 @@ export async function listActiveDevices(): Promise<ActiveDevice[]> {
 export async function revokeDevice(deviceId: string): Promise<void> {
   await ApiClient.deleteApi(`devices/${encodeURIComponent(deviceId)}`);
 }
+
+export async function linkTv(rawCode: string): Promise<void> {
+  const code = rawCode.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!/^[A-HJ-NP-Z2-9]{6}$/.test(code)) throw new Error('Enter the six-character code displayed on your TV.');
+  await ApiClient.postApi('auth/tv/activate', { code });
+}

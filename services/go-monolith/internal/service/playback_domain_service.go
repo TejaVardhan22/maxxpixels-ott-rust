@@ -112,7 +112,9 @@ func (s *PlaybackDomainService) upsertWatchHistory(ctx context.Context, uid, con
 		pct = math.Min(100, math.Round((float64(posSecs)*10000.0/float64(durSecs)))/100.0)
 	}
 	completed := pct >= 90.0
-	_ = s.repo.UpsertWatchHistory(ctx, uid, pid, contentID, episodeID, posSecs, durSecs, pct, completed, time.Now().UTC())
+	if err := s.repo.UpsertWatchHistory(ctx, uid, pid, contentID, episodeID, posSecs, durSecs, pct, completed, time.Now().UTC()); err != nil {
+		slog.Warn("watch history sync failed", "content_id", contentID, "episode_id", episodeID, "error", err)
+	}
 }
 
 // ResolveContentIDBySlug looks up a content ID by slug.
@@ -457,8 +459,7 @@ func (s *PlaybackDomainService) playVideo(ctx context.Context, uid, contentID, e
 				}
 			}
 			sessionID = reserved
-			resumePos = s.repo.GetWatchHistoryResumePosition(ctx, uid, contentID)
-			s.upsertWatchHistory(ctx, uid, contentID, episodeID, resumePos, durSecs)
+			resumePos = s.repo.GetWatchHistoryResumePosition(ctx, uid, contentID, episodeID)
 		} else {
 			_ = s.repo.CreatePlaybackSession(ctx, sessRow)
 		}
@@ -484,7 +485,7 @@ func (s *PlaybackDomainService) playVideo(ctx context.Context, uid, contentID, e
 	return map[string]interface{}{
 		"data": map[string]interface{}{
 			"authorized": streamURL != "",
-			"contentId":  contentID, "content_id": contentID, "video_id": contentID,
+			"contentId":  contentID, "content_id": contentID, "video_id": contentID, "episodeId": episodeID, "episode_id": episodeID,
 			"sessionId": sessionID, "session_id": sessionID, "session_token": sessionID, "sessionToken": sessionID,
 			"stream_url": streamURL, "streamUrl": streamURL, "hls_url": streamURL, "hlsUrl": streamURL,
 			"master_playlist_url": streamURL, "manifestUrl": streamURL,
@@ -516,9 +517,10 @@ func (s *PlaybackDomainService) Heartbeat(ctx context.Context, uid int64, body m
 	posSecs := repository.ToInt64(repository.FirstNonNil(body["currentPositionSeconds"], body["positionSeconds"], body["position_seconds"], body["progressSeconds"], body["progress_seconds"], body["position"]))
 	durSecs := repository.ToInt64(repository.FirstNonNil(body["totalDurationSeconds"], body["durationSeconds"], body["duration_seconds"], body["duration"]))
 	now := time.Now().UTC()
+	saveProgress := durSecs > 0 && posSecs > 0
 
 	if sessionTok != "" {
-		sessUID, sessDevID, sessActive := s.repo.GetPlaybackSessionMeta(ctx, sessionTok)
+		sessUID, sessDevID, sessActive, sessEpisodeID, sessDuration := s.repo.GetPlaybackSessionMeta(ctx, sessionTok)
 		if sessUID != uid {
 			return nil, NotFoundErr("Playback session not found")
 		}
@@ -527,6 +529,10 @@ func (s *PlaybackDomainService) Heartbeat(ctx context.Context, uid int64, body m
 				"status": "STOPPED", "is_active": false, "updated_at": now,
 			})
 			return map[string]interface{}{"status": "revoked", "active": false, "code": "DEVICE_REVOKED"}, nil
+		}
+		episodeID = sessEpisodeID
+		if durSecs <= 0 {
+			durSecs = sessDuration
 		}
 		claims, signed := auth.FromContext(ctx)
 		adminPreview := uid > 0 && signed && claims.IsAdmin() && claims.LoginMethod == auth.PortalAdminTOTP && s.repo.IsAdminUser(ctx, uid)
@@ -552,7 +558,7 @@ func (s *PlaybackDomainService) Heartbeat(ctx context.Context, uid int64, body m
 		}
 		contentID = foundCID
 	}
-	if uid > 0 && contentID > 0 {
+	if uid > 0 && contentID > 0 && durSecs > 0 && saveProgress {
 		s.upsertWatchHistory(ctx, uid, contentID, episodeID, posSecs, durSecs)
 	}
 	return map[string]interface{}{"status": "ok", "positionSeconds": posSecs}, nil
@@ -572,11 +578,21 @@ func (s *PlaybackDomainService) StopPlayback(ctx context.Context, uid int64, bod
 	posSecs := repository.ToInt64(repository.FirstNonNil(body["positionSeconds"], body["currentPositionSeconds"], body["position_seconds"], body["position"]))
 	durSecs := repository.ToInt64(repository.FirstNonNil(body["durationSeconds"], body["totalDurationSeconds"], body["duration_seconds"], body["duration"]))
 	now := time.Now().UTC()
+	saveProgress := durSecs > 0
 
 	if sessionTok != "" {
+		sessUID, _, sessActive, sessEpisodeID, sessDuration := s.repo.GetPlaybackSessionMeta(ctx, sessionTok)
+		if sessUID != uid || !sessActive {
+			return map[string]interface{}{"status": "stopped"}, nil
+		}
+		episodeID = sessEpisodeID
+		if durSecs <= 0 {
+			durSecs = sessDuration
+		}
 		foundCID, err := s.repo.UpdatePlaybackSession(ctx, uid, sessionTok, map[string]interface{}{
 			"last_heartbeat": now, "last_heartbeat_at": now,
 			"current_position_seconds": posSecs,
+			"total_duration_seconds":   durSecs,
 			"status":                   "STOPPED", "is_active": false, "updated_at": now,
 		})
 		if err != nil {
@@ -584,7 +600,7 @@ func (s *PlaybackDomainService) StopPlayback(ctx context.Context, uid int64, bod
 		}
 		contentID = foundCID
 	}
-	if uid > 0 && contentID > 0 {
+	if uid > 0 && contentID > 0 && durSecs > 0 && saveProgress {
 		s.upsertWatchHistory(ctx, uid, contentID, episodeID, posSecs, durSecs)
 	}
 	return map[string]interface{}{"status": "stopped"}, nil

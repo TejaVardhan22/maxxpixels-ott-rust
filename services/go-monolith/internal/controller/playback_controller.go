@@ -248,7 +248,7 @@ func (c *PlaybackController) Authorize(w http.ResponseWriter, r *http.Request) {
 		contentID, _ = strconv.ParseInt(parts[0], 10, 64)
 	}
 	if contentID == 0 {
-		contentID = repository.ToInt64(repository.FirstNonNil(body["video_id"], body["videoId"], body["content_id"], body["contentId"]))
+		contentID = repository.ToInt64(repository.FirstNonNil(body["content_id"], body["contentId"], body["video_id"], body["videoId"]))
 	}
 	if contentID == 0 {
 		contentID, _ = strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("video_id")), 10, 64)

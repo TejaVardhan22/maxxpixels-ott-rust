@@ -251,7 +251,7 @@ export const ProfileScreen: React.FC = () => {
           <MenuItem
             icon={<Smartphone size={20} color="#60A5FA" />}
             title="Signed-in devices"
-            subtitle="See and sign out devices on your account"
+            subtitle="Link a TV or sign out devices on your account"
             onPress={() => navigation.navigate('Devices')}
           />
           <MenuItem

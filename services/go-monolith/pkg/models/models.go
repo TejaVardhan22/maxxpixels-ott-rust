@@ -89,6 +89,7 @@ type Banner struct {
 	TargetUrl      *string    `gorm:"column:target_url" json:"targetUrl,omitempty"`
 	Placement      *string    `gorm:"column:placement" json:"placement,omitempty"`
 	PageSlug       *string    `gorm:"column:page_slug" json:"pageSlug,omitempty"`
+	Language       *string    `gorm:"column:language" json:"language,omitempty"`
 	StartTime      *time.Time `gorm:"column:start_time" json:"startTime,omitempty"`
 	EndTime        *time.Time `gorm:"column:end_time" json:"endTime,omitempty"`
 	CreatedAt      *time.Time `gorm:"column:created_at" json:"createdAt,omitempty"`

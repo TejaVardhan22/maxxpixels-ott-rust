@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,6 +75,7 @@ import com.maxxpixels.data.repository.MaxxRepository
 import com.maxxpixels.ui.components.ApiDisconnectView
 import com.maxxpixels.ui.components.ShimmerBox
 import com.maxxpixels.ui.components.bounceClick
+import com.maxxpixels.ui.components.MaxxAdsBanner
 import com.maxxpixels.ui.theme.MaxxColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -91,10 +93,10 @@ fun HomeScreen(
     repository: MaxxRepository,
     initialTypeId: Int = 0,
     onOpenDetails: (Long) -> Unit,
-    onPlayItem: (Long, String) -> Unit,
+    onPlayItem: (Long, Long?, String) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenNotifications: () -> Unit,
-    onOpenCategory: (title: String, typeId: Int, categoryId: Int) -> Unit,
+    onOpenCategory: (title: String, typeId: Int, categoryId: Int, sectionId: Long) -> Unit,
     onOpenSubscription: () -> Unit,
     onOpenGames: () -> Unit,
     onOpenPortalHub: () -> Unit,
@@ -103,7 +105,7 @@ fun HomeScreen(
     val session by repository.sessionManager.session.collectAsState()
     val scope = rememberCoroutineScope()
 
-    var selectedTypeId by remember(initialTypeId) { mutableIntStateOf(initialTypeId) }
+    var selectedTypeId by rememberSaveable(initialTypeId) { mutableIntStateOf(initialTypeId) }
     var savedIds by remember { mutableStateOf(setOf<Long>()) }
 
     var loading by remember { mutableStateOf(true) }
@@ -117,7 +119,7 @@ fun HomeScreen(
         errorMsg = null
         scope.launch {
             // Unified OTT: load all content regardless of language
-            when (val res = repository.loadHomeCatalog(typeId = typeId, language = null)) {
+            when (val res = repository.loadHomeCatalog(typeId = typeId, language = null, forceRefresh = true)) {
                 is ApiResult.Success -> {
                     banners = res.data.banners
                     sections = res.data.sections
@@ -131,7 +133,7 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(selectedTypeId) {
+    LaunchedEffect(selectedTypeId, session?.id) {
         load(selectedTypeId)
     }
 
@@ -402,6 +404,7 @@ fun HomeScreen(
                     }
                 }
             } else {
+                item { MaxxAdsBanner(repository, "home_catalog") }
                 items(sections, key = { "sec_${it.id}_${it.title}" }) { section ->
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         HomeSectionRowHeader(
@@ -410,8 +413,9 @@ fun HomeScreen(
                             onAction = {
                                 onOpenCategory(
                                     section.title,
-                                    section.typeId.takeIf { it > 0 } ?: selectedTypeId,
-                                    section.categoryId
+                                    selectedTypeId,
+                                    section.categoryId,
+                                    section.id
                                 )
                             }
                         )
@@ -421,7 +425,7 @@ fun HomeScreen(
                         ) {
                             items(section.items, key = { "${section.id}_${it.id}" }) { item ->
                                 if (section.isResume) {
-                                    ContinueWatchingCard(item = item, onPlay = { onPlayItem(item.id, item.title) })
+                                    ContinueWatchingCard(item = item, onPlay = { if (item.typeId == 6 && item.resumeEpisodeId == null) onOpenDetails(item.id) else onPlayItem(item.id, item.resumeEpisodeId, item.title) })
                                 } else PortraitPosterCard(
                                     item = item,
                                     onClick = { onOpenDetails(item.id) }
@@ -431,6 +435,8 @@ fun HomeScreen(
                     }
                 }
             }
+
+            item { MaxxAdsBanner(repository, "home_footer") }
 
             // 6. VIP Upgrade Banner (when user doesn't have an active subscription)
             if (session?.hasActiveSubscription != true) {

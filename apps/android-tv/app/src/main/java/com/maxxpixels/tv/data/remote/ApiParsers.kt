@@ -80,7 +80,7 @@ fun parseUser(obj: JsonObject?): User {
     val sub = o["subscription"].asObj()
     val status = sub?.pick("status")?.str()?.uppercase()
     val isSub = o.pick("isSubscribed","is_subscribed")?.bool()
-        ?: (o.pick("isBuy","is_buy")?.int() == 1)
+        ?: o.pick("isBuy","is_buy")?.int()?.let { it == 1 }
         ?: (status in setOf("ACTIVE","TRIALING","AUTHENTICATED"))
     return User(
         id = o.pick("id")?.long() ?: 0L,
@@ -108,13 +108,13 @@ fun parseAuthSession(root: JsonElement?, fallbackUser: User? = null): AuthSessio
 fun parseCatalogItem(o: JsonObject): CatalogItem {
     val id = o.pick("id","contentId","content_id","videoId","video_id")?.long() ?: 0L
     val name = o.pick("name","title")?.str().orEmpty()
-    val typeId = o.pick("typeId","type_id")?.int() ?: 0
+    val typeId = o.pick("typeId","type_id","contentTypeId","content_type_id")?.int() ?: 0
     val videoType = o.pick("videoType","video_type")?.int() ?: 0
-    val contentType = o.pick("contentType","content_type")?.str()
+    val contentType = o.pick("contentType","content_type","type")?.str()
     val seasonsArr = (o["seasons"].asArr() ?: o["season"].asArr())?.mapNotNull { it.asObj() }.orEmpty()
     val normalizedType = (contentType ?: "").uppercase().replace(Regex("[\\s_-]+"), "")
     val isSeries = normalizedType in setOf("SERIES","WEBSERIES","TVSERIES","SHOW","SHOWS","TVSHOW","TVSHOWS","WEBSHOW","WEBSHOWS")
-            || seasonsArr.isNotEmpty() || typeId == 6
+            || o.pick("isSeries","is_series","catalogIsSeries","catalog_is_series")?.bool() == true || seasonsArr.isNotEmpty() || typeId == 6
     val isPremium = o.pick("isPremium","is_premium")?.bool() ?: (o.pick("isPremium","is_premium")?.int() == 1)
     val isRent = o.pick("isRent","is_rent")?.bool() ?: (o.pick("isRent","is_rent")?.int() == 1)
     val isRented = o.pick("isRented","is_rented")?.bool() ?: (o.pick("isRented","is_rented")?.int() == 1)
@@ -157,8 +157,9 @@ fun parseCatalogItem(o: JsonObject): CatalogItem {
         genres = genres,
         cast = cast,
         seasons = seasons,
-        stopTime = o.pick("stopTime","stop_time")?.int(),
-        percentage = o.pick("percentage")?.int(),
+        stopTime = o.pick("positionSeconds","position_seconds","progressSeconds","progress_seconds","stopTime","stop_time")?.int(),
+        resumeEpisodeId = o.pick("episodeId","episode_id")?.long()?.takeIf { it > 0 },
+        percentage = o.pick("percentage","progressPercentage","progress_percentage")?.double()?.toInt(),
         trailerUrl = o.pick("trailerUrl","trailer_url")?.str(),
     )
 }
@@ -180,13 +181,13 @@ fun parseEpisode(o: JsonObject): Episode? {
 fun parseBanner(o: JsonObject): Banner? {
     val id = o.pick("id","contentId","content_id")?.str() ?: return null
     val title = o.pick("title","name")?.str().orEmpty()
-    val image = normalizeMediaUrl(o.pick("mobileImageUrl","mobile_image_url","imageUrl","image_url","bannerUrl","banner_url","landscapeImageUrl","landscape_image_url","posterUrl","poster_url","thumbnail")?.str())
+    val image = normalizeMediaUrl(o.pick("tvImageUrl","tv_image_url","landscapeImageUrl","landscape_image_url","desktopImageUrl","desktop_image_url","bannerUrl","banner_url","imageUrl","image_url","mobileImageUrl","mobile_image_url","posterUrl","poster_url","thumbnail")?.str())
     return Banner(
         id = id,
         title = title,
         description = o.pick("description","synopsis")?.str(),
         imageUrl = image,
-        contentId = o.pick("contentId","content_id")?.str() ?: o.pick("id")?.str(),
+        contentId = o.pick("contentId","content_id","videoId","video_id")?.str(),
         pageSlug = o.pick("pageSlug","page_slug")?.str(),
     )
 }
@@ -206,6 +207,7 @@ fun parsePlayback(root: JsonElement?): PlaybackData {
         resumePositionSeconds = o.pick("resumePositionSeconds","resume_position_seconds","positionSeconds","position_seconds")?.int(),
         episodeId = o.pick("episodeId","episode_id")?.long(),
         contentId = o.pick("contentId","content_id","videoId","video_id")?.long(),
-        sessionId = o.pick("sessionId","session_id","playbackSessionId")?.str(),
+        sessionId = o.pick("sessionToken","session_token","sessionId","session_id","playbackSessionId")?.str(),
+        adBreaks = com.maxxpixels.shared.ads.parseAdBreaks(o),
     )
 }

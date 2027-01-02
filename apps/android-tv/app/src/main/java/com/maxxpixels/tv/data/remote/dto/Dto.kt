@@ -40,7 +40,9 @@ data class VerifyOtpRequest(
     val otp: String? = null,
     val country_code: String? = "+91",
     val device_id: String? = null,
-    val device_type: String? = "ANDROID_TV",
+    val device_type: String? = null,
+    val platform: String? = null,
+    val device_name: String? = null,
 )
 
 @Serializable
@@ -119,6 +121,9 @@ data class PlanDto(
     val description: String? = null,
     val features: List<String>? = null,
 )
+
+@Serializable
+data class TvCodeRequest(val deviceName: String, val platform: String, val pollSecret: String)
 
 @Serializable
 data class TvCodeResponse(
@@ -290,7 +295,7 @@ data class PlayRequest(
     val video_id: Long? = null,
     val episodeId: Long? = null,
     val episode_id: Long? = null,
-    val platform: String = "ANDROID_TV",
+    val platform: String,
 )
 
 @Serializable
@@ -326,6 +331,7 @@ data class PlaybackDto(
 
 @Serializable
 data class ProgressRequest(
+    val sessionToken: String? = null,
     val contentId: Long? = null,
     val content_id: Long? = null,
     val episodeId: Long? = null,
@@ -348,9 +354,9 @@ data class WatchlistRequest(
 @Serializable
 data class DeviceRegisterRequest(
     val device_id: String,
-    val device_type: String = "ANDROID_TV",
-    val platform: String = "ANDROID_TV",
-    val device_name: String? = "Android TV",
+    val device_type: String,
+    val platform: String,
+    val device_name: String?,
     val app_version: String? = null,
 )
 

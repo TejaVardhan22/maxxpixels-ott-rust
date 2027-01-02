@@ -245,6 +245,9 @@ func (r *authAccountGormRepo) UpdateUserLogin(ctx context.Context, userID int64,
 }
 
 func (r *authAccountGormRepo) WithUserDeviceLock(ctx context.Context, userID int64, run func(repositories.AuthAccountRepository) error) error {
+	if r.db == nil {
+		return errors.New("database unavailable")
+	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var id int64
 		if err := tx.Raw("SELECT id FROM users WHERE id = ? FOR UPDATE", userID).Row().Scan(&id); err != nil {

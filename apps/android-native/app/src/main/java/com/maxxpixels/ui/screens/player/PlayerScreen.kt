@@ -49,6 +49,8 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import com.maxxpixels.shared.ads.NativeAdPlayback
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -83,6 +85,7 @@ import androidx.media3.ui.PlayerView
 import com.maxxpixels.data.model.PlaybackAuth
 import com.maxxpixels.data.repository.ApiResult
 import com.maxxpixels.data.repository.MaxxRepository
+import com.maxxpixels.ui.components.rememberPlayerExitAd
 import com.maxxpixels.ui.components.ApiDisconnectView
 import com.maxxpixels.ui.theme.MaxxColors
 import kotlinx.coroutines.Dispatchers
@@ -93,58 +96,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-
-private data class VastAdMedia(
-    val mediaUrl: String,
-    val clickThroughUrl: String? = null,
-    val impressionUrls: List<String> = emptyList(),
-    val skipAfterSeconds: Int = 5
-)
-
-private val VAST_HTTP = OkHttpClient.Builder()
-    .connectTimeout(6, TimeUnit.SECONDS)
-    .readTimeout(6, TimeUnit.SECONDS)
-    .build()
-
-private suspend fun fetchVastPreRoll(vastTagUrl: String): VastAdMedia? = withContext(Dispatchers.IO) {
-    runCatching {
-        val req = Request.Builder().url(vastTagUrl).build()
-        val xml = VAST_HTTP.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@runCatching null
-            resp.body?.string().orEmpty()
-        }
-        if (xml.isBlank()) return@runCatching null
-
-        // Extract MP4 or HLS MediaFile from VAST XML (2.0 / 3.0 / 4.0)
-        val mediaRegex = Regex("<MediaFile[^>]*>(?:<!\\[CDATA\\[)?\\s*(https?://[^\\s<\\]]+)", RegexOption.IGNORE_CASE)
-        val allMedia = mediaRegex.findAll(xml).map { it.groupValues[1].trim() }.toList()
-        val chosen = allMedia.firstOrNull { it.contains(".mp4", true) }
-            ?: allMedia.firstOrNull { it.contains(".m3u8", true) }
-            ?: allMedia.firstOrNull()
-            ?: return@runCatching null
-
-        val clickRegex = Regex("<ClickThrough[^>]*>(?:<!\\[CDATA\\[)?\\s*(https?://[^\\s<\\]]+)", RegexOption.IGNORE_CASE)
-        val clickUrl = clickRegex.find(xml)?.groupValues?.getOrNull(1)?.trim()
-
-        val impRegex = Regex("<Impression[^>]*>(?:<!\\[CDATA\\[)?\\s*(https?://[^\\s<\\]]+)", RegexOption.IGNORE_CASE)
-        val impressions = impRegex.findAll(xml).map { it.groupValues[1].trim() }.toList()
-
-        VastAdMedia(
-            mediaUrl = chosen,
-            clickThroughUrl = clickUrl,
-            impressionUrls = impressions,
-            skipAfterSeconds = 5
-        )
-    }.getOrNull()
-}
-
-private suspend fun fireImpressions(urls: List<String>) = withContext(Dispatchers.IO) {
-    urls.forEach { url ->
-        runCatching {
-            VAST_HTTP.newCall(Request.Builder().url(url).build()).execute().close()
-        }
-    }
-}
 
 private fun formatPlayerTime(ms: Long): String {
     val totalSec = (ms.coerceAtLeast(0L) / 1000L).toInt()
@@ -177,9 +128,6 @@ fun PlayerScreen(
     val scope = rememberCoroutineScope()
 
     var auth by remember { mutableStateOf<PlaybackAuth?>(null) }
-    var vastAd by remember { mutableStateOf<VastAdMedia?>(null) }
-    var playingAd by remember { mutableStateOf(false) }
-    var adElapsedSec by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
@@ -209,15 +157,7 @@ fun PlayerScreen(
                 is ApiResult.Success -> {
                     val data = res.data
                     auth = data
-                    if (data.showAds && !data.vastTagUrl.isNullOrBlank()) {
-                        val fetched = fetchVastPreRoll(data.vastTagUrl)
-                        if (fetched != null) {
-                            vastAd = fetched
-                            playingAd = true
-                            adElapsedSec = 0
-                            launch { fireImpressions(fetched.impressionUrls) }
-                        }
-                    }
+
                 }
                 is ApiResult.Error -> errorMsg = res.message
             }
@@ -275,27 +215,18 @@ fun PlayerScreen(
     )
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
-    fun startMainContent() {
-        playingAd = false
-        exoPlayer.stop()
-        exoPlayer.setMediaItem(MediaItem.fromUri(playback.streamUrl))
-        exoPlayer.prepare()
-        if (playback.resumePositionSeconds > 0) {
-            exoPlayer.seekTo(playback.resumePositionSeconds * 1000L)
-        }
-        exoPlayer.playWhenReady = true
+    val adPlayer = remember(exoPlayer, playback.sessionToken) {
+        NativeAdPlayback(exoPlayer,
+            report = { item, ad, event -> repository.reportVideoAd(contentId, playback.sessionToken, item, ad, event) },
+            onContentError = { errorMsg = it })
     }
-
-    // Load either VAST Pre-Roll Ad or Main Content
-    LaunchedEffect(playback.streamUrl, vastAd) {
-        val ad = vastAd
-        if (playingAd && ad != null) {
-            exoPlayer.setMediaItem(MediaItem.fromUri(ad.mediaUrl))
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
-        } else {
-            startMainContent()
-        }
+    val adState by adPlayer.ui.collectAsState()
+    val playingAd = adState.active
+    val exitAd = rememberPlayerExitAd(repository, playback.showAds && !playingAd) { onBack() }
+    val exitPlayer: () -> Unit = { exoPlayer.pause(); exitAd() }
+    androidx.activity.compose.BackHandler { exitPlayer() }
+    LaunchedEffect(adPlayer) {
+        adPlayer.run(playback.streamUrl, playback.resumePositionSeconds * 1000L, playback.adBreaks)
     }
 
     // Listen to ExoPlayer playback state & ad completion
@@ -307,21 +238,12 @@ fun PlayerScreen(
 
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_ENDED && playingAd) {
-                    startMainContent()
-                }
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
             exoPlayer.removeListener(listener)
-            if (!playingAd) {
-                val pos = (exoPlayer.currentPosition / 1000L).toInt()
-                val dur = (exoPlayer.duration.coerceAtLeast(0L) / 1000L).toInt()
-                scope.launch {
-                    repository.stopPlayback(playback.sessionToken, contentId, pos, dur)
-                }
-            }
+            repository.stopPlayback(playback.sessionToken, contentId, episodeId, adPlayer.positionSeconds(), adPlayer.durationSeconds())
             exoPlayer.release()
         }
     }
@@ -331,9 +253,6 @@ fun PlayerScreen(
         while (true) {
             currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
-            if (playingAd && isPlaying) {
-                adElapsedSec = (currentPosMs / 1000L).toInt()
-            }
             delay(500)
         }
     }
@@ -346,16 +265,16 @@ fun PlayerScreen(
         }
     }
 
-    // 10-second playback heartbeat to Rust API (only during main content, not ads)
-    LaunchedEffect(exoPlayer, playback.sessionToken, playingAd) {
-        if (!playingAd) {
-            while (true) {
-                delay(10_000)
-                val pos = (exoPlayer.currentPosition / 1000L).toInt()
-                val dur = (exoPlayer.duration.coerceAtLeast(0L) / 1000L).toInt()
-                if (pos > 0) {
-                    repository.sendHeartbeat(playback.sessionToken, contentId, pos, dur)
-                }
+    // Keep the entitlement heartbeat alive during ads, with frozen content progress.
+    LaunchedEffect(adPlayer, playback.sessionToken) {
+        while (true) {
+            delay(10_000)
+            val denied = repository.sendHeartbeat(playback.sessionToken, contentId, episodeId,
+                adPlayer.positionSeconds(), adPlayer.durationSeconds())
+            if (denied != null) {
+                exoPlayer.pause()
+                errorMsg = denied
+                break
             }
         }
     }
@@ -399,10 +318,9 @@ fun PlayerScreen(
 
         // ── VAST Pre-Roll Ad Overlay ────────────────────────────────────────
         if (playingAd) {
-            val ad = vastAd
-            val remainingSec = ((durationMs - currentPosMs).coerceAtLeast(0L) / 1000L).toInt()
-            val canSkip = ad != null && adElapsedSec >= ad.skipAfterSeconds
-            val skipCountdown = ((ad?.skipAfterSeconds ?: 5) - adElapsedSec).coerceAtLeast(0)
+            val remainingSec = (adState.remainingMs / 1000L).toInt()
+            val canSkip = adState.skipIn == 0
+            val skipCountdown = adState.skipIn
 
             // Top-left AD Pill + Back
             Row(
@@ -418,7 +336,7 @@ fun PlayerScreen(
                     shape = CircleShape,
                     modifier = Modifier
                         .size(36.dp)
-                        .clickable(onClick = onBack)
+                        .clickable(onClick = exitPlayer)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(18.dp))
@@ -439,7 +357,7 @@ fun PlayerScreen(
             }
 
             // Bottom-left Learn More (if VAST ClickThrough exists)
-            if (!ad?.clickThroughUrl.isNullOrBlank()) {
+            if (!adState.clickUrl.isNullOrBlank()) {
                 Surface(
                     color = Color.Black.copy(alpha = 0.65f),
                     shape = RoundedCornerShape(999.dp),
@@ -450,7 +368,7 @@ fun PlayerScreen(
                         .padding(18.dp)
                         .clickable {
                             runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ad!!.clickThroughUrl)))
+                                adPlayer.click()?.let { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
                             }
                         }
                 ) {
@@ -474,14 +392,14 @@ fun PlayerScreen(
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
                     .padding(18.dp)
-                    .clickable(enabled = canSkip) { startMainContent() }
+                    .clickable(enabled = canSkip) { adPlayer.skip() }
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
                 ) {
                     Text(
-                        text = if (canSkip) "Skip Ad" else "Skip in ${skipCountdown}s",
+                        text = if (canSkip) "Skip Ad" else if (skipCountdown != null) "Skip in ${skipCountdown}s" else "Advertisement",
                         color = if (canSkip) MaxxColors.OnPrimaryDark else Color.White,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -549,7 +467,7 @@ fun PlayerScreen(
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .size(38.dp)
-                                    .clickable(onClick = onBack)
+                                    .clickable(onClick = exitPlayer)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(20.dp))

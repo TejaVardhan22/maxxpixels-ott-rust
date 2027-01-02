@@ -279,6 +279,10 @@ func NormalizeContentWriteBody(body map[string]interface{}) map[string]interface
 		out["scheduled_publish_at"] = v
 		delete(out, "scheduledPublishAt")
 	}
+	if v, ok := out["vastTagUrl"]; ok {
+		out["vast_tag_url"] = v
+		delete(out, "vastTagUrl")
+	}
 	if v, ok := out["expiresAt"]; ok {
 		out["expires_at"] = v
 		delete(out, "expiresAt")

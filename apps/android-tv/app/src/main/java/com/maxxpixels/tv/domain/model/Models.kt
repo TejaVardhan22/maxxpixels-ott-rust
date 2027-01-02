@@ -57,6 +57,7 @@ data class CatalogItem(
     val cast: List<CastMember> = emptyList(),
     val seasons: List<Season> = emptyList(),
     val stopTime: Int? = null,
+    val resumeEpisodeId: Long? = null,
     val percentage: Int? = null,
     val trailerUrl: String? = null,
 )
@@ -86,6 +87,7 @@ data class HomeCatalog(
     val banners: List<Banner> = emptyList(),
     val sections: List<HomeSection> = emptyList(),
     val continueWatching: List<CatalogItem> = emptyList(),
+    val heroItems: List<CatalogItem> = emptyList(),
 )
 
 data class PlaybackData(
@@ -101,6 +103,7 @@ data class PlaybackData(
     val contentId: Long? = null,
     val sessionId: String? = null,
     val raw: Map<String, Any?> = emptyMap(),
+    val adBreaks: List<com.maxxpixels.shared.ads.AdBreak> = emptyList(),
 )
 
 data class SubscriptionPlan(

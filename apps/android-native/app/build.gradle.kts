@@ -20,6 +20,7 @@ val keyProperties = Properties().apply {
 }
 
 android {
+    sourceSets.getByName("main").java.srcDir(rootProject.file("../android-shared/src/main/kotlin"))
     namespace = "com.maxxpixels"
     compileSdk = 35
 
@@ -27,7 +28,7 @@ android {
         applicationId = "com.maxxpixels"
         minSdk = 24
         targetSdk = 35
-        versionCode = 60
+        versionCode = 77
         versionName = "2.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -166,6 +167,9 @@ dependencies {
 
     // Lottie (splash brand reveal animations)
     implementation("com.airbnb.android:lottie:6.3.0")
+    // QR Code scanning
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("com.google.zxing:core:3.5.2")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

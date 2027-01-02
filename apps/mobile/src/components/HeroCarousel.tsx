@@ -14,7 +14,7 @@ import Svg, { Defs, LinearGradient, Stop, Rect } from 'react-native-svg';
 import { Play, Plus, Check, ShoppingBag } from 'lucide-react-native';
 import { AppTheme } from '../core/theme';
 import { CatalogItem, getBackgroundUrl, getPosterUrl } from '../types';
-import { formatDurationMinutes, formatReleaseYear } from '../utils/contentUtils';
+
 
 export interface HeroCarouselProps {
   items: CatalogItem[];
@@ -118,17 +118,6 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
           if (!item) return null;
           const heroImage = getBackgroundUrl(item) || getPosterUrl(item) || '';
           const isWatchlisted = Boolean(item.id && watchlistMap[item.id]);
-          const releaseYearText = formatReleaseYear(item);
-          const durationText = formatDurationMinutes(item.videoDuration);
-          const genresList = Array.isArray(item.genres) ? item.genres : [];
-
-          const metadataParts = [
-            releaseYearText,
-            ...genresList,
-            item.language,
-            item.maturityRating,
-            durationText,
-          ].filter(Boolean);
 
           return (
             <View
@@ -203,29 +192,6 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
                   )}
                 </View>
               )}
-
-              <View pointerEvents="box-none" style={styles.captionArea}>
-                <View pointerEvents="none" style={styles.titleArea}>
-                  {item.logoImage && !failedLogos[item.logoImage] ? (
-                    <Image
-                      source={{ uri: item.logoImage }}
-                      resizeMode="contain"
-                      style={styles.logo}
-                      accessibilityLabel={item.name}
-                      onError={() =>
-                        setFailedLogos((cur) => ({ ...cur, [item.logoImage!]: true }))
-                      }
-                    />
-                  ) : (
-                    <Text style={styles.title} numberOfLines={2}>
-                      {item.name}
-                    </Text>
-                  )}
-                </View>
-                <Text pointerEvents="none" style={styles.metadata} numberOfLines={2}>
-                  {metadataParts.join(' • ')}
-                </Text>
-              </View>
 
               <View style={styles.actionsArea}>
                 {onWatchlistToggle && (

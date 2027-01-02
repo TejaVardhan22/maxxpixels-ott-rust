@@ -21,7 +21,7 @@ class TokenAuthenticator @Inject constructor(
     override fun authenticate(route: Route?, response: Response): Request? {
         if (responseCount(response) >= 2) return null
         val path = response.request.url.encodedPath
-        if (path.contains("/auth/")) return null
+        if (path.contains("/auth/") && !path.endsWith("/auth/profile")) return null
         val current = runBlocking { sessionStore.getAccessToken() }
         val requestAuth = response.request.header("Authorization")?.removePrefix("Bearer ")
         // If token changed since request, retry with new token.

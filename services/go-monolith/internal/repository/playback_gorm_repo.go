@@ -260,21 +260,23 @@ func (r *playbackGormRepo) DeactivateDevicePlaybackSessions(ctx context.Context,
 		Updates(map[string]interface{}{"status": "STOPPED", "is_active": false}).Error
 }
 
-func (r *playbackGormRepo) GetPlaybackSessionMeta(ctx context.Context, sessionTok string) (userID int64, deviceID string, isActive bool) {
+func (r *playbackGormRepo) GetPlaybackSessionMeta(ctx context.Context, sessionTok string) (userID int64, deviceID string, isActive bool, episodeID int64, durationSeconds int64) {
 	if r.db == nil || strings.TrimSpace(sessionTok) == "" {
-		return 0, "", false
+		return 0, "", false, 0, 0
 	}
 	var row struct {
-		UserID   int64
-		DeviceID string
-		IsActive bool
-		Status   string
+		EpisodeID       int64
+		DurationSeconds int64
+		UserID          int64
+		DeviceID        string
+		IsActive        bool
+		Status          string
 	}
 	r.db.WithContext(ctx).Table("playback_sessions").
-		Select("user_id, COALESCE(device_id,'') as device_id, COALESCE(is_active, true) as is_active, UPPER(COALESCE(status,'')) as status").
+		Select("COALESCE(user_id,0) as user_id, COALESCE(device_id,'') as device_id, COALESCE(is_active, true) as is_active, UPPER(COALESCE(status,'')) as status, COALESCE(episode_id,0) as episode_id, COALESCE(total_duration_seconds,0) as duration_seconds").
 		Where("session_id = ? OR session_token = ?", sessionTok, sessionTok).
 		Limit(1).Scan(&row)
-	return row.UserID, strings.TrimSpace(row.DeviceID), row.IsActive && row.Status != "STOPPED"
+	return row.UserID, strings.TrimSpace(row.DeviceID), row.IsActive && row.Status != "STOPPED", row.EpisodeID, row.DurationSeconds
 }
 
 func (r *playbackGormRepo) PlaybackMediaAllowed(ctx context.Context, sessionID string, userID int64) (bool, error) {
@@ -316,12 +318,12 @@ func (r *playbackGormRepo) PlaybackEntitlementDenial(ctx context.Context, sessio
 	return result.Denial, nil
 }
 
-func (r *playbackGormRepo) GetWatchHistoryResumePosition(ctx context.Context, userID, contentID int64) int64 {
+func (r *playbackGormRepo) GetWatchHistoryResumePosition(ctx context.Context, userID, contentID, episodeID int64) int64 {
 	var resumePos int64
 	r.db.WithContext(ctx).Table("watch_history").
 		Select("COALESCE(position_seconds, 0)").
-		Where("user_id = ? AND content_id = ?", userID, contentID).
-		Order("id DESC").Limit(1).Scan(&resumePos)
+		Where("user_id = ? AND content_id = ? AND COALESCE(episode_id,0) = ? AND COALESCE(completed,false) = false", userID, contentID, episodeID).
+		Order("last_watched_at DESC NULLS LAST, id DESC").Limit(1).Scan(&resumePos)
 	return resumePos
 }
 
@@ -331,16 +333,21 @@ func (r *playbackGormRepo) UpsertWatchHistory(ctx context.Context, uid, pid, con
 	}
 	var existing struct {
 		ID             int64
+		EpisodeID      int64
 		WatchedSeconds int64
 	}
-	q := r.db.WithContext(ctx).Table("watch_history").Select("id, COALESCE(watched_seconds, 0) as watched_seconds").Where("user_id = ? AND content_id = ?", uid, contentID)
-	if episodeID > 0 {
-		q = q.Where("episode_id = ?", episodeID)
+	// Migration 0005 defines one row per profile/title. Save the last watched episode
+	// on that row instead of attempting a second insert that violates its unique index.
+	q := r.db.WithContext(ctx).Table("watch_history").Select("id, COALESCE(episode_id, 0) as episode_id, COALESCE(watched_seconds, 0) as watched_seconds").Where("user_id = ? AND content_id = ?", uid, contentID)
+	if pid > 0 {
+		q = q.Where("profile_id = ?", pid)
 	}
-	q.Order("id DESC").Limit(1).Scan(&existing)
+	if err := q.Order("last_watched_at DESC NULLS LAST, id DESC").Limit(1).Scan(&existing).Error; err != nil {
+		return err
+	}
 
 	watched := posSecs
-	if existing.WatchedSeconds > watched {
+	if existing.EpisodeID == episodeID && existing.WatchedSeconds > watched {
 		watched = existing.WatchedSeconds
 	}
 	row := map[string]interface{}{
@@ -352,6 +359,10 @@ func (r *playbackGormRepo) UpsertWatchHistory(ctx context.Context, uid, pid, con
 		"completed":                completed,
 		"is_completed":             completed,
 		"last_watched_at":          now,
+		"episode_id":               nil,
+	}
+	if episodeID > 0 {
+		row["episode_id"] = episodeID
 	}
 	if durSecs > 0 {
 		row["duration_seconds"] = durSecs

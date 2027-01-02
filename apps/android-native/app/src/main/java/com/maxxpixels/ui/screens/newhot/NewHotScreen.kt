@@ -66,6 +66,7 @@ import com.maxxpixels.data.model.CatalogItem
 import com.maxxpixels.data.repository.MaxxRepository
 import com.maxxpixels.ui.components.ShimmerBox
 import com.maxxpixels.ui.components.bounceClick
+import com.maxxpixels.ui.components.MaxxAdsBanner
 import com.maxxpixels.ui.theme.MaxxColors
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -312,6 +313,7 @@ fun NewHotScreen(
                 verticalArrangement = Arrangement.spacedBy(18.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                item { MaxxAdsBanner(repository, "new_hot") }
                 items(visibleList, key = { "nh_${activeTab}_${it.id}" }) { item ->
                     val isUpcomingCard = activeTab == 1 || item.isUpcoming
                     val isReminded = item.id in remindedIds
